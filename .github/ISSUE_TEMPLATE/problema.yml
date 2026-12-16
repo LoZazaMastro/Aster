@@ -1,0 +1,44 @@
+name: Segnala un problema
+description: Descrivi cosa succede in Aster e come riprodurlo.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Questa segnalazione è pubblica.** Non allegare log o file di diagnostica. Oscura email, nomi utente, percorsi personali e codici di accesso negli screenshot.
+        Nel titolo indica dove si verifica il problema, per esempio «Il controller non risponde nelle impostazioni di Game Bar».
+  - type: input
+    id: versione
+    attributes:
+      label: Quale versione di Aster usi?
+      description: Se la conosci, indica anche la revisione. Puoi scrivere «Non lo so».
+      placeholder: "1.0.0 R244"
+    validations:
+      required: true
+  - type: textarea
+    id: passaggi
+    attributes:
+      label: Come si arriva al problema?
+      description: Indica la schermata di partenza e i passaggi in ordine. Se riguarda un gioco, specifica il titolo e lo store o l’emulatore.
+      placeholder: |
+        1. Durante la configurazione iniziale arrivo a Xbox Game Bar.
+        2. Con il DualSense seleziono «Disabilitala ora».
+    validations:
+      required: true
+  - type: textarea
+    id: risultato
+    attributes:
+      label: Cosa succede e cosa ti aspettavi?
+      description: Indica se capita sempre o solo a volte. Se compare un errore, riporta il messaggio senza dati personali.
+      placeholder: Si aprono le impostazioni di Windows, ma la levetta non muove il puntatore. Mi aspettavo di poter continuare con il controller. Succede ogni volta.
+    validations:
+      required: true
+  - type: dropdown
+    id: modalita
+    attributes:
+      label: In quale modalità succede?
+      options:
+        - Desktop
+        - Gaming Mode
+        - Entrambe
+        - Configurazione iniziale
+        - Non lo so

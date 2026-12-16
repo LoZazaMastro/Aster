@@ -1,44 +1,44 @@
 name: Report a bug
-description: Tell us what went wrong in Aster and how to reproduce it.
+description: Report a problem with Aster and share the steps to reproduce it.
 body:
   - type: markdown
     attributes:
       value: |
-        **This report is public.** Please leave out logs and diagnostic files. Hide email addresses, usernames, personal file paths and access codes in screenshots.
-        Give your issue a specific title, such as “Controller stops responding in Game Bar settings”.
+        **This issue will be public.** Leave out logs, account details and access keys. Check screenshots for personal information before uploading.
   - type: input
     id: version
     attributes:
-      label: Which version of Aster are you using?
-      description: Include the revision if you know it. You can also write “Not sure”.
-      placeholder: "1.0.0 R244"
-    validations:
-      required: true
-  - type: textarea
-    id: steps
-    attributes:
-      label: How can we reproduce the problem?
-      description: Start with the screen you were on. For game issues, include the game title and store or emulator.
-      placeholder: |
-        1. Go to Xbox Game Bar during setup.
-        2. Select “Disable now” with a DualSense controller.
-    validations:
-      required: true
-  - type: textarea
-    id: result
-    attributes:
-      label: What happened, and what did you expect?
-      description: Tell us how often it happens. Include any error message after removing personal details.
-      placeholder: Windows Settings opens, but the left stick no longer moves the pointer. I expected to keep using my controller. This happens every time.
+      label: Aster version
+      placeholder: "1.0.0"
+      description: If you can't find the version, enter "Not sure".
     validations:
       required: true
   - type: dropdown
     id: mode
     attributes:
-      label: Where did this happen?
+      label: Where did the problem occur?
       options:
         - Desktop Mode
         - Gaming Mode
         - Both modes
         - Initial setup
         - Not sure
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: For game issues, include the title and the store or emulator.
+      placeholder: |
+        1. Install Portal 2 through Steam.
+        2. Open Aster and scan for games.
+        3. Search the library for Portal 2.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results
+      description: Describe what you expected, what happened instead and how often it happens.
+      placeholder: I expected to find Portal 2 in my library. Other Steam games appear, but Portal 2 is still missing after two scans.
+    validations:
+      required: true

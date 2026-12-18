@@ -1,0 +1,72 @@
+/* Aster waiting. See AsterLoader.tsx: the whole «a» is AsterEye in its "loading" mood; the micro eye is drawn here. */
+.aster-loader {
+  --aster-loader-size: 1em;
+  display: inline-flex;
+  align-items: center;
+  gap: .5em;
+  flex: none;
+  color: inherit;
+  vertical-align: -.16em;
+  line-height: 1.2;
+  animation: aster-loader-in .2s var(--aster-loader-delay, .12s) both;
+}
+.aster-loader > svg.aster-loader-eye { display: block; flex: none; height: var(--aster-loader-size); width: auto; overflow: visible; color: inherit; }
+.aster-loader-ink, .aster-loader-lid { fill: currentColor; }
+/* Micro eye: only the socket, with a rim thick enough to read at 16 px. */
+.aster-loader-rim { fill: none; stroke: currentColor; stroke-width: 12; }
+.aster-loader-pupil {
+  fill: var(--accent, #FFCF12);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: aster-loader-breathe 2.6s ease-in-out infinite alternate;
+}
+/* Breath and lid don't share a period, so the pair never repeats the same way. */
+.aster-loader-lid {
+  transform-box: fill-box;
+  transform-origin: 50% 0;
+  transform: scaleY(0);
+  animation: aster-loader-lid 6.8s cubic-bezier(.45, 0, .4, 1) infinite;
+}
+
+.aster-loader:is(.is-block, .is-page) {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: .9rem;
+  margin: auto;
+  text-align: center;
+  vertical-align: baseline;
+}
+.aster-loader.is-block { --aster-loader-size: 3.4rem; padding: 1rem; }
+.aster-loader.is-page { --aster-loader-size: 6.5rem; gap: 1.4rem; flex: 1; width: 100%; min-height: 100%; }
+.aster-loader:is(.is-block, .is-page) .aster-loader-caption { color: color-mix(in srgb, currentColor 80%, transparent); font-size: max(14px, 1.15rem); }
+.aster-loader.is-page .aster-loader-caption { font-size: max(15px, 1.35rem); }
+/* At the end of a row (a button with its label first). */
+.aster-loader.is-trailing { margin-inline-start: auto; }
+
+@keyframes aster-loader-in { from { opacity: 0; } }
+/* The pupil breathes: it widens and narrows, slowly. */
+@keyframes aster-loader-breathe { from { transform: scale(.85); } to { transform: scale(1); } }
+/* Waiting: open for a while, the lid lowers halfway and rests there, rises again; later a quick blink. */
+@keyframes aster-loader-lid {
+  0%, 46% { transform: scaleY(0); }
+  58%, 66% { transform: scaleY(.72); }
+  78% { transform: scaleY(0); }
+  90% { transform: scaleY(0); animation-timing-function: ease-in; }
+  92% { transform: scaleY(1); animation-timing-function: ease-out; }
+  95%, 100% { transform: scaleY(0); }
+}
+/* Reduced motion: the pupil holds still; only a slow blink now and then says it's still waiting. */
+@keyframes aster-loader-blink-slow {
+  0%, 82%, 100% { transform: scaleY(0); }
+  89%, 91% { transform: scaleY(.94); }
+}
+
+/* Nothing on screen moves while Aster idles. */
+.app.is-idle .aster-loader :is(.aster-loader-pupil, .aster-loader-lid) { animation-play-state: paused; }
+
+@media (prefers-reduced-motion: reduce) {
+  .aster-loader { animation: none; }
+  .aster-loader-pupil { animation: none; transform: none; }
+  .aster-loader-lid { animation: aster-loader-blink-slow 7s ease-in-out infinite; }
+}

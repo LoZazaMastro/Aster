@@ -1,0 +1,61 @@
+.addgame-overlay {
+  box-sizing: border-box;
+  grid-template-columns: minmax(0, 1fr);
+  padding: clamp(12px, 2.2vw, 32px);
+}
+.addgame-overlay .keyflow-card.addgame {
+  width: min(100%, max(450px, 66rem));
+  height: min(82vh, max(410px, 56rem));
+  min-height: 0;
+  max-height: 100%;
+  padding: clamp(15px, 3rem, 46px) clamp(14px, 3.4rem, 50px);
+}
+.addgame-overlay .addgame > :is(.keyflow-title, .addgame-tabs, .addgame-where) { flex: none; }
+.addgame-overlay .keyflow-title {
+  font-size: clamp(23px, 3rem, 48px);
+  line-height: 1.16;
+  overflow-wrap: anywhere;
+}
+.addgame-overlay .addgame-tabs { flex-wrap: wrap; }
+.addgame-overlay .addgame-tab {
+  position: relative;
+  isolation: isolate;
+  min-height: max(30px, 3rem);
+  height: auto;
+  padding: .45rem max(8px, 1rem);
+  font-size: max(12px, 1.15rem);
+}
+.addgame-overlay .addgame-tab.is-active {
+  background: transparent;
+  box-shadow: none;
+}
+.addgame-tab-selection {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--glass-hi);
+  box-shadow: inset 0 0 0 1px var(--stroke);
+  pointer-events: none;
+}
+.addgame-overlay .addgame-where {
+  margin-block: max(8px, 1.2rem) max(5px, .65rem);
+  font-size: max(12px, 1.1rem);
+  line-height: 1.35;
+  color: var(--ink-2);
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.addgame-overlay .addgame-list { padding-inline-start: max(5px, .65rem); }
+.addgame-overlay .addgame-empty { font-size: max(12px, 1.1rem); }
+
+.addgame-overlay .addgame-row {
+  gap: max(8px, 1.1rem);
+  min-height: max(42px, 4.4rem);
+  padding: max(7px, .7rem) max(10px, 1.4rem);
+}
+.addgame-overlay .addgame-row > svg { width: max(17px, 1.6rem); height: max(17px, 1.6rem); }
+.addgame-overlay .addgame-icon { width: max(26px, 2.8rem); height: max(26px, 2.8rem); }
+.addgame-overlay .addgame-name { font-size: max(13px, 1.2rem); }
+.addgame-overlay :is(.addgame-sub, .addgame-badge) { font-size: max(11px, .95rem); }

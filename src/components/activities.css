@@ -1,0 +1,154 @@
+.activity-cluster {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.section-navigation-scrim.activity-scrim {
+  position: fixed;
+  z-index: 1;
+  pointer-events: auto;
+}
+.activity-cluster:has(.activity-panel) { z-index: 2; }
+.activity-shortcut {
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+/* Andrea, 8 Dec: no hover in the RS menu. The chip opens with RS or F8 and never lights up under the
+   pointer or when focus returns to it after the panel closes. */
+.activity-summary:is(:hover, :focus-visible) { outline: none; box-shadow: none; }
+.activity-summary[aria-expanded="true"] { outline: none; background: var(--ui-veil-2); box-shadow: none; }
+.activity-cluster .activity-summary { max-width: min(27vw, 26rem); }
+.activity-cluster .activity-summary:has(.activity-summary-measure .activity-summary-percent):has(.activity-summary-count:not(:empty)) {
+  max-width: min(27vw, 30rem);
+}
+.activity-summary[data-arriving] { opacity: 0; }
+.activity-summary-body { display: grid; flex: 0 1 auto; min-width: 0; position: relative; }
+.activity-summary-copy { grid-area: 1 / 1; display: flex; align-items: center; gap: .45rem; min-width: 0; }
+/* The room of the name shown: a short name makes a short chip, a long one fills it up to its limit and scrolls. */
+.activity-summary-measure { block-size: 0; visibility: hidden; }
+.activity-summary-percent, .activity-summary-count { font-variant-numeric: tabular-nums; }
+/* Andrea, 9 Dec: no empty room at the end of the RS chip. With one activity there is no «+N». */
+.activity-summary-count:empty { display: none; }
+.activity-summary-copy .activity-title { font-size: inherit; text-align: start; }
+.activity-summary .running-time { flex: none; }
+.activity-landing { flex: none; display: grid; place-items: center; width: 1.6rem; height: 1.6rem; }
+.activity-landing > span { display: grid; place-items: center; }
+.activity-landing .aster-icon { width: 1.15rem; height: 1.15rem; }
+
+.activity-panel {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  translate: -50% 0;
+  inset-block-start: calc(100% + .8rem);
+  display: flex;
+  flex-direction: column;
+  width: min(37rem, var(--activity-panel-fit, calc(100vw - 2 * var(--pad-x))));
+  max-height: min(66vh, 37rem);
+  padding: .5rem .72rem .72rem;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  color: var(--ui-ink-1);
+  isolation: isolate;
+}
+.activity-panel-surface {
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: inherit;
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-2);
+  box-shadow: var(--ui-elev-3);
+  transform-origin: top center;
+  pointer-events: none;
+}
+.activity-panel > .setup-scroll-frame {
+  margin: -.75rem -.6rem;
+  transition: opacity var(--ui-dur-fast) var(--ui-ease-out);
+}
+.activity-panel[data-collapsing] > .setup-scroll-frame { opacity: 0; }
+.activity-panel > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--ui-space-3);
+  padding: .3rem 1.2rem .5rem;
+}
+.activity-panel > header h2 { font-size: 1.37rem; margin: 0; }
+.activity-panel > .setup-scroll-frame > .activity-list { padding: 1.25rem; }
+.activity-group-heading { padding: var(--ui-space-3) .55rem var(--ui-space-1); }
+.activity-group-heading:first-child { padding-block-start: 0; }
+.activity-group-heading h3 { margin: 0; color: var(--ui-ink-2); font-size: 1.05rem; font-weight: 650; }
+.activity-row-frame { padding-block: .29rem; }
+.activity-row {
+  width: 100%;
+  justify-content: flex-start;
+  padding: .55rem;
+  gap: .75rem;
+  background: var(--ui-surface-1);
+}
+.activity-row:is(.is-focused, :focus-visible) { outline: none; box-shadow: var(--ui-focus); }
+/* The pointer passing over a row changes nothing: only the selected row is marked. */
+.activity-panel .activity-row.aster-row:hover:not(.is-focused) { background: var(--ui-surface-1); }
+.activity-row[aria-disabled="true"] { cursor: default; }
+.activity-update-action { display: inline-flex; flex: none; align-items: center; gap: .45rem; font-size: .93rem; }
+.activity-row-information { display: grid; flex: 1; min-width: 0; gap: .37rem; }
+.activity-row-heading { display: flex; align-items: baseline; gap: .65rem; min-width: 0; }
+.activity-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 1.05rem; font-weight: 650; }
+.activity-title > span { display: inline-block; white-space: nowrap; }
+@property --activity-left-edge { syntax: "<number>"; inherits: false; initial-value: 1; }
+@property --activity-right-edge { syntax: "<number>"; inherits: false; initial-value: 0; }
+.activity-title[data-overflow] {
+  mask-image: linear-gradient(90deg, rgb(0 0 0 / var(--activity-left-edge)) 0, #000 14px,
+    #000 calc(100% - 14px), rgb(0 0 0 / var(--activity-right-edge)) 100%);
+  text-overflow: clip;
+}
+.activity-speed, .activity-row-detail { color: var(--ui-ink-2); font-variant-numeric: tabular-nums; font-size: .82rem; }
+.activity-speed { flex: none; white-space: nowrap; }
+.activity-row-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-row-detail .activity-title { font-size: inherit; font-weight: inherit; }
+.activity-row .batch-dialog-bar { margin: .05rem 0 0; height: .27rem; }
+.activity-no-progress { block-size: .32rem; }
+.activity-art {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 3.65rem;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface-3);
+}
+.activity-art-image { width: 100%; height: 100%; object-fit: cover; opacity: 0; }
+.activity-art-image.is-loaded { opacity: 1; }
+.activity-art > svg { width: 1.95rem; height: 1.95rem; }
+.activity-art .cover-placeholder span { display: none; }
+.activity-flight {
+  position: fixed;
+  z-index: 81;
+  width: 4.7rem;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: var(--ui-surface-2);
+  box-shadow: var(--ui-focus);
+  pointer-events: none;
+}
+.activity-flight .activity-art { width: 3.15rem; }
+@media (max-width: 800px) {
+  .activity-cluster .activity-summary { display: flex; width: auto; }
+  .activity-summary-copy .activity-title { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity-title > span { display: inline; }
+}
+
+/* Arc and tip are already animated together, including at fractional values. */
+.install-ring.activity-ring circle { transition: none !important; }

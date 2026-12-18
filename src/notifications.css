@@ -1,0 +1,227 @@
+/* The Playhub WPF stages are measured in device-independent pixels. */
+@property --ph-x { syntax: "<length>"; initial-value: 0px; inherits: false; }
+@property --ph-y { syntax: "<length>"; initial-value: 0px; inherits: false; }
+@property --ph-sx { syntax: "<number>"; initial-value: 1; inherits: false; }
+@property --ph-sy { syntax: "<number>"; initial-value: 1; inherits: false; }
+/* Andrea, 15 Dec: Aster's banner tips forward (--ph-rx, degrees), its accent ring draws itself (--ph-draw, 1 → 0),
+   GOG's title is uncovered from the left (--ph-wipe, per cent still covered). */
+@property --ph-rx { syntax: "<number>"; initial-value: 0; inherits: false; }
+@property --ph-draw { syntax: "<number>"; initial-value: 0; inherits: false; }
+@property --ph-wipe { syntax: "<number>"; initial-value: 0; inherits: false; }
+@property --ph-rz { syntax: "<number>"; initial-value: 0; inherits: false; }
+@property --m3-x { syntax: "<length>"; initial-value: 0px; inherits: true; }
+.aster-notifications .toasts {
+  position: fixed; inset: auto; gap: 0; align-items: center; pointer-events: none;
+}
+.aster-notifications .toasts[class*="toast-top-"] { top: 34px; }
+.aster-notifications .toasts[class*="toast-bottom-"] { bottom: 34px; flex-direction: column-reverse; }
+/* Leave the setup footer clear of the default notification stack. */
+@media (min-width: 1000px) and (min-height: 640px) {
+  .app.has-setup:has(> .hintbar) > .aster-notifications .toast-bottom-right {
+    bottom: max(34px, 5rem);
+  }
+}
+.aster-notifications .toasts[class$="-left"] { left: 34px; align-items: flex-start; }
+.aster-notifications .toasts[class$="-right"] { right: 34px; align-items: flex-end; }
+.aster-notifications .toasts[class$="-center"] { left: 50%; transform: translateX(-50%); }
+.aster-notifications .aster-toast {
+  /* One icon geometry for every theme: the tile is --art square, the glyph fills
+     --glyph of it, images sit --inset from the tile edge, and the copy always
+     starts --gap after the tile's settled position (--art-x). */
+  --glyph: .74; --inset: .08; --gap: 22px;
+  position: relative; flex: none; width: var(--w); height: var(--h); color: #fff;
+  font: 500 16px/1.24 "Segoe UI", sans-serif; background: none; box-shadow: none; padding: 0; max-width: none;
+  border: 0; animation: none; backdrop-filter: none; border-radius: 0;
+}
+.aster-toast::before { display: none !important; }
+.aster-toast [data-part] { transform: translate(var(--ph-x), var(--ph-y)) rotate(calc(var(--ph-rz) * 1deg)) scale(var(--ph-sx), var(--ph-sy)); }
+.aster-toast [data-part="surface"], .aster-toast [data-part="art"], .aster-toast [data-part="copy"],
+.aster-toast [data-part="brand"], .aster-toast [data-part="badge"], .aster-toast [data-part="ring"],
+.aster-toast [data-part="sweep"], .aster-toast [data-part="rail"] { position: absolute; }
+.aster-toast [data-part="surface"] { overflow: hidden; }
+.aster-toast [data-part="art"], .aster-toast [data-part="badge"] { display: grid; place-items: center; overflow: hidden; }
+.aster-toast [data-part="art"] { box-sizing: border-box; width: var(--art); height: var(--art); padding: 0; border-radius: var(--art-r); }
+.aster-toast [data-part="art"] svg { width: calc(var(--art) * var(--glyph)); height: calc(var(--art) * var(--glyph)); stroke-width: 1.7; }
+/* Filled brand marks span the whole 24-unit grid; outline glyphs span about 17 units. */
+.aster-toast [data-part="art"][data-icon="discord"] svg { width: calc(var(--art) * var(--glyph) * .85); height: calc(var(--art) * var(--glyph) * .85); }
+.aster-toast [data-part="art"] img {
+  width: calc(var(--art) * (1 - 2 * var(--inset))); height: calc(var(--art) * (1 - 2 * var(--inset)));
+  object-fit: contain; border-radius: max(2px, calc(var(--art-r) - var(--art) * var(--inset)));
+}
+.aster-toast [data-part="copy"] {
+  inset-block: 0; left: calc(var(--art-x) + var(--art) + var(--gap)); box-sizing: border-box; padding-block: 8px;
+  display: flex; flex-direction: column; justify-content: center; gap: 4px; min-width: 0;
+}
+/* Request 105: a controller just connected. No tile: one row in the banner, its Home mark (when it has one),
+   the generic controller, the battery and its percentage, all the drawn height --cn-h, one gap --cn-gap apart,
+   the banner only as wide as they are 60 % smaller than the other notices and then 30 % smaller again: 40 % × 70 % = 28 %, then 30 % larger: 28 % × 1.3 = 36.4 % (Andrea, 9 Dec). */
+.aster-notifications .aster-toast[data-compact] { zoom: .364; }
+@media(max-width:720px) { .aster-notifications .aster-toast[data-compact] { zoom: calc(.364 * .72); } }
+@media(max-width:535px) { .aster-notifications .aster-toast[data-compact] { zoom: calc(.364 * .48); } }
+.aster-toast[data-compact] { --cn-h: 40px; --cn-gap: 24px; --cn-pad: 34px; }
+.aster-toast[data-compact] :is([data-part="art"], [data-part="brand"]) { display: none; }
+/* The PlayStation theme's badge would read as the brand of the controller: not on this notice (Andrea, 9 Dec). */
+.aster-toast[data-compact] :is([data-part="ring"], [data-part="badge"], [data-part^="star"]) { display: none; }
+.aster-toast[data-compact][data-theme="playstation"] [data-part="copy"] { right: auto; }
+.aster-toast[data-compact][data-theme] [data-part="copy"] { left: var(--cn-pad); width: auto; }
+.aster-toast[data-compact] strong[data-part="title"] { display: flex; overflow: visible; }
+.aster-toast .aster-toast-controller { -webkit-line-clamp: unset; }
+/* Gaming Mode's volume (Andrea, 14 Dec): the same row as the controller notice. The speaker, the level as a bar
+   that follows it, the number in figures of one width so nothing moves while it changes. */
+.aster-toast-volume { display: inline-flex; align-items: center; gap: var(--cn-gap); color: inherit; }
+.aster-toast-volume .aster-icon { flex: none; width: calc(var(--cn-h) * 1.3); height: calc(var(--cn-h) * 1.3); margin-block: calc(var(--cn-h) * -.15); stroke-width: 1.7; }
+.aster-toast-volume-track { flex: none; width: 460px; height: calc(var(--cn-h) * .3); border-radius: 99px; overflow: hidden; background: color-mix(in srgb, currentColor 24%, transparent); }
+/* The filled part is a whole bar slid under the track, so its end stays a half circle at every level (Andrea, 15 Dec). */
+.aster-toast-volume-track > span { display: block; width: 100%; height: 100%; border-radius: inherit; background: currentColor; transform: translateX(calc(var(--level, 0) * 1% - 100%)); transition: transform 80ms cubic-bezier(.22,1,.36,1); }
+.aster-toast-volume-level { flex: none; min-width: 3ch; text-align: end; font-size: calc(var(--cn-h) / .7 * .8); font-weight: 400; line-height: 1; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .aster-toast-volume-track > span { transition: none; } }
+.aster-toast strong, .aster-toast small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.aster-toast strong { font-size: 17px; font-weight: 600; }
+/* The Texture Pack connection warning uses the category line for the VPN suggestion. */
+.aster-toast.warn:not([data-compact]):not(.aster-notification-call) strong[data-part="title"]:only-child { -webkit-line-clamp: 3; line-height: 1.2; }
+.aster-toast small { font-size: 13px; opacity: .82; }
+.aster-toast[data-theme="xbox"] { --w: 640px; --h: 170px; --art: 72px; --art-r: 22px; --art-x: 14px; }
+.aster-toast[data-theme="xbox"] [data-part="surface"] { left:270px; top:35px; width:600px; height:100px; border-radius:50px; background:#107c10; transform-origin:left center; }
+.aster-toast[data-theme="xbox"] [data-part="brand"] { left:14px; top:14px; box-sizing:border-box; width:var(--art); height:var(--art); padding:calc(var(--art) * (1 - var(--glyph)) / 2); object-fit:contain; }
+.aster-toast[data-theme="xbox"] [data-part="art"] { left:14px; top:14px; background:#ffffff26; }
+.aster-toast[data-theme="xbox"] [data-part="copy"] { width:420px; gap:6px; }
+.aster-toast[data-theme="xbox"] small { font-size:15px; }
+/* Andrea, 15 Dec: the tile is a quarter larger than it was (52 px to 65), the same 12.5 px from the banner's top, bottom and left edge. */
+.aster-toast[data-theme="playstation"] { --w:640px; --h:156px; --art:65px; --art-r:11px; --art-x:12.5px; }
+.aster-toast[data-theme="playstation"] [data-part="surface"] { inset:33px 25px; border-radius:18px; background:linear-gradient(120deg,#23252bf8,#2a2c33f8); overflow:visible; }
+.aster-toast[data-theme="playstation"] [data-part="art"] { inset:12.5px auto auto 12.5px; background:#1c1e24; }
+.aster-toast[data-theme="playstation"] [data-part="copy"] { right:90px; }
+.aster-toast[data-theme="playstation"] :is([data-part="ring"],[data-part="badge"]) { top:24px; right:29px; width:42px; height:42px; border-radius:50%; }
+.aster-toast[data-theme="playstation"] [data-part="badge"] { background:#fafafa; }
+/* The badge is a circle, so its mark uses the glyph box inscribed in it. */
+.aster-toast[data-theme="playstation"] [data-part="badge"] img { width:calc(42px * var(--glyph) * .9); height:calc(42px * var(--glyph) * .9); object-fit:contain; }
+.aster-toast[data-theme="playstation"] [data-part="ring"] { border:2px solid #fffc; }
+.aster-toast[data-theme="gog"] { --w:630px; --h:158px; --art:62px; --art-r:15px; --art-x:27px; }
+.aster-toast[data-theme="gog"] [data-part="surface"] { inset:23px 20px; border-radius:18px; background:linear-gradient(120deg,#251c30fa,#30243cfa); }
+.aster-toast[data-theme="gog"] [data-part="rail"] { inset:0 auto 0 0; width:9px; background:linear-gradient(#b65cff,#c886ff); }
+.aster-toast[data-theme="gog"] [data-part="art"] { left:27px; top:25px; background:#442d52; }
+.aster-toast[data-theme="gog"] [data-part="copy"] { right:20px; }
+/* «Costellazione» (Andrea, 15 Dec): four stars light up and fall into the icon, which is born with a violet halo. */
+.aster-toast[data-theme="gog"] [data-part^="star"] { position:absolute; width:8px; height:8px; border-radius:50%; background:#ecd6ff; opacity:0; }
+.aster-toast[data-theme="gog"] [data-part="star1"] { left:250px; top:45px; }
+.aster-toast[data-theme="gog"] [data-part="star2"] { left:500px; top:53px; }
+.aster-toast[data-theme="gog"] [data-part="star3"] { left:370px; top:111px; }
+.aster-toast[data-theme="gog"] [data-part="star4"] { left:580px; top:103px; }
+.aster-toast[data-theme="gog"] [data-part="ring"] { left:27px; top:25px; box-sizing:border-box; width:var(--art); height:var(--art); border-radius:var(--art-r); border:3px solid #c886ff; opacity:0; }
+.aster-toast[data-theme="gog"] [data-part="title"] { clip-path: inset(0 calc(var(--ph-wipe) * 1%) 0 0); }
+.aster-toast [data-part="sweep"] { top:0; left:0; width:56px; height:100%; background:#ffffff15; }
+/* Epic, Android and Playhub keep the tile outside the surface: --art-x is
+   the tile's settled left edge (after its motion offset) in the surface's coordinates. */
+.aster-toast[data-theme="epic"] { --w:610px; --h:150px; --art:80px; --art-r:10px; --art-x:-46px; }
+.aster-toast[data-theme="epic"] [data-part="surface"] { left:108px; top:35px; width:430px; height:80px; border-radius:10px; background:#0008; transform-origin:left center; }
+.aster-toast[data-theme="epic"] [data-part="copy"] { right:18px; }
+.aster-toast[data-theme="epic"] [data-part="art"] { left:266px; top:35px; background:linear-gradient(120deg,#191a1efa,#212227fa); }
+.aster-toast[data-theme="android16"] { --w:590px; --h:142px; --art:56px; --art-r:19px; --art-x:15px; }
+.aster-toast[data-theme="android16"] [data-part="surface"] { top:27px; left:40px; width:510px; height:88px; border-radius:30px; border:1px solid #52565f55; background:linear-gradient(120deg,#20242c,#2e343e); transform-origin:7.5% center; }
+.aster-toast[data-theme="android16"] [data-part="art"] { top:43px; left:55px; background-color:var(--m3-tile); color:var(--accent); }
+.aster-toast[data-theme="android16"] [data-part="copy"] { right:24px; }
+.aster-toast[data-theme="android16"] [data-part="sweep"] { left:49px; top:29px; width:54px; height:84px; }
+.aster-toast[data-theme="glass"] { --w:650px; --h:150px; --art:76px; --art-r:27px; --art-x:14px; }
+/* The default banner («Playhub») is the Aster UI toast: a flat raised surface with a hairline,
+   a squircle icon tile, no extra marks on it. It follows the theme. */
+.aster-toast[data-theme="glass"] { color: var(--ui-ink-1); font-family: var(--ui-font); }
+.aster-toast[data-theme="glass"] [data-part="surface"] { left:64px; top:27px; width:550px; height:96px; border-radius:30px; corner-shape:round; background:var(--ui-surface-2); border:0; box-shadow:inset 0 0 0 1px var(--ui-line), var(--ui-elev-2); }
+/* «Respiro» (Andrea, 15 Dec): the surface tips forward from its top edge. */
+.aster-toast[data-theme="glass"] [data-part="surface"] { transform: perspective(900px) translate(var(--ph-x), var(--ph-y)) rotateX(calc(var(--ph-rx) * 1deg)) scale(var(--ph-sx), var(--ph-sy)); transform-origin: center top; }
+/* The accent ring around the icon: it draws itself once round, then pulses outwards and is gone. */
+.aster-toast[data-theme="glass"] [data-part="ring"] { left:70px; top:29px; width:92px; height:92px; opacity:0; }
+.aster-toast[data-theme="glass"] [data-part="ring"] svg { display:block; width:100%; height:100%; overflow:visible; }
+.aster-toast[data-theme="glass"] [data-part="ringpath"] { fill:none; stroke:var(--accent); stroke-width:3; stroke-linecap:round; stroke-dasharray:1; stroke-dashoffset:var(--ph-draw); }
+.aster-toast[data-theme="glass"] [data-part="art"] { left:78px; top:37px; border-radius:24px; corner-shape:round; background:var(--ui-surface-3); color:var(--ui-ink-1); }
+.aster-toast[data-theme="glass"] [data-part="copy"] { width:410px; }
+.aster-toast[data-theme="glass"] small { color: var(--ui-ink-2); opacity: 1; }
+.aster-toast[data-theme="glass"] strong { font-weight: 620; letter-spacing: -.01em; }
+/* Short surfaces keep a two-line title plus one detail line inside the pill. */
+.aster-toast:is([data-theme="epic"],[data-theme="android16"]) small { -webkit-line-clamp: 1; }
+@media(max-width:720px) { .aster-notifications .aster-toast { zoom:.72; } }
+@media(max-width:535px) { .aster-notifications .aster-toast { zoom:.48; } }
+/* Andrea, 15 Dec: Aster's and GOG's banners are drawn exactly as in the reference he approved
+   (Anteprime/notifiche-animazioni): 343 × 96, a 64 px tile, title 21 px and detail 17 px.
+   A Discord call keeps its own wider layout. */
+.aster-toast:is([data-theme="glass"],[data-theme="gog"]):not(.aster-notification-call) { --art:64px; --glyph:.59; }
+.aster-toast:is([data-theme="glass"],[data-theme="gog"]):not(.aster-notification-call) strong { font-size:17px; font-weight:600; letter-spacing:0; }
+/* Andrea, 15 Dec: Aster, GOG and Android use the text sizes of the PlayStation banner (17 px and 13 px). */
+.aster-toast:is([data-theme="glass"],[data-theme="gog"]):not(.aster-notification-call) [data-part="copy"] { gap:2px; }
+.aster-toast[data-theme="glass"]:not(.aster-notification-call) { --w:443px; --art-r:20px; --art-x:16px; --gap:16px; }
+.aster-toast[data-theme="glass"]:not(.aster-notification-call) [data-part="surface"] { width:343px; }
+.aster-toast[data-theme="glass"]:not(.aster-notification-call) [data-part="art"] { left:80px; top:43px; border-radius:20px; }
+.aster-toast[data-theme="glass"]:not(.aster-notification-call) [data-part="ring"] { left:72px; top:35px; width:80px; height:80px; }
+.aster-toast[data-theme="glass"]:not(.aster-notification-call):not([data-compact]) [data-part="copy"] { width:233px; }
+.aster-toast[data-theme="gog"]:not(.aster-notification-call) { --w:383px; --h:142px; --art-r:15px; --art-x:24px; --gap:15px; }
+.aster-toast[data-theme="gog"]:not(.aster-notification-call) [data-part="rail"] { width:7px; }
+.aster-toast[data-theme="gog"]:not(.aster-notification-call) :is([data-part="art"],[data-part="ring"]) { left:24px; top:16px; }
+.aster-toast[data-theme="gog"]:not(.aster-notification-call):not([data-compact]) [data-part="copy"] { right:12px; }
+.aster-toast[data-theme="gog"]:not(.aster-notification-call) [data-part="star1"] { left:149px; top:41px; }
+.aster-toast[data-theme="gog"]:not(.aster-notification-call) [data-part="star2"] { left:297px; top:49px; }
+.aster-toast[data-theme="gog"]:not(.aster-notification-call) [data-part="star3"] { left:223px; top:97px; }
+.aster-toast[data-theme="gog"]:not(.aster-notification-call) [data-part="star4"] { left:345px; top:89px; }
+/* Andrea, 15 Dec. Android follows the accent colour and is drawn as in the reference he approved («Biscotto»):
+   a 343 × 96 pill, the tile 64 px, the pill opening out of the tile. */
+.aster-toast[data-theme="android16"] { --m3-tile: color-mix(in srgb, var(--accent) 30%, #262b33); --m3-on: color-mix(in srgb, var(--accent) 18%, #000); }
+.aster-toast[data-theme="android16"]:not(.aster-notification-call) { --w:500px; --h:150px; --art:64px; --art-r:0px; --art-x:18px; --gap:14px; --glyph:.59; }
+.aster-toast[data-theme="android16"]:not(.aster-notification-call) [data-part="surface"] { top:27px; left:40px; width:420px; height:96px; border-radius:48px; transform-origin:50px center; }
+.aster-toast[data-theme="android16"]:not(.aster-notification-call) [data-part="art"] { top:43px; left:58px; }
+.aster-toast[data-theme="android16"]:not(.aster-notification-call):not([data-compact]) [data-part="copy"] { right:22px; }
+.aster-toast[data-theme="android16"]:not(.aster-notification-call) strong { font-size:17px; font-weight:600; }
+.aster-toast[data-theme="android16"]:not(.aster-notification-call) small { font-size:13px; }
+.aster-toast[data-theme="android16"]:not(.aster-notification-call) [data-part="copy"] { gap:2px; }
+/* The title letter by letter (GOG, Android), the line under it after the last letters have started. */
+.aster-toast[data-theme="gog"] { --chars-at: 880ms; }
+.aster-toast[data-theme="android16"] { --chars-at: 820ms; }
+.aster-toast-word { display:inline-block; white-space:nowrap; }
+.aster-toast-letter { display:inline-block; white-space:pre; animation: aster-toast-letter 300ms cubic-bezier(.22,1,.36,1) both; animation-delay: calc(var(--chars-at, 0ms) + var(--i, 0) * 16ms); }
+.aster-toast [data-lettered] small[data-part="detail"] { animation: aster-toast-letter 420ms cubic-bezier(.22,1,.36,1) both; animation-delay: calc(var(--chars-at, 0ms) + var(--n, 0) * 9ms); }
+@keyframes aster-toast-letter { from { opacity:0; translate:0 16px; } }
+@media (prefers-reduced-motion: reduce) { .aster-toast-letter, .aster-toast [data-lettered] small[data-part="detail"] { animation:none; } }
+/* The volume. Aster: only the filled bar takes the accent. Xbox: its last dot shrinks around its own centre. */
+.aster-toast[data-theme="glass"] .aster-toast-volume-track > span { background: var(--accent); }
+.aster-toast[data-compact][data-theme="xbox"] [data-part="surface"] { transform-origin: 50px center; }
+/* Android: Material 3's slider, horizontal, size M, at twice its dp (the compact notice is drawn at .364):
+   track 40dp, handle 4 × 52dp, 6dp between them, corners 12dp outside and 2dp beside the handle, icon 24dp. */
+/* The bar never changes size (Andrea, 15 Dec): 620 px, and one length, --m3-x, the handle's left edge, places
+   the three pieces, so they move as one and nothing can push the bar wider. */
+.aster-toast-m3 { position:relative; display:block; flex:none; width:620px; height:104px; --m3-track: color-mix(in srgb, var(--accent) 30%, #262b33);
+  --m3-x: calc(612px * var(--level, 0) / 100); transition: --m3-x 80ms cubic-bezier(.2,0,0,1); }
+/* Nothing here is clipped by a box: a clip beside a rounded corner left dark dots in the corners at this small scale. */
+.aster-toast-m3-active, .aster-toast-m3-rest { position:absolute; top:12px; height:80px; transition:opacity 80ms linear; }
+.aster-toast-m3-active { left:0; width:max(0px, calc(var(--m3-x) - 12px)); border-radius:24px 4px 4px 24px; background:var(--accent); color:var(--m3-on); }
+/* Too short to be a shape: near zero the filled piece is gone instead of showing as a sliver beside the handle. */
+.aster-toast-m3[data-empty] .aster-toast-m3-active, .aster-toast-m3[data-full] .aster-toast-m3-rest { opacity:0; }
+.aster-toast-m3-rest { left:calc(var(--m3-x) + 20px); width:max(0px, calc(600px - var(--m3-x))); border-radius:4px 24px 24px 4px; background:var(--m3-track); color:var(--accent); }
+.aster-toast-m3-handle { position:absolute; left:var(--m3-x); top:0; display:grid; justify-items:center; width:8px; height:104px; }
+/* Material narrows the handle from 4dp to 2dp while the value is being moved. */
+.aster-toast-m3-handle > span { width:8px; border-radius:4px; background:var(--accent); animation: aster-toast-m3-press 80ms cubic-bezier(.2,0,0,1) both; }
+@keyframes aster-toast-m3-press { from { width:4px; } }
+.aster-toast-m3 .aster-icon { position:absolute; left:20px; top:16px; width:48px; height:48px; stroke-width:1.9; transition:opacity 80ms linear; }
+.aster-toast-m3[data-low] .aster-toast-m3-active .aster-icon { opacity:0; }
+.aster-toast-m3:not([data-low]) .aster-toast-m3-rest .aster-icon { display:none; }
+.aster-toast[data-theme="android16"]:has(.aster-toast-m3) [data-part="surface"] { background:none; border-color:transparent; overflow:visible; }
+@media (prefers-reduced-motion: reduce) {
+  /* Even the global .01ms transition paints one frame at the pre-measurement width. */
+  .aster-toast[data-compact]:has(.aster-toast-volume, .aster-toast-m3),
+  .aster-toast[data-compact]:has(.aster-toast-volume, .aster-toast-m3) * { transition: none !important; }
+  .aster-toast-m3-handle > span { animation: none; }
+}
+/* Andrea, 15 Dec: on Xbox an icon sits in a circle a quarter larger than the disc of the Xbox logo
+   (the logo is --glyph of the tile), on the same centre. A picture keeps its tile. */
+.aster-toast[data-theme="xbox"] [data-part="art"]:has(> svg) { --disc: calc(var(--art) * var(--glyph) * 1.25);
+  left: calc(14px + (var(--art) - var(--disc)) / 2); top: calc(14px + (var(--art) - var(--disc)) / 2);
+  width: var(--disc); height: var(--disc); border-radius: 50%; }
+.aster-toast[data-theme="xbox"] [data-part="art"]:has(> svg) svg { width: calc(var(--disc) * .62); height: calc(var(--disc) * .62); }
+/* Andrea, 15 Dec: these three banners widen by --grow (NotificationBanner.fitTitle) so the title stays on one line,
+   up to the width of the Xbox banner, and keep more room after the text on the right. */
+.aster-toast[data-theme="glass"]:not(.aster-notification-call):not([data-compact]) { --w: calc(443px + var(--grow, 0px)); }
+.aster-toast[data-theme="glass"]:not(.aster-notification-call):not([data-compact]) [data-part="surface"] { width: calc(343px + var(--grow, 0px)); }
+.aster-toast[data-theme="glass"]:not(.aster-notification-call):not([data-compact]) [data-part="copy"] { width: calc(219px + var(--grow, 0px)); }
+.aster-toast[data-theme="gog"]:not(.aster-notification-call):not([data-compact]) { --w: calc(383px + var(--grow, 0px)); }
+.aster-toast[data-theme="gog"]:not(.aster-notification-call):not([data-compact]) [data-part="copy"] { right: 28px; }
+.aster-toast[data-theme="android16"]:not(.aster-notification-call):not([data-compact]) { --w: calc(500px + var(--grow, 0px)); }
+.aster-toast[data-theme="android16"]:not(.aster-notification-call):not([data-compact]) [data-part="surface"] { width: calc(420px + var(--grow, 0px)); }
+.aster-toast[data-theme="android16"]:not(.aster-notification-call):not([data-compact]) [data-part="copy"] { right: 28px; }
+/* Never flash a portrait or a placeholder before Img has verified its natural dimensions. */
+img.notice-square:not(.is-loaded) { visibility: hidden; }

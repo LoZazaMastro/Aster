@@ -1,0 +1,277 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Aster Setup" Width="872" Height="592" WindowStyle="None" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+ Background="Transparent" AllowsTransparency="True" FontFamily="Segoe UI" FontSize="14" Foreground="#0B0B0C">
+ <!-- Aster Setup. Paper below, ink above, the yellow point of light. Every text is set by Setup.cs in the user's language;
+      every animation is started by Setup.cs, so nothing here moves when Windows animations are off. -->
+ <Window.Resources>
+  <!-- Focus rings appear only for keyboard focus (FocusVisualStyle). -->
+  <Style x:Key="RingDark"><Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+   <Border Margin="-4" CornerRadius="11" BorderBrush="#0B0B0C" BorderThickness="2" SnapsToDevicePixels="True"/>
+  </ControlTemplate></Setter.Value></Setter></Style>
+  <Style x:Key="RingLight"><Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+   <Border Margin="4" CornerRadius="6" BorderBrush="#F4F4F1" BorderThickness="2" SnapsToDevicePixels="True"/>
+  </ControlTemplate></Setter.Value></Setter></Style>
+
+  <Style TargetType="Button">
+   <Setter Property="Foreground" Value="#0B0B0C"/><Setter Property="Background" Value="#E6E5E0"/>
+   <Setter Property="FontSize" Value="14"/><Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Padding" Value="22,0"/><Setter Property="Height" Value="40"/><Setter Property="MinWidth" Value="96"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource RingDark}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border x:Name="surface" CornerRadius="9" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="surface" Property="Opacity" Value="0.86"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="surface" Property="Opacity" Value="0.72"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="surface" Property="Opacity" Value="0.4"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Foreground" Value="#F4F4F1"/><Setter Property="Background" Value="#0B0B0C"/>
+  </Style>
+  <Style x:Key="Quiet" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Foreground" Value="#4A4A45"/><Setter Property="Background" Value="Transparent"/>
+   <Setter Property="MinWidth" Value="0"/><Setter Property="Padding" Value="14,0"/>
+  </Style>
+  <Style x:Key="Small" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Height" Value="32"/><Setter Property="MinWidth" Value="0"/><Setter Property="Padding" Value="14,0"/><Setter Property="FontSize" Value="13"/>
+  </Style>
+  <Style x:Key="Chrome" TargetType="Button">
+   <Setter Property="Width" Value="46"/><Setter Property="Height" Value="40"/><Setter Property="Background" Value="Transparent"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource RingLight}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border Background="{TemplateBinding Background}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+   </ControlTemplate></Setter.Value></Setter>
+   <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#232326"/></Trigger></Style.Triggers>
+  </Style>
+  <Style x:Key="ChromeClose" TargetType="Button" BasedOn="{StaticResource Chrome}">
+   <!-- Same as Chrome, with the window's top-right corner so the hover colour stays inside it. -->
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border Background="{TemplateBinding Background}" CornerRadius="0,10,0,0"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+   </ControlTemplate></Setter.Value></Setter>
+   <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#C42B1C"/></Trigger></Style.Triggers>
+  </Style>
+
+  <!-- Toggle with the point of light: ink track when on, the yellow dot in the knob. The parts trackOn, shade and dot fade
+       and knob slides from Setup.cs (it follows IsChecked, with or without animation). -->
+  <Style TargetType="CheckBox">
+   <Setter Property="Foreground" Value="#0B0B0C"/><Setter Property="FontSize" Value="14"/><Setter Property="Background" Value="Transparent"/>
+   <Setter Property="FocusVisualStyle" Value="{StaticResource RingDark}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+    <StackPanel Orientation="Horizontal" Background="{TemplateBinding Background}">
+     <Grid Width="38" Height="22" VerticalAlignment="Center">
+      <Border x:Name="track" CornerRadius="11" Background="#E4E3DE" BorderBrush="#C9C8C2" BorderThickness="1"/>
+      <Border x:Name="trackOn" CornerRadius="11" Background="#0B0B0C" Opacity="0"/>
+      <Grid x:Name="knob" Width="16" Height="16" Margin="3,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center">
+       <Ellipse Fill="#F4F4F1"/>
+       <Ellipse x:Name="shade" Fill="#8E8E88"/>
+       <Ellipse x:Name="dot" Width="7" Height="7" Fill="#FFCF12" Opacity="0"/>
+      </Grid>
+     </Grid>
+     <ContentPresenter Margin="12,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+    </StackPanel>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="track" Property="BorderBrush" Value="#0B0B0C"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <!-- The bar is ink, its head is the yellow point of light. PART_Track and PART_Indicator are sized by ProgressBar itself. -->
+  <Style TargetType="ProgressBar">
+   <Setter Property="Height" Value="16"/><Setter Property="Minimum" Value="0"/><Setter Property="Maximum" Value="100"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
+    <Grid>
+     <Border x:Name="PART_Track" Height="4" CornerRadius="2" Background="#DCDBD6" VerticalAlignment="Center"/>
+     <Grid x:Name="PART_Indicator" HorizontalAlignment="Left">
+      <Border x:Name="fill" Height="4" CornerRadius="2" Background="#0B0B0C" VerticalAlignment="Center"/>
+      <Canvas x:Name="head" Width="0" HorizontalAlignment="Right">
+       <Ellipse Canvas.Left="-8" Canvas.Top="0" Width="16" Height="16" Fill="#FFCF12" Stroke="#F4F4F1" StrokeThickness="2.5"/>
+      </Canvas>
+     </Grid>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsIndeterminate" Value="True"><Setter TargetName="fill" Property="Visibility" Value="Hidden"/><Setter TargetName="head" Property="Visibility" Value="Hidden"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="Heading" TargetType="TextBlock">
+   <Setter Property="FontSize" Value="24"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+  <Style x:Key="Body" TargetType="TextBlock">
+   <Setter Property="FontSize" Value="14.5"/><Setter Property="Foreground" Value="#5A5A55"/><Setter Property="TextWrapping" Value="Wrap"/>
+   <Setter Property="LineHeight" Value="22"/><Setter Property="MaxWidth" Value="640"/><Setter Property="HorizontalAlignment" Value="Left"/>
+  </Style>
+  <Style x:Key="Label" TargetType="TextBlock">
+   <Setter Property="FontSize" Value="13"/><Setter Property="Foreground" Value="#6B6B65"/>
+  </Style>
+ </Window.Resources>
+
+ <Grid x:Name="Root" Margin="16">
+  <!-- Window surface: ink behind title bar and header (40 + 164 of 560), paper below; it also casts the shadow. -->
+  <Border CornerRadius="10">
+   <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+    <GradientStop Offset="0" Color="#0B0B0C"/><GradientStop Offset="0.3643" Color="#0B0B0C"/>
+    <GradientStop Offset="0.3643" Color="#F4F4F1"/><GradientStop Offset="1" Color="#F4F4F1"/>
+   </LinearGradientBrush></Border.Background>
+   <Border.Effect><DropShadowEffect BlurRadius="26" ShadowDepth="6" Direction="270" Opacity="0.32" Color="#000000"/></Border.Effect>
+  </Border>
+  <Grid>
+   <Grid.RowDefinitions><RowDefinition Height="40"/><RowDefinition Height="164"/><RowDefinition/><RowDefinition Height="72"/></Grid.RowDefinitions>
+
+   <!-- Header: the wordmark is Aster, the mascot; its «a» is a live eye (monogram coordinates, 20 units down). -->
+   <Grid x:Name="Header" Grid.Row="1" Background="#0B0B0C">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <StackPanel Margin="48,30,0,0" VerticalAlignment="Top">
+     <Viewbox Height="60" HorizontalAlignment="Left" Stretch="Uniform" UseLayoutRounding="False">
+      <Canvas Width="446.08" Height="127.6">
+       <Path Fill="#F4F4F1" Data="F1 M83 126H104V20L83 24.46V28.77Q71.61 24.4 56.2 24.4Q28.86 24.4 14.19 38.16Q0 51.46 0 76Q0 100.54 14.19 113.84Q28.86 127.6 56.2 127.6Q71.61 127.6 83 123.23ZM359.58 37.29Q346.49 24.4 323.03 24.4Q298.3 24.4 285.18 38.64Q273.03 51.82 273.03 76Q273.03 100.18 285.18 113.36Q298.3 127.6 323.03 127.6Q344.29 127.6 356.87 117.2L354.44 105.77L345.56 101.11Q338.76 110.1 323.03 110.1Q308.65 110.1 301.83 102.7Q295.08 95.38 294.17 80.75H372.91C372.99 79.2 373.03 77.62 373.03 76C373.03 71.46 372.73 67.2 372.12 63.25H372.07Q369.43 47 359.58 37.29ZM183.3 54L193.73 51.78Q192.98 40.09 184.18 32.71Q174.25 24.4 157.3 24.4Q140.33 24.4 130.75 31.74Q120.8 39.37 120.8 53.07Q120.8 63.89 128.41 70Q132.71 73.45 144.97 77.95Q149.97 79.79 152.8 80.9Q155.69 82.05 160.89 83.96Q171.35 87.81 173.83 89.71Q176.3 91.61 176.3 95.92Q176.3 103.47 172.19 106.66Q167.76 110.1 157.3 110.1Q146.85 110.1 142.02 106.7Q138.3 104.09 138.3 99H127.8L117.38 101.21Q118.25 112.89 128.48 120.08Q139.17 127.6 157.3 127.6Q176.04 127.6 186.51 119.46Q197.3 111.08 197.3 95.92Q197.3 83.93 188.05 76.84Q183.01 72.97 169.38 67.96Q164.43 66.14 161.8 65.1Q158.71 63.87 153.44 61.94Q144.59 58.69 142.98 57.39Q141.8 56.44 141.8 53.07Q141.8 47.05 144.97 44.62Q148.52 41.9 157.3 41.9Q172.8 41.9 172.8 54ZM83 101.75Q82.76 101.99 82.51 102.22Q74.11 110.1 56.2 110.1Q38.29 110.1 29.89 102.22Q21 93.88 21 76Q21 58.12 29.89 49.78Q38.29 41.9 56.2 41.9Q74.11 41.9 82.51 49.78Q82.76 50.01 83 50.25ZM236.27 0L215.27 4.46V26H207.27V43.5H215.27V96.85Q215.27 110.91 223.26 118.9Q231.96 127.6 247.77 127.6H267.13L263.41 110.1H247.77Q241.8 110.1 239.39 107.69Q236.27 104.57 236.27 96.85V43.5H265.27V26H236.27ZM386.22 126H407.22V84Q407.22 63.25 413.38 50.86Q417.83 41.9 422.72 41.9H446.08L442.36 24.4H422.72Q414 24.4 407.22 28.59V24.4L386.22 28.86ZM350.83 63.25H295.22Q297.07 54.46 301.83 49.3Q308.65 41.9 323.03 41.9Q336.75 41.9 343.54 48.59Q348.84 53.81 350.83 63.25Z"/>
+       <Canvas x:Name="Eye" Canvas.Left="0" Canvas.Top="20" Width="104" Height="107.6">
+        <!-- Pupil: the yellow point, clipped to the counter of the «a». -->
+        <Canvas>
+         <Canvas.Clip><PathGeometry Figures="M83 81.75Q82.76 81.99 82.51 82.22Q74.11 90.1 56.2 90.1Q38.29 90.1 29.89 82.22Q21 73.88 21 56Q21 38.12 29.89 29.78Q38.29 21.9 56.2 21.9Q74.11 21.9 82.51 29.78Q82.76 30.01 83 30.25V81.75Z"/></Canvas.Clip>
+         <Ellipse x:Name="Pupil" Canvas.Left="43.3" Canvas.Top="45.5" Width="21" Height="21" Fill="#FFCF12"/>
+        </Canvas>
+        <!-- Lids: the ink of the letters, clipped to the counter grown by 5% so no seam shows where they meet the letter. -->
+        <Canvas>
+         <Canvas.Clip><PathGeometry Figures="M83 81.75Q82.76 81.99 82.51 82.22Q74.11 90.1 56.2 90.1Q38.29 90.1 29.89 82.22Q21 73.88 21 56Q21 38.12 29.89 29.78Q38.29 21.9 56.2 21.9Q74.11 21.9 82.51 29.78Q82.76 30.01 83 30.25V81.75Z">
+          <PathGeometry.Transform><ScaleTransform CenterX="52" CenterY="56" ScaleX="1.05" ScaleY="1.05"/></PathGeometry.Transform>
+         </PathGeometry></Canvas.Clip>
+         <!-- Upper lid: its lower edge rests on the top of the counter (21.9) and moves down. -->
+         <Rectangle x:Name="LidTop" Canvas.Left="17" Canvas.Top="-68.1" Width="70" Height="90" Fill="#F4F4F1"/>
+         <!-- Lower lid: its upper edge rests on the bottom of the counter (90.1) and moves up. -->
+         <Rectangle x:Name="LidBottom" Canvas.Left="17" Canvas.Top="90.1" Width="70" Height="90" Fill="#F4F4F1"/>
+         <!-- Happy: a lower lid whose edge arches up, drawn in place and kept 46 units down until needed. -->
+         <Path x:Name="LidSmile" Fill="#F4F4F1" Data="M17 140L17 70Q52 42 87 70L87 140Z"/>
+         <!-- Sorry: an upper lid that droops, drawn in place and kept 64 units up until needed. -->
+         <Path x:Name="LidSad" Fill="#F4F4F1" Data="M17 -40L87 -40L87 33Q60 33 17 47Z"/>
+        </Canvas>
+        <!-- The whole «a» takes the click: poking Aster in the eye. -->
+        <Rectangle x:Name="Poke" Width="104" Height="107.6" Fill="Transparent"/>
+       </Canvas>
+      </Canvas>
+     </Viewbox>
+     <TextBlock x:Name="Version" Margin="0,18,0,0" FontSize="13" Foreground="#85857F"/>
+    </StackPanel>
+    <!-- Aster's speech bubble: only here, next to the mascot, the text speaks in first person. -->
+    <Grid x:Name="Bubble" Grid.Column="1" Margin="30,34,40,0" VerticalAlignment="Top" HorizontalAlignment="Left">
+     <Path Fill="#202023" Data="M0 9L10 0L10 16Z" Margin="-9,10,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"/>
+     <Border CornerRadius="14" Background="#202023" Padding="16,10,18,11" MaxWidth="380" HorizontalAlignment="Left">
+      <TextBlock x:Name="BubbleText" FontSize="14" Foreground="#ECECE7" TextWrapping="Wrap" LineHeight="20"/>
+     </Border>
+    </Grid>
+   </Grid>
+
+   <!-- Pages: only one is visible; Setup.cs cross-fades them. -->
+   <Grid x:Name="Pages" Grid.Row="2" Margin="48,30,48,0">
+    <!-- One question per page. Installing: Welcome, Terms, Where, Shortcuts. Uninstalling: Welcome, Keep. Then Result. -->
+    <StackPanel x:Name="Welcome" VerticalAlignment="Top">
+     <TextBlock x:Name="WelcomeTitle" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+     <TextBlock x:Name="WelcomeText" Style="{StaticResource Body}"/>
+    </StackPanel>
+    <StackPanel x:Name="Terms" VerticalAlignment="Top" Visibility="Collapsed">
+     <TextBlock x:Name="TermsTitle" Style="{StaticResource Heading}" Margin="0,0,0,10"/>
+     <ScrollViewer x:Name="TermsView" MaxHeight="202" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="True">
+      <StackPanel Margin="0,0,8,0">
+       <TextBlock x:Name="TermsUse" Style="{StaticResource Body}" MaxWidth="736"/>
+       <TextBlock x:Name="TermsWarranty" Style="{StaticResource Body}" MaxWidth="736" Margin="0,10,0,0"/>
+       <TextBlock x:Name="TermsRights" Style="{StaticResource Body}" MaxWidth="736" Margin="0,10,0,0" Foreground="#202022"/>
+      </StackPanel>
+     </ScrollViewer>
+    </StackPanel>
+    <StackPanel x:Name="Where" VerticalAlignment="Top" Visibility="Collapsed">
+     <TextBlock x:Name="WhereTitle" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+     <TextBlock x:Name="WhereText" Style="{StaticResource Body}" Margin="0,0,0,22"/>
+     <TextBlock x:Name="FolderLabel" Style="{StaticResource Label}" Margin="0,0,0,8"/>
+     <Border CornerRadius="11" Background="#FFFFFF" BorderBrush="#DCDBD6" BorderThickness="1" Padding="14,5,5,5">
+      <DockPanel>
+       <Button x:Name="Browse" DockPanel.Dock="Right" Style="{StaticResource Small}"/>
+       <TextBlock x:Name="Folder" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" FontSize="14"/>
+      </DockPanel>
+     </Border>
+    </StackPanel>
+    <StackPanel x:Name="Shortcuts" VerticalAlignment="Top" Visibility="Collapsed">
+     <TextBlock x:Name="ShortcutsTitle" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+     <TextBlock x:Name="ShortcutsText" Style="{StaticResource Body}"/>
+     <CheckBox x:Name="Desktop" IsChecked="True" Margin="0,22,0,0" HorizontalAlignment="Left"/>
+     <CheckBox x:Name="StartMenu" IsChecked="True" Margin="0,14,0,0" HorizontalAlignment="Left"/>
+     <!-- Aster starts when the setup closes after a successful installation. -->
+     <CheckBox x:Name="LaunchNow" IsChecked="True" Margin="0,14,0,0" HorizontalAlignment="Left"/>
+     <TextBlock x:Name="PermissionNote" Style="{StaticResource Label}" Margin="0,22,0,0"/>
+    </StackPanel>
+    <!-- Uninstalling only: keep or delete what Aster made (its folder in AppData). -->
+    <StackPanel x:Name="Keep" VerticalAlignment="Top" Visibility="Collapsed">
+     <TextBlock x:Name="KeepTitle" Style="{StaticResource Heading}" Margin="0,0,0,18"/>
+     <CheckBox x:Name="KeepData" IsChecked="True" HorizontalAlignment="Left"/>
+     <TextBlock x:Name="KeepDataInfo" Style="{StaticResource Body}" FontSize="13.5" LineHeight="20" Margin="50,6,0,0"/>
+     <TextBlock x:Name="KeepNote" Style="{StaticResource Label}" Margin="0,22,0,0"/>
+    </StackPanel>
+    <StackPanel x:Name="Result" VerticalAlignment="Top" Visibility="Collapsed">
+     <TextBlock x:Name="StateTitle" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+     <TextBlock x:Name="StateInfo" Style="{StaticResource Body}"/>
+     <Grid Margin="0,34,0,0">
+      <ProgressBar x:Name="Progress" IsIndeterminate="True"/>
+      <Ellipse x:Name="BusyHead" Width="16" Height="16" HorizontalAlignment="Left" Margin="-8,0,0,0" Fill="#FFCF12" Stroke="#F4F4F1" StrokeThickness="2.5" IsHitTestVisible="False">
+       <Ellipse.RenderTransform><TranslateTransform/></Ellipse.RenderTransform>
+       <Ellipse.Style><Style TargetType="Ellipse">
+        <Setter Property="Visibility" Value="Collapsed"/>
+        <Style.Triggers>
+         <MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+           <Condition Binding="{Binding IsIndeterminate, ElementName=Progress}" Value="True"/>
+           <Condition Binding="{Binding Visibility, ElementName=Progress}" Value="Visible"/>
+          </MultiDataTrigger.Conditions>
+          <Setter Property="Visibility" Value="Visible"/>
+         </MultiDataTrigger>
+        </Style.Triggers>
+       </Style></Ellipse.Style>
+      </Ellipse>
+     </Grid>
+     <Grid x:Name="Meta" Margin="0,10,0,0">
+      <TextBlock x:Name="Step" Style="{StaticResource Label}" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis" Margin="0,0,70,0"/>
+      <TextBlock x:Name="Percent" Style="{StaticResource Label}" HorizontalAlignment="Right"/>
+     </Grid>
+    </StackPanel>
+   </Grid>
+
+   <!-- Footer. -->
+   <Border Grid.Row="3" BorderBrush="#E0DFDA" BorderThickness="0,1,0,0">
+    <Grid x:Name="Footer" Margin="24,0,32,0">
+     <!-- Cancel on the left; on the right only where to go: Back (from the second page on) and Next or Install. -->
+     <Button x:Name="Cancel" Style="{StaticResource Quiet}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+      <Button x:Name="Aside" Margin="0,0,12,0" Visibility="Hidden"/>
+      <Button x:Name="Primary" Style="{StaticResource Primary}" IsDefault="True"/>
+     </StackPanel>
+    </Grid>
+   </Border>
+
+   <!-- Title bar, last in the tree so Tab reaches the page first. -->
+   <Border x:Name="TitleBar" Grid.Row="0" Background="Transparent">
+    <Grid>
+     <StackPanel Orientation="Horizontal" Margin="14,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+      <Viewbox Height="14" Stretch="Uniform" UseLayoutRounding="False">
+       <Canvas Width="104" Height="107.6">
+        <Path Fill="#F4F4F1" Data="F1 M83 106H104V0L83 4.46V8.77Q71.61 4.4 56.2 4.4Q28.86 4.4 14.19 18.16Q0 31.46 0 56Q0 80.54 14.19 93.84Q28.86 107.6 56.2 107.6Q71.61 107.6 83 103.23ZM83 81.75Q82.76 81.99 82.51 82.22Q74.11 90.1 56.2 90.1Q38.29 90.1 29.89 82.22Q21 73.88 21 56Q21 38.12 29.89 29.78Q38.29 21.9 56.2 21.9Q74.11 21.9 82.51 29.78Q82.76 30.01 83 30.25V81.75Z"/>
+        <Ellipse Canvas.Left="43.3" Canvas.Top="45.5" Width="21" Height="21" Fill="#FFCF12"/>
+       </Canvas>
+      </Viewbox>
+      <TextBlock x:Name="TitleText" Text="Aster Setup" Margin="10,0,0,0" VerticalAlignment="Center" Foreground="#9A9A95" FontSize="12"/>
+     </StackPanel>
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+      <Button x:Name="MinimizeButton" Style="{StaticResource Chrome}" ToolTip="Minimize" AutomationProperties.Name="Minimize">
+       <Path Data="M0 0.5L10 0.5" Stroke="#C8C8C3" StrokeThickness="1" SnapsToDevicePixels="True"/>
+      </Button>
+      <Button x:Name="CloseButton" Style="{StaticResource ChromeClose}" ToolTip="Close" AutomationProperties.Name="Close">
+       <Path Data="M0 0L10 10M10 0L0 10" Stroke="#C8C8C3" StrokeThickness="1.1"/>
+      </Button>
+     </StackPanel>
+    </Grid>
+   </Border>
+  </Grid>
+  <Border CornerRadius="10" BorderThickness="1" BorderBrush="#30000000" IsHitTestVisible="False"/>
+ </Grid>
+</Window>

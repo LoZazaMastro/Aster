@@ -1,0 +1,159 @@
+/* Full-screen synced lyrics inside the Now Playing stage. */
+.np-lyrics {
+  --np-lyrics-ink: #fff;
+  --np-lyrics-base: #0a0a0d;
+  --np-lyrics-bg: color-mix(in srgb, var(--np-accent) 46%, var(--np-lyrics-base));
+  --np-lyrics-bg-deep: color-mix(in srgb, var(--np-accent) 22%, var(--np-lyrics-base));
+  --np-lyrics-size: clamp(22px, 2.9vw, 124px);
+  --np-lyrics-top: clamp(22px, 5.2vh, 110px);
+  position: absolute;
+  inset: 0;
+  color: var(--np-lyrics-ink);
+  background: linear-gradient(165deg, var(--np-lyrics-bg) 0%, var(--np-lyrics-bg-deep) 100%);
+}
+.aster-light .np-lyrics {
+  --np-lyrics-ink: #12151d;
+  --np-lyrics-base: #f3f5fa;
+  --np-lyrics-bg: color-mix(in srgb, var(--np-accent) 30%, var(--np-lyrics-base));
+  --np-lyrics-bg-deep: color-mix(in srgb, var(--np-accent) 14%, var(--np-lyrics-base));
+}
+/* One static, blurred copy of the cover adds depth; it is drawn once, not per line. */
+.np-lyrics-backdrop {
+  position: absolute;
+  inset: -12%;
+  background: var(--np-lyrics-cover, none) center / cover no-repeat;
+  filter: blur(clamp(40px, 6vw, 220px)) saturate(1.25);
+  opacity: .32;
+  pointer-events: none;
+}
+.aster-light .np-lyrics-backdrop { opacity: .2; }
+
+.np-lyrics-header {
+  position: absolute;
+  z-index: 2;
+  inset: var(--np-lyrics-top) var(--pad-x) auto;
+  display: flex;
+  align-items: center;
+  gap: clamp(10px, 1.05vw, 44px);
+  min-width: 0;
+}
+.np-lyrics-cover {
+  position: relative;
+  flex: none;
+  width: clamp(44px, 3.9vw, 168px);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  color: color-mix(in srgb, var(--np-lyrics-ink) 55%, transparent);
+  background: color-mix(in srgb, var(--np-lyrics-ink) 10%, transparent);
+  box-shadow: 0 .4vw 1.6vw #0000004d;
+}
+.np-lyrics-cover svg { width: 70%; }
+.np-lyrics-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .35s ease; }
+.np-lyrics-cover img.is-loaded { opacity: 1; }
+.np-lyrics-heading { min-width: 0; display: grid; gap: .15em; }
+.np-lyrics-heading h1, .np-lyrics-heading p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.np-lyrics-heading h1 { font-size: clamp(15px, 1.36vw, 58px); font-weight: 700; line-height: 1.15; }
+.np-lyrics-heading p { font-size: clamp(13px, 1.12vw, 48px); opacity: .72; line-height: 1.2; }
+
+.np-lyrics-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  outline: none;
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 14%, #000 27%, #000 82%, transparent 100%);
+}
+.np-lyrics-scroll::-webkit-scrollbar { display: none; }
+.np-lyrics-lines {
+  list-style: none;
+  margin: 0;
+  /* The first line starts at the follow point and the last can reach it. */
+  padding: calc(37vh - .62 * var(--np-lyrics-size)) var(--pad-x) 62vh;
+  max-width: min(78vw, 46em);
+  font-size: var(--np-lyrics-size);
+  font-weight: 760;
+  line-height: 1.24;
+  letter-spacing: -.018em;
+}
+.np-lyrics-lines li {
+  margin: 0 0 .5em;
+  overflow-wrap: anywhere;
+  transform-origin: 0 50%;
+  opacity: .34;
+  transform: scale(.985);
+  transition: opacity .45s ease, transform .45s cubic-bezier(.2, .7, .2, 1), text-shadow .45s ease;
+}
+.np-lyrics-lines li[data-phase="past"] { opacity: .58; }
+.np-lyrics-lines li[data-phase="current"] {
+  opacity: 1;
+  transform: none;
+  text-shadow: 0 0 .8em color-mix(in srgb, var(--np-lyrics-ink) 18%, transparent);
+}
+.aster-light .np-lyrics-lines li[data-phase="current"] { text-shadow: none; }
+.np-lyrics-lines li[data-phase="plain"] { opacity: .9; transform: none; font-weight: 650; }
+.np-lyrics-lines li[data-phase="plain"].is-instrumental { height: .6em; margin: 0; }
+.np-lyrics-lines li.is-instrumental span { display: inline-block; transform-origin: 50% 60%; }
+.np-lyrics[data-playing="true"] .np-lyrics-lines li[data-phase="current"].is-instrumental span {
+  animation: np-lyrics-breathe 2.4s ease-in-out infinite;
+}
+@keyframes np-lyrics-breathe {
+  50% { transform: scale(1.14); opacity: .78; }
+}
+/* While the player scrolls by hand every line is readable. */
+.np-lyrics[data-manual="true"] .np-lyrics-lines li:not([data-phase="current"]) { opacity: .72; }
+
+.np-lyrics-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: .5em;
+  padding: 0 var(--pad-x);
+  text-align: center;
+}
+.np-lyrics-status p { margin: 0; font-size: clamp(20px, 2.3vw, 98px); font-weight: 720; letter-spacing: -.015em; }
+.np-lyrics-status span { font-size: clamp(13px, 1.2vw, 52px); opacity: .7; }
+.np-lyrics-footer {
+  position: absolute;
+  z-index: 2;
+  inset: auto var(--pad-x) clamp(18px, 4.2vh, 90px) auto;
+  display: flex;
+  gap: 1.2em;
+  font-size: clamp(11px, .88vw, 38px);
+  opacity: .62;
+}
+.np-stage[data-effect="lyrics"] .np-effect-label {
+  color: #fff;
+}
+@media (prefers-reduced-motion: reduce) {
+  .np-lyrics-cover img, .np-lyrics-lines li { transition: none; }
+  .np-lyrics-lines li { transform: none; }
+  .np-lyrics[data-playing="true"] .np-lyrics-lines li[data-phase="current"].is-instrumental span { animation: none; }
+}
+.np-lyrics-layer { position: absolute; inset: 0; }
+
+/* Transport left of the cover: left/right open it, it closes after the idle time. Its width
+   grows from zero, so the cover and the title slide aside as the buttons fade in. */
+.np-lyrics-transport {
+  display: grid;
+  grid-template-columns: 0fr;
+  margin-inline-end: calc(-1 * clamp(10px, 1.05vw, 44px));
+  opacity: 0;
+  pointer-events: none;
+  transition: grid-template-columns .5s ease, margin .5s ease, opacity .5s ease;
+}
+.np-lyrics-transport[data-shown="true"] { grid-template-columns: 1fr; margin-inline-end: 0; opacity: 1; pointer-events: auto; }
+.np-lyrics-transport-clip { min-width: 0; overflow: hidden; padding-block: 4px; }
+.np-lyrics-transport .np-stage-transport { padding: 0 4px; }
+@media (prefers-reduced-motion: reduce) { .np-lyrics-transport { transition: opacity .2s ease; } }

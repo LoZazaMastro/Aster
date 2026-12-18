@@ -1,0 +1,73 @@
+{
+  "svcl": {
+    "version": "1.28",
+    "url": "https://www.nirsoft.net/utils/svcl-x64.zip",
+    "size": 91865,
+    "sha256": "7ba008e9ece8b3eda323ef01711e4647eb7f40b28dc25f98b2ed6a738810bfcd",
+    "payload": "svcl.exe",
+    "payload_size": 166400,
+    "payload_sha256": "0c4738296d253495bc995da7b5938e27b306c8f204dc9f7d4d5d455f1d8d3e38"
+  },
+  "yt-dlp": {
+    "version": "2026.12.06",
+    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe",
+    "size": 23634477,
+    "sha256": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5"
+  },
+  "yt-dlp-bundled": {
+    "version": "2026.11.23",
+    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe",
+    "size": 23627865,
+    "sha256": "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c"
+  },
+  "libmpv-wrapper": {
+    "version": "0.1.1",
+    "url": "https://github.com/nini22P/libmpv-wrapper/releases/download/v0.1.1/libmpv-wrapper-windows-x86_64.zip",
+    "size": 196183,
+    "sha256": "d2ff8b2edcd34d2968e544adaa915e5e5c48eb1a0995945005269c2af119a492",
+    "archive": "wrapper.zip",
+    "entry": "bin/libmpv-wrapper.dll",
+    "payload": "libmpv-wrapper.dll",
+    "payload_sha256": "0d5adead5f175c55e0790a80924ec0a2636f72e3675c79a6d9d9568b2ed2384a"
+  },
+  "libmpv": {
+    "version": "2026-11-30-6a98198312",
+    "url": "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-11-30-6a98198312/mpv-dev-lgpl-x86_64-20261130-git-6a98198312.7z",
+    "size": 29291507,
+    "sha256": "dce3508ee0e3ce68eaad794059ebb819fc06c184239749d7f0abebc636df0734",
+    "archive": "mpv.7z",
+    "entry": "libmpv-2.dll",
+    "payload": "libmpv-2.dll",
+    "payload_sha256": "4e617d1867ec70d61c87fb5c625c0f9fabb885cc4655cf896344b5841594789c"
+  },
+  "xemu-empty-disk": {
+    "version": "v20260516-0955",
+    "url": "https://github.com/xemu-project/xemu-dashboard/releases/download/v20260516-0955/xbox_hdd.qcow2",
+    "size": 1638400,
+    "sha256": "00d7df7a2bc235f8801764f00b7f40e194d1e392f7a9619d6b2396c89770f6dd"
+  },
+  "xemu-mcpx": {
+    "version": "3effc4a043e0fca93f5882c62eba9a2344b02d56",
+    "url": "https://raw.githubusercontent.com/Abdess/retrobios/3effc4a043e0fca93f5882c62eba9a2344b02d56/bios/Microsoft/Xbox/mcpx_1.0.bin",
+    "size": 512,
+    "sha256": "e99e3a772bf5f5d262786aee895664eb96136196e37732fe66e14ae062f20335"
+  },
+  "xemu-complex-4627": {
+    "version": "3effc4a043e0fca93f5882c62eba9a2344b02d56",
+    "url": "https://raw.githubusercontent.com/Abdess/retrobios/3effc4a043e0fca93f5882c62eba9a2344b02d56/bios/Microsoft/Xbox/Complex_4627.bin",
+    "size": 1048576,
+    "sha256": "3d5fae186cb31b5a6331155e532ef63e493afd85d7af8576fb52c95d0ce0362c"
+  },
+  "xenia-game-patches": {
+    "version": "6233afac92fa05f988ffe9ac4c79ba4a783979c0",
+    "url": "https://codeload.github.com/xenia-canary/game-patches/zip/6233afac92fa05f988ffe9ac4c79ba4a783979c0",
+    "size": 637036,
+    "sha256": "11f89808918fba81c140838858f561c922c0c0753891f71908267f0d81bcea2e"
+  },
+  "webview2": {
+    "version": "158.0.4370.45",
+    "url": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/58f85fae-b5f5-4443-9b8d-6d4cf627d6f6/MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
+    "size": 294302984,
+    "sha256": "45769d66809a9652050f8a91ab5329881b65cc4123fe7c733841deefbef91bf6"
+  }
+}

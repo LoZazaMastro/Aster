@@ -1,0 +1,173 @@
+.emulator-profiles { position: absolute; inset: 0; z-index: 40; --emulator-list-inset: .35rem; }
+/* Andrea, 10 Dec (E62): each page fades out before the next fades in; the canvas under them keeps
+   Settings from showing through between the pages and while the editor closes. */
+.emulator-profiles:not(.is-onboarding) { background: var(--ui-canvas); }
+/* E63: the emulator's icon at the height of the heading. */
+.emulator-profile-heading.is-emulator { align-items: center; gap: max(10px, 1.1rem); }
+.emulator-profile-heading.is-emulator > .emulator-mark {
+  flex: none;
+  inline-size: clamp(2.3rem, 6.5vh, 4.3rem);
+  block-size: clamp(2.3rem, 6.5vh, 4.3rem);
+}
+.emulator-profile-heading.is-emulator > span { inset-block-end: 0; font-size: inherit; }
+.emulator-profiles .aster-modal { padding-block-start: max(80px, 7.8rem); }
+.emulation-first-rom-guide { --emulator-list-inset: .35rem; }
+:is(.emulator-profiles, .emulation-first-rom-guide) .is-panel-list > .setup-scroll-viewport {
+  --emulator-glow-room: var(--ui-space-6);
+  margin: calc(-1 * var(--emulator-glow-room));
+  padding: calc(var(--emulator-list-inset) + var(--emulator-glow-room));
+  scroll-padding-block: calc(var(--emulator-list-inset) + var(--emulator-glow-room));
+}
+:is(.emulator-profiles, .emulation-first-rom-guide) .is-panel-list > .setup-scroll-viewport:is(.has-before, .has-after) {
+  padding-inline-end: calc(max(18px, 1.65rem) + var(--emulator-glow-room));
+}
+:is(.emulator-profiles, .emulation-first-rom-guide) .is-panel-list .aster-row.is-focused { position: relative; z-index: 1; }
+.emulator-profiles .aster-list .aster-row { min-height: max(40px, 4.2rem); }
+.emulator-profiles .aster-row :is(small, .aster-row-value), .emulator-path { overflow-wrap: anywhere; }
+.emulator-path, .emulator-status {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: max(12px, 1.12rem);
+  line-height: 1.4;
+}
+.emulator-status.is-error { color: var(--bad-ink, var(--ink)); }
+.emulator-profiles.is-onboarding .aster-modal {
+  justify-content: center;
+  gap: .9rem;
+  padding: max(5vh, 2rem) max(9vw, 3rem) max(9vh, 5rem) 49vw;
+  background: radial-gradient(ellipse at 28% 47%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 50%), var(--bg);
+}
+.emulator-profiles.is-onboarding .aster-panel-heading h1 {
+  max-width: 18ch;
+  font-size: clamp(2rem, 3vw, 3.6rem);
+  text-wrap: balance;
+}
+.emulator-profiles.is-onboarding .aster-modal > .is-panel-list { flex: 0 1 auto; }
+.emulator-profiles.is-onboarding { --emulator-list-inset: .38rem; }
+.emulator-profiles.is-onboarding .aster-list:not(.setup-scroll-viewport) { padding: var(--emulator-list-inset); }
+.emulator-profiles.is-onboarding .aster-list .aster-row { min-height: max(42px, 3.65rem); }
+.emulation-setup-guide {
+  position: absolute;
+  inset-inline-start: max(8vw, 3rem);
+  inset-block-start: 47%;
+  width: 32vw;
+  transform: translateY(-50%);
+  display: grid;
+  justify-items: center;
+  gap: .9rem;
+  text-align: center;
+}
+.emulation-setup-guide p {
+  max-width: 36ch;
+  margin: 0;
+  color: var(--ink);
+  font-size: clamp(1.05rem, 1.5vw, 1.65rem);
+  line-height: 1.38;
+  text-wrap: pretty;
+}
+.emulation-setup-guide small { max-width: 32ch; color: var(--ink-2); overflow-wrap: anywhere; }
+.emulation-setup-art {
+  position: relative;
+  width: min(26vw, 25rem);
+  aspect-ratio: 1.7;
+  display: grid;
+  place-items: center;
+  margin-bottom: .6rem;
+}
+.emulation-setup-art::before {
+  content: "";
+  position: absolute;
+  inset-inline: 13%;
+  inset-block: 50% auto;
+  border-top: 1px dashed color-mix(in srgb, var(--accent) 44%, var(--stroke));
+}
+.emulation-setup-icon, .emulation-setup-side {
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--stroke));
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg));
+}
+.emulation-setup-icon {
+  width: 47%;
+  aspect-ratio: 1;
+  border-radius: 25%;
+  box-shadow: 0 .8rem 3.2rem color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.emulation-setup-side {
+  position: absolute;
+  width: 23%;
+  aspect-ratio: 1;
+  border-radius: 24%;
+}
+.emulation-setup-side.is-first { inset-inline-start: 3%; inset-block-start: 24%; transform: rotate(-12deg); }
+.emulation-setup-side.is-second { inset-inline-end: 3%; inset-block-end: 23%; transform: rotate(12deg); }
+.emulation-setup-art svg { width: 51%; height: 51%; }
+.emulator-profiles.is-onboarding .aster-modal:has(.emulation-setup-art.is-profiles) [data-guide-target="row-finish"] { margin-block-start: .4rem; }
+.app:has(.emulator-profiles.is-onboarding) > .folder-picker-dialog { z-index: 54; }
+.emulator-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .42rem clamp(.55rem, 1.4vw, 1.6rem);
+  margin: 0;
+  padding: 0 0 .6rem;
+  list-style: none;
+  border-bottom: 1px solid var(--stroke);
+  color: var(--ink-2);
+  font-size: max(12px, 1.12rem);
+}
+.emulator-steps { align-items: center; }
+.emulator-steps > button[role="tab"] { padding: .55rem .15rem; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.emulator-steps > button[role="tab"]:disabled { opacity: .45; cursor: default; }
+.emulator-steps > .hint-part { display: inline-flex; border: 0; background: none; padding: 0; cursor: pointer; }
+.emulator-steps [aria-current="step"] { box-shadow: 0 2px 0 var(--accent); color: var(--ink); font-weight: 660; }
+.emulator-bios-status { display: grid; gap: .42rem; color: var(--ink-2); font-size: max(12px, 1.12rem); }
+.emulator-bios-status strong { color: var(--ink); font-weight: 640; }
+.emulator-bios-status p { margin: 0; line-height: 1.4; }
+.emulator-bios-status ul { display: flex; flex-wrap: wrap; gap: .4rem 1rem; margin: 0; padding: 0; list-style: none; }
+.emulator-bios-status li { display: flex; align-items: center; gap: .35rem; }
+.emulator-bios-status li span:last-child { overflow-wrap: anywhere; }
+.emulator-bios-status li.is-found span:first-child { color: var(--good-ink, var(--good)); }
+.emulator-bios-status li.is-missing span:first-child { color: var(--bad-ink, var(--bad)); }
+
+@media (max-aspect-ratio: 5/4) {
+  .emulator-profiles.is-onboarding .aster-modal { padding-inline: max(5vw, 1.5rem); }
+  .emulation-setup-guide { position: static; width: auto; transform: none; text-align: start; justify-items: start; }
+  .emulation-setup-art { display: none; }
+  .emulation-setup-guide p { max-width: 60ch; }
+}
+
+.emulator-mark {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+}
+.aster-row-content > .emulator-mark {
+  inline-size: 2.45rem;
+  flex: none;
+}
+.emulator-profiles .emulator-mark > img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  border-radius: 0;
+  opacity: 0;
+  transition: opacity .18s ease;
+}
+.emulator-profiles .emulator-mark > img.is-loaded { opacity: 1; }
+.emulator-mark > svg { inline-size: 72%; block-size: 72%; }
+/* E34: the emulator's own icon, as it is, at the size of the other Settings icons. */
+.aster-settings-copy > .emulator-mark { flex: none; width: max(22px, 2.35rem); height: max(22px, 2.35rem); }
+:is(.aster-settings-copy, .account-card) .emulator-mark > img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity .18s ease;
+}
+:is(.aster-settings-copy, .account-card) .emulator-mark > img.is-loaded { opacity: 1; }
+
+.aster-light [data-emulator-mark="retroarch"] > img { filter: brightness(0); }

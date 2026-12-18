@@ -1,0 +1,149 @@
+/* Music Home without a player: the selected card leads, Stremio-style, with the
+   artwork dominating the top of the screen and the shelves below. */
+.music-home-hero-backdrop {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+  background: var(--bg);
+}
+.music-home-hero-art { position: absolute; inset: 0; }
+.music-home-hero-wash {
+  position: absolute;
+  inset: -8%;
+  width: 116%;
+  height: 116%;
+  object-fit: cover;
+  filter: blur(64px) saturate(1.3);
+  opacity: .55;
+}
+.music-home-hero-image {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: min(68vw, 120dvh);
+  height: min(86dvh, 68vw);
+  object-fit: cover;
+  object-position: center 30%;
+  mask-image:
+    linear-gradient(90deg, transparent 0%, #000 34%),
+    linear-gradient(180deg, #000 52%, transparent 96%);
+  mask-composite: intersect;
+}
+.music-home-hero-art[data-portrait] .music-home-hero-image { object-position: center 18%; }
+/* A small picture (a playlist cover without a header picture) is never stretched sharp
+   across the hero: only its wash tints the page, a little stronger. */
+.music-home-hero-art[data-soft] .music-home-hero-image { display: none; }
+.music-home-hero-art[data-soft] .music-home-hero-wash { opacity: .8; }
+/* Skeleton where the picture will appear while the full-size picture arrives (Prospero UI
+   kit parameters, as the covers: bone in the muted text colour at 24 %, one 30 % band every
+   1.7 s with a smoothstep ease, white .16 on dark and .6 on light; a breath with reduced motion). */
+.music-home-hero-wait {
+  --hero-band: rgb(255 255 255 / .16);
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: min(68vw, 120dvh);
+  height: min(86dvh, 68vw);
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .28s cubic-bezier(.333, 0, .667, 1), visibility 0s .28s;
+  background: color-mix(in srgb, var(--ui-ink-3) 24%, transparent);
+  mask-image:
+    linear-gradient(90deg, transparent 0%, #000 34%),
+    linear-gradient(180deg, #000 52%, transparent 96%);
+  mask-composite: intersect;
+  pointer-events: none;
+}
+.aster-light .music-home-hero-wait { --hero-band: rgb(255 255 255 / .6); }
+.music-home-hero-wait::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 30%;
+  background: linear-gradient(90deg, transparent, var(--hero-band), transparent);
+  animation: music-home-hero-sweep 1.7s cubic-bezier(.333, 0, .667, 1) infinite;
+  animation-play-state: paused;
+}
+/* A short delay keeps a picture read from disk in a blink from flashing the skeleton. */
+.music-home-hero-wait[data-waiting] { opacity: 1; visibility: visible; transition: opacity .28s cubic-bezier(.333, 0, .667, 1) .12s, visibility 0s; }
+.music-home-hero-wait[data-waiting]::after { animation-play-state: running; }
+@keyframes music-home-hero-sweep { from { transform: translateX(-100%); } to { transform: translateX(333.34%); } }
+@keyframes music-home-hero-breathe { from { opacity: .65; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .music-home-hero-wait::after { display: none; }
+  .music-home-hero-wait[data-waiting] { animation: music-home-hero-breathe .85s ease-in-out infinite alternate; }
+}
+.music-home-hero-shade {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--bg) 88%, transparent) 0%, color-mix(in srgb, var(--bg) 52%, transparent) 38%, transparent 66%),
+    linear-gradient(180deg, color-mix(in srgb, var(--bg) 55%, transparent) 0%, transparent 22%, transparent 48%, color-mix(in srgb, var(--bg) 78%, transparent) 72%, var(--bg) 94%);
+}
+.app.aster-light:has(> .aster-scene > .view.is-active .music-home-hero-backdrop[data-shown]) > .aster-scene > .topbar::before { background: none; }
+
+.music-home-hero { flex: none; overflow: hidden; }
+.music-home-hero-text {
+  display: grid;
+  align-content: end;
+  justify-items: start;
+  gap: clamp(4px, .55rem, 14px);
+  min-height: clamp(150px, 34dvh, 760px);
+  max-width: min(62%, 68rem);
+  padding-block: clamp(8px, 1.5dvh, 30px) clamp(10px, 2.4dvh, 48px);
+}
+.music-home-hero-kicker {
+  margin: 0;
+  color: var(--accent);
+  font-size: clamp(11px, 1rem, 24px);
+  font-weight: 700;
+  letter-spacing: .22em;
+  text-transform: uppercase;
+}
+/* Long titles are never cut: FitTitle steps the size down (--fit) until they fit two lines.
+   The tight tracking lets the last round letter's ink pass its advance, so the line keeps a
+   little room on the right and nothing clips it. */
+.music-home-hero-text h1 {
+  margin: 0;
+  font-size: calc(clamp(30px, 5rem, 128px) * var(--fit, 1));
+  line-height: 1.02;
+  letter-spacing: -.045em;
+  padding-block: .06em .1em;
+  padding-inline-end: .14em;
+  overflow-wrap: break-word;
+}
+.music-home-hero-subtitle { margin: 0; color: var(--ink); font-size: clamp(14px, 1.45rem, 34px); font-weight: 560; }
+.music-home-hero-description {
+  margin: 0;
+  max-width: 58ch;
+  color: var(--ink-2);
+  font-size: clamp(13px, 1.25rem, 30px);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* The player arrives and leaves with a height animation; keep room for its focus halo. */
+.music-home-player-slot { overflow: clip; overflow-clip-margin: clamp(12px, 1.6rem, 40px); }
+
+/* Without the player the title above already names the selected card, so the
+   captions under covers fold away; they return, animated, with the player. */
+.music-bp[data-home-hero] :is(.spotify-shelf .home-shelf-track > .music-provider-item, .music-bp-shelf-rows .home-shelf-track > .music-bp-tile) :is(strong, small) {
+  opacity: 0;
+  height: 0;
+  margin: 0;
+}
+.music-bp :is(.spotify-shelf .home-shelf-track > .music-provider-item, .music-bp-shelf-rows .home-shelf-track > .music-bp-tile) :is(strong, small) {
+  transition: opacity .3s ease-out, height .35s cubic-bezier(.2, .7, .2, 1), translate .22s ease-out;
+}
+.music-bp[data-home-hero] .music-bp-shelf-rows .home-shelf-track > .music-bp-tile .music-bp-command-text { gap: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .music-bp :is(.spotify-shelf .home-shelf-track > .music-provider-item, .music-bp-shelf-rows .home-shelf-track > .music-bp-tile) :is(strong, small) { transition: none; }
+}
+/* Fixed caption lines so they can fold away smoothly. */
+.music-bp .music-bp-shelf-rows .home-shelf-track > .music-bp-tile .music-bp-command-text :is(strong, small) { display: block; line-height: 1.3; height: 1.3em; }

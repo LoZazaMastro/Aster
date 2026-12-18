@@ -1,0 +1,21 @@
+.aster-search-field.setup-input-row { width: 100%; display: block; }
+.aster-search-field.setup-input-row.aster-view-search {
+  inline-size: min(100%, clamp(280px, 62rem, 1320px));
+  margin-inline: auto;
+}
+.aster-tab-page:has(.aster-view-search) {
+  inset-block-start: max(63px, 7.4rem);
+  row-gap: max(10px, 1.1rem);
+}
+.aster-tab-page:has(.aster-view-search) > .setup-scroll-frame.is-panel-list > .setup-scroll-viewport {
+  padding-block-start: 5px;
+}
+.aster-tab-page:has(.aster-view-search) > .setup-scroll-frame.is-panel-list > .music-provider-page-scroll {
+  padding-inline: var(--music-focus-space);
+}
+.aster-tab-page:has(.aster-view-search) > .setup-scroll-frame.is-panel-list > .music-bp-scroll {
+  padding-inline: 9px;
+}
+.aster-search-submit { display: grid; place-items: center; pointer-events: auto; }
+.aster-search-submit svg { width: 100%; height: auto; }
+.aster-global-search-field.setup-input-row { width: min(67rem, calc(100% - max(28px, 7rem))); }

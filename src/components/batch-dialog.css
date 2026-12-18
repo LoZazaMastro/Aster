@@ -1,0 +1,51 @@
+.batch-dialog-progress { display: grid; gap: .8rem; margin-top: 1.4rem; }
+.batch-dialog-card > :is(.keyflow-title, .batch-dialog-progress, .keyflow-error) { text-align: center; }
+.batch-dialog-outcome { display: grid; justify-items: center; gap: .6rem; }
+.batch-dialog-outcome strong { font-size: 1.65rem; }
+.batch-dialog-check {
+  display: grid; place-items: center; width: 3.7rem; aspect-ratio: 1;
+  border-radius: 50%; color: #15341c; background: #69da8c; font-size: 2.25rem; font-weight: 800;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .batch-dialog-check { animation: batch-check-appear .26s ease-out both; }
+}
+@keyframes batch-check-appear { from { opacity: 0; transform: scale(.8); } }
+.batch-dialog-progress p { margin: 0; color: var(--ink-2); font-size: max(14px, 1.17rem); line-height: 1.45; }
+.batch-dialog-progress .batch-dialog-summary { color: var(--ink-3); font-size: max(13px, 1.02rem); }
+.batch-dialog-bar {
+  height: max(7px, .58rem);
+  background: var(--glass-hi);
+  border-radius: 100vmax;
+  overflow: hidden;
+}
+.batch-dialog-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: inherit;
+  transition: width .22s ease;
+}
+.batch-dialog-bar { --batch-dialog-dot: max(7px, .58rem); }
+/* No share to show yet: the pupil of Aster looks from one end of the track to the other. */
+.batch-dialog-bar:not([aria-valuenow]) > span {
+  width: 100%;
+  background: none;
+  animation: batch-dialog-waiting 1.4s cubic-bezier(.55, 0, .45, 1) infinite alternate;
+}
+.batch-dialog-bar:not([aria-valuenow]) > span::before {
+  content: "";
+  display: block;
+  width: var(--batch-dialog-dot);
+  height: 100%;
+  border-radius: 50%;
+  background: var(--accent);
+}
+@keyframes batch-dialog-waiting { from { transform: none; } to { transform: translateX(calc(100% - var(--batch-dialog-dot))); } }
+.app.is-idle .batch-dialog-bar > span { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .batch-dialog-bar > span { transition: none; }
+  .batch-dialog-bar:not([aria-valuenow]) > span { animation: none; transform: translateX(calc(50% - var(--batch-dialog-dot) / 2)); }
+}
+
+.batch-dialog-progress[data-pending=true] .batch-dialog-summary { min-height:2lh; font-variant-numeric:tabular-nums; }
+.keyflow:has(.batch-dialog-progress) { backdrop-filter:none; }

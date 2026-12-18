@@ -1,0 +1,192 @@
+/* The Stremio tab's browsing pages (Home, a title, an episode's sources, Downloads): the backdrop as
+   Stremio Plus draws it, the title's fixed slots, the artwork frames with Aster's loading wave and the
+   fade-only page entries. Loaded after cinema.css, which it refines; the player's styles stay there. */
+/* The backdrop of Stremio Plus (LoZazaMastro/Stremio-Plus, src/home_ui.cpp: hero_picture, paint_hero),
+   on its 1920 × 1080 canvas: the picture is drawn 1280 × 720 at x 640, y 112, flush with the right edge,
+   and only its top 440 rows show. Its alpha rises with a smoothstep over the first 128 rows and falls
+   with a smoothstep over the last 232; a page-coloured ramp covers it from its left edge to 940 px in
+   (linear, 73.4 % of its width) and another from 1712 px to the right edge (the last 16.25 %). Here the
+   same ramps are masks over the page colour, in units of the screen width (one canvas pixel = 100vw/1920).
+   The page colour under it fades with the backdrop, so leaving Home or a title never cuts. */
+.cinema-hero-backdrop {
+  --sp: calc(100vw / 1920);
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  background: var(--bg);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .28s cubic-bezier(.333, 0, .667, 1);
+}
+.cinema-hero-backdrop[data-shown] { opacity: 1; }
+/* Unlike Stremio Plus, the picture reaches the top of the screen at full strength, with no fade from
+   above in either theme (Andrea, 9 Dec): its top edge is the screen's, so nothing cuts. It ends where
+   Stremio Plus ends it, 552 rows down, with the same fall over its last 232 rows. */
+.cinema-hero-frame {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: calc(1280 * var(--sp));
+  height: calc(552 * var(--sp));
+  overflow: hidden;
+  mask-image:
+    linear-gradient(90deg, transparent 0%, #000 73.4375%, #000 83.75%, transparent 100%),
+    linear-gradient(180deg, #000 0%, #000 57.97%, rgb(0 0 0 / .844) 68.48%, rgb(0 0 0 / .5) 78.99%, rgb(0 0 0 / .156) 89.49%, transparent 100%);
+  mask-composite: intersect;
+}
+.cinema-hero-art { position: absolute; inset: 0; }
+.cinema-hero-frame > .spotify-bone.cinema-hero-waves { mask-image: none; background-image: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .cinema-hero-waves::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 calc(-100vw / 3);
+    width: 30vw;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, #fff var(--wave), transparent), transparent);
+    animation: cinema-art-sweep 1.7s cubic-bezier(.333, 0, .667, 1) infinite;
+  }
+}
+/* The picture keeps its 16:9 framing and its top rows, as Stremio Plus's UV mapping does. */
+.cinema-hero-image { position: absolute; top: 0; left: 0; width: 100%; aspect-ratio: 16 / 9; height: auto; object-fit: cover; object-position: center top; }
+
+/* Stremio Plus keeps its text in the left 800 of 1920 px, where the picture has faded into the page. */
+.cinema-title-copy { max-width: min(66%, 71rem, calc(820 * 100vw / 1920)); }
+
+/* The logo and the name share one box of fixed height: the name shows only when there is no logo,
+   the logo fades in once decoded, and nothing under them moves. */
+.cinema-title-name {
+  --cinema-logo-height: min(7.3vh, 6.8rem);
+  display: grid;
+  align-items: end;
+  justify-items: start;
+  /* Room for the logo, or for a name on two lines: the same box either way. */
+  block-size: max(var(--cinema-logo-height), 2.12em);
+}
+.cinema-title-name > * { grid-area: 1 / 1; min-width: 0; transition: opacity .28s cubic-bezier(.333, 0, .667, 1); }
+/* The name in place of a missing logo: left-aligned, at most two lines, resting on the box's bottom
+   edge as the logo does. */
+.cinema-title-info .cinema-title-name .cinema-title-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  text-align: start;
+  align-self: end;
+  overflow-wrap: anywhere;
+}
+/* Stremio Plus leaves about 50 px of its 1080 between the logo box and the facts line. */
+.cinema-title-home .cinema-title-name {
+  --cinema-logo-height: var(--cinema-home-logo-height);
+  margin-block-end: clamp(4px, calc(20 * 100vw / 1920), 40px);
+}
+.cinema-title-home .cinema-title-name:has(.cinema-title-logo) {
+  inline-size: min(calc(100vw - 2 * var(--pad-x) - 20px), 65rem);
+  padding-inline-end: 0;
+}
+.cinema-title-name:not([data-logo="ready"]) .cinema-title-logo,
+.cinema-title-name:not([data-logo="absent"]) .cinema-title-text { opacity: 0; }
+.cinema-title-logo { display: block; max-width: min(100%, 26rem); max-height: var(--cinema-logo-height); object-fit: contain; object-position: left bottom; }
+/* A wide wordmark stops at about a third of the screen: at the full height of the slot it would run across half of it. */
+.cinema-title-home .cinema-title-logo { max-width: min(100%, 36rem); height: var(--cinema-home-logo-height); }
+.cinema-logo-filter { position: absolute; pointer-events: none; }
+/* Andrea, 14 Dec: no glow around the films' logos. */
+.cinema-title-info .cinema-title-name[data-logo="ready"] { overflow: visible; }
+/* Home: every line has its place, so a title with fewer details, or one still loading, moves nothing. */
+.cinema-title-info.cinema-title-home { align-items: start; align-content: start; }
+.cinema-title-home .cinema-title-facts, .cinema-title-home .cinema-title-credits { min-block-size: 1.35em; }
+.cinema-title-home .cinema-title-description { min-block-size: calc(2 * 1.35em); }
+
+.cinema-title-detail .cinema-title-name { --cinema-logo-height: min(20dvh, 14rem); }
+.cinema-title-detail .cinema-title-logo { max-width: min(100%, 38rem); }
+.cinema-title-info.cinema-title-detail { align-content: start; }
+.cinema-page[data-cinema-route="detail"] .cinema-scroll { overflow-anchor: none; }
+/* An episode's sources: the series' logo smaller, the episode's name under it. */
+.cinema-title-info.cinema-title-episode { min-height: 0; padding-block: clamp(10px, 2dvh, 46px) 0; }
+.cinema-title-episode .cinema-title-name { --cinema-logo-height: min(11dvh, 8rem); font-size: clamp(22px, 2.6rem, 64px); }
+.cinema-episode-title { margin: .2em 0 0; font-size: clamp(26px, 3.4rem, 84px); line-height: 1.08; letter-spacing: -.035em; overflow-wrap: anywhere; }
+
+.cinema-title-detail .cinema-title-logo { max-height: var(--cinema-logo-height); }
+.cinema-episode-panel .cinema-episode-season { margin: 0; }
+.cinema-episode-overview { -webkit-line-clamp: 3; line-height: 1.38; }
+.cinema-download-art { position: relative; }
+.cinema-download-art > svg { color: var(--ink-3); }
+
+/* ---- Artwork frames: Aster's loading wave, then the picture fades in ----
+   The bone is the muted ink at 24 %, one band of light 30 % wide crosses it every 1.7 s with a
+   smoothstep ease (white .16 on dark, .6 on light), as the other skeletons of Aster; with reduced
+   motion it breathes instead. The picture then fades in over .28 s and the bone fades away. */
+.cinema-art {
+  --cinema-art-band: rgb(255 255 255 / .16);
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  overflow: hidden;
+  border-radius: inherit;
+  corner-shape: inherit;
+}
+.aster-light .cinema-art { --cinema-art-band: rgb(255 255 255 / .6); }
+.cinema-art::before, .cinema-art::after { content: ""; position: absolute; inset: 0; transition: opacity .28s cubic-bezier(.333, 0, .667, 1); }
+.cinema-art::before { background: color-mix(in srgb, var(--ui-ink-3) 24%, transparent); }
+.cinema-art::after {
+  inset-inline-end: auto;
+  width: 30%;
+  background: linear-gradient(90deg, transparent, var(--cinema-art-band), transparent);
+  animation: cinema-art-sweep 1.7s cubic-bezier(.333, 0, .667, 1) infinite;
+}
+.cinema-art:not([data-art="loading"])::before, .cinema-art:not([data-art="loading"])::after { opacity: 0; }
+.cinema-art:not([data-art="loading"])::after { animation: none; }
+.cinema-art-image {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity .28s cubic-bezier(.333, 0, .667, 1);
+}
+.cinema-art-image.is-loaded, .cinema-art-image.is-under { opacity: 1; }
+.cinema-art-image.is-under { z-index: 0; transition: none; }
+.cinema-art > :not(img) { position: relative; z-index: 2; align-self: end; }
+@keyframes cinema-art-sweep { from { transform: translateX(-100%); } to { transform: translateX(333.34%); } }
+@keyframes cinema-art-breathe { from { opacity: .65; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .cinema-art::after { display: none; }
+  .cinema-art[data-art="loading"]::before { animation: cinema-art-breathe .85s ease-in-out infinite alternate; }
+}
+
+/* Inside the tab, a page (a title, its sources, a section) arrives with a fade only: its first frame
+   is already where it stays. The tab itself fades in without the shell's scale for the same reason. */
+@keyframes cinema-page-enter { from { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .cinema-page[data-screen-entry] { animation: cinema-page-enter .28s cubic-bezier(.333, 0, .667, 1) backwards; }
+}
+.view:has(> .cinema-hero-backdrop) { transform: none; }
+@starting-style {
+  .view.is-active:has(> .cinema-hero-backdrop) { transform: none; }
+}
+/* Rows arriving from the network fade in where they stay. */
+@keyframes cinema-content-enter { from { opacity: 0; } }
+.cinema-page :is(.cinema-shelf, .cinema-episode-list, .cinema-search-results) { animation: cinema-content-enter .28s cubic-bezier(.333, 0, .667, 1) backwards; }
+@media (prefers-reduced-motion: reduce) {
+  .cinema-page :is(.cinema-shelf, .cinema-episode-list, .cinema-search-results) { animation-duration: .12s; }
+}
+/* The placeholder icon shows only when no picture could be loaded, never through one fading in. */
+:is(.cinema-episode-thumbnail, .cinema-download-art):has(> .cinema-art:not([data-art="missing"])) > svg { opacity: 0; }
+/* Home reserves the title's height from the first frame, even between titles. */
+.cinema-hero-titles {
+  --cinema-home-logo-height: min(18.25vh, 17rem);
+  --cinema-reference-title-slot: max(min(7.3vh, 6.8rem), calc(clamp(23px, 3.1rem, 90px) * 2.12));
+  position: relative;
+  display: grid;
+  flex: none;
+  height: calc(clamp(150px, 27vh, 37rem) + max(0px, var(--cinema-home-logo-height) - var(--cinema-reference-title-slot)));
+}
+.cinema-hero-title { grid-area: 1 / 1; min-width: 0; min-height: 0; }
+.cinema-hero-title > .cinema-title-info { height: 100%; }
+/* A short rail (it fits on the screen) never scrolls its first covers off the left edge: the spacer
+   that lets a long rail bring its last cover to the leading edge is left out. Seven covers fit at
+   every size the rail takes. */
+.cinema-page .cinema-rail[data-home-shelf] .home-shelf-track:not(:has(> :nth-child(8)))::after { display: none; }

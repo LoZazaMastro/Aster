@@ -1,0 +1,34 @@
+.aster-intro {
+  --intro-height: clamp(64px, 13vmin, 220px);
+  display: flex;
+  align-items: flex-end;
+  height: var(--intro-height);
+  color: var(--ink, #f4f4f1);
+}
+.aster-intro-a {
+  position: relative;
+  flex: none;
+  width: calc(var(--intro-u) * 104);
+  height: calc(var(--intro-u) * 107.6);
+}
+.aster-intro-a-fill, .aster-intro-a-fill .aster-eye { width: 100%; height: 100%; }
+.aster-intro-stroke {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: var(--accent, #FFCF12);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 .45rem color-mix(in srgb, var(--accent, #FFCF12) 70%, transparent));
+}
+.aster-intro-ster {
+  flex: none;
+  width: calc(var(--intro-u) * 342.08);
+  height: var(--intro-height);
+  fill: currentColor;
+}
+/* The pupil glows a little while the mark is alive. */
+.aster-intro .aster-eye-pupil { filter: drop-shadow(0 0 .6px color-mix(in srgb, var(--accent, #FFCF12) 80%, transparent)); }

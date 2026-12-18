@@ -1,0 +1,11 @@
+yt-dlp 2026.11.23 · Windows x64
+Official standalone executable, distributed under GPL-3.0-or-later.
+SHA-256: 622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c
+Release and source: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23
+License and dependency notices: https://github.com/yt-dlp/yt-dlp#licensing
+The Aster package includes the GPL-3.0 license under LICENSE.
+
+QuickJS-NG v0.18.0 · Windows x64
+SHA-256: ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7
+Release and source: https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0
+The MIT license is included in YouTubeRuntime/LICENSE.

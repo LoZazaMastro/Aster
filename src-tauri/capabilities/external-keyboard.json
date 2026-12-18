@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "external-keyboard",
+  "description": "Events for the controller keyboard window",
+  "webviews": ["external-keyboard"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

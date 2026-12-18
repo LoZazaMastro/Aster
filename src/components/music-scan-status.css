@@ -1,0 +1,9 @@
+.music-scan-status {
+  display: grid;
+  gap: .55rem;
+  width: min(100%, 34rem);
+  color: var(--ink-2);
+  font-size: max(12px, 1.05rem);
+}
+.setup-extra-actions .music-scan-status { text-align: center; }
+

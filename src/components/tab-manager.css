@@ -1,0 +1,97 @@
+.aster-tabs-preview {
+  display: grid;
+  align-content: start;
+  width: min(100%, 64rem);
+  gap: clamp(4px, .37rem, 11px);
+  padding: .35rem;
+}
+.aster-tab-preview-row {
+  position: relative;
+  min-height: max(39px, 3.32rem);
+  display: flex;
+  align-items: center;
+  gap: clamp(5px, .55rem, 15px);
+  padding-inline: max(8px, .86rem);
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: var(--glass);
+  color: var(--ink);
+  text-align: start;
+}
+.aster-tab-preview-row:hover { background: var(--glass-hi); }
+.aster-tab-preview-row.is-focused {
+  background: var(--glass-hi);
+  outline: 2px solid var(--ui-focus-color);
+  box-shadow: var(--ui-focus-halo);
+}
+.aster-tab-preview-row.is-moving { z-index: 1; border-color: var(--accent); }
+.aster-tab-preview {
+  align-self: stretch;
+  flex: 1;
+  display: grid;
+  grid-template-columns: max(25px, 2.1rem) minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: max(6px, .78rem);
+  min-width: 0;
+  padding: max(5px, .45rem) 0;
+  text-align: start;
+}
+.aster-tab-preview.is-hidden { color: var(--ink-3); }
+.aster-tab-preview-row:is(.is-focused, :hover, :focus-within) .aster-tab-preview.is-hidden { color: var(--ink); }
+.aster-tab-preview :is(.aster-icon, .home-media-glyph, .source-icon) { width: max(15px, 1.35rem); height: max(15px, 1.35rem); }
+.aster-tab-preview > .home-media-gamepass { width: 100%; }
+.aster-tab-preview strong { min-width: 0; overflow-wrap: anywhere; font-size: max(13px, 1.12rem); }
+.aster-tab-icon-action {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: max(34px, 2.7rem);
+  aspect-ratio: 1;
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  color: var(--ink-2);
+}
+.aster-tab-icon-action .aster-icon { width: max(17px, 1.3rem); height: max(17px, 1.3rem); }
+.aster-tab-preview-row :is(button, .aster-tab-icon-action):focus { outline: none; }
+.aster-tab-icon-action:is(:hover, :focus-visible) { background: var(--glass-hi); color: var(--ink); }
+html:not([data-pointer-navigation]) .aster-tab-icon-action:not(:focus-visible):hover { background: none; color: var(--ink-2); }
+.keyflow-card.tab-icon-picker {
+  display: grid;
+  align-content: start;
+  gap: clamp(9px, 1rem, 24px);
+  width: min(calc(100vw - 2rem), 54rem);
+  max-height: calc(100dvh - 5.75rem);
+  overflow-y: auto;
+  padding: clamp(13px, 2rem, 56px);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--bg) 86%, var(--ink) 7%);
+  outline: none;
+}
+.tab-icon-picker :is(h2, p) { margin: 0; }
+.tab-icon-header { display: flex; align-items: start; justify-content: space-between; gap: 1rem; }
+.tab-icon-header h2 { font-size: clamp(24px, 2.55rem, 68px); line-height: 1.08; letter-spacing: -.035em; }
+.tab-icon-header p { margin-top: .35rem; color: var(--ink-2); overflow-wrap: anywhere; }
+.tab-icon-header > button, .tab-icon-pagination button { padding: .18em .55em; font-size: max(20px, 1.55rem); line-height: 1.25; }
+.tab-icon-grid { display: grid; gap: clamp(4px, .46rem, 12px); padding: 2px; }
+.tab-icon-grid > button {
+  display: grid;
+  place-items: center;
+  min-height: max(30px, 3.25rem);
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  color: var(--ink);
+  background: var(--glass);
+}
+.tab-icon-grid > button:focus { outline: none; }
+.tab-icon-grid > button[aria-pressed=true] { background: var(--glass-hi); }
+.tab-icon-grid > button.is-focused {
+  border-color: var(--ui-focus-color);
+  box-shadow: 0 0 0 1px var(--ui-focus-color);
+  background: var(--glass-hi);
+}
+.tab-icon-grid .aster-icon { width: max(18px, 1.75rem); height: max(18px, 1.75rem); }
+.tab-icon-empty { min-height: 5rem; align-content: center; color: var(--ink-2); }
+.tab-icon-footer, .tab-icon-pagination { display: flex; align-items: center; gap: .7rem; }
+.tab-icon-footer { min-height: max(31px, 2.25rem); justify-content: space-between; }
+.tab-icon-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-icon-pagination { flex: none; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.tab-icon-pagination button:disabled { opacity: .35; }

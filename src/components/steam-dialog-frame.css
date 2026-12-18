@@ -1,0 +1,68 @@
+.steam-dialog-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  background: rgb(4 5 8 / .72);
+  padding: 2rem 3rem 6rem;
+}
+
+.launch-fade:has(> .steam-dialog-shade) > .launch .launch-status {
+  visibility: hidden;
+}
+
+.steam-dialog-frame {
+  inline-size: min(48rem, 100%);
+  max-block-size: 100%;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1.7rem;
+  border: 1px solid var(--ui-line, rgb(255 255 255 / .16));
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  color: var(--ui-ink-1);
+  background: var(--ui-surface-1);
+  box-shadow: 0 2rem 5rem rgb(0 0 0 / .6);
+}
+
+.steam-dialog-frame h2 {
+  margin: 0;
+  font-size: 2rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.steam-dialog-text {
+  max-block-size: 32vh;
+  overflow: auto;
+  color: var(--ui-ink-2);
+}
+
+.steam-dialog-text p {
+  margin: 0 0 .6rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.steam-dialog-frame .is-panel-list {
+  flex: 0 1 auto;
+  min-block-size: 0;
+}
+
+.steam-dialog-frame .aster-list {
+  max-block-size: 40vh;
+}
+
+.steam-dialog-frame .aster-row strong,
+.steam-dialog-frame .aster-row small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.steam-dialog-status {
+  margin: 0;
+  color: var(--ui-ink-2);
+}

@@ -1,0 +1,82 @@
+.game-metadata-form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.game-metadata-editor .game-workspace-frame { gap: clamp(14px, 1.25rem, 28px); }
+.game-metadata-scroll-frame { flex: 1 1 auto; min-height: 0; }
+.game-metadata-scroll-frame.is-panel-list > .game-metadata-scroll {
+  padding: max(12px, 1.2rem) max(19px, 1.8rem) max(15px, 1.45rem) max(12px, 1.05rem);
+  scroll-padding-block: max(15px, 1.45rem);
+}
+.game-metadata-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(12px, 1rem, 20px);
+}
+.game-metadata-fields > :is(.is-description, .game-metadata-action, .game-metadata-loading) { grid-column: 1 / -1; }
+/* The user score sits under the critic score; the features beside both. */
+.game-metadata-fields { grid-auto-flow: row dense; }
+.game-metadata-fields > :is(.is-metacritic, .is-userScore) { grid-column: 1; }
+.game-metadata-fields > .is-features { grid-column: 2; grid-row: span 2; }
+.game-metadata-action.aster-row { justify-content: flex-start; gap: .7em; }
+.game-metadata-action svg { flex: none; width: 1.4em; height: 1.4em; }
+.game-metadata-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: .5rem;
+  padding: clamp(10px, 1rem, 16px);
+  background: var(--glass);
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+}
+.game-metadata-field > label { font-size: max(13px, 1.2rem); font-weight: 650; }
+.game-metadata-editor .aster-keyboard-field {
+  width: 100%;
+  min-width: 0;
+  min-height: max(39px, 3.25rem);
+  padding: .65rem .8rem;
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  font-size: max(13px, 1.13rem);
+  line-height: 1.35;
+  caret-color: var(--ink);
+}
+.game-metadata-editor .aster-keyboard-field[readonly] { cursor: text; }
+.game-metadata-editor textarea.aster-keyboard-field { resize: none; min-height: 5.5rem; }
+.game-metadata-editor .aster-keyboard-field::placeholder { color: var(--ink-3); }
+.game-metadata-list { display: flex; flex-wrap: wrap; align-items: center; gap: .56rem; }
+.game-metadata-field :is(.game-metadata-chip, .game-metadata-add) {
+  display: inline-flex;
+  gap: .55rem;
+  align-items: center;
+  justify-content: center;
+  min-height: max(34px, 2.8rem);
+  max-width: 100%;
+  padding: .3rem .72rem;
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: var(--glass);
+  color: var(--ink);
+  font-size: max(12px, 1rem);
+}
+.game-metadata-chip > span:first-child { overflow-wrap: anywhere; }
+.game-metadata-chip > span:last-child { color: var(--ink-2); font-size: 1.23em; }
+.game-metadata-field .game-metadata-add { min-width: max(34px, 2.8rem); font-size: max(16px, 1.5rem); }
+.game-metadata-entry { display: flex; flex: 1 1 9rem; gap: .45rem; min-width: 0; }
+.game-metadata-error { margin: 0; font-size: max(12px, 1.05rem); color: var(--ink); }
+.game-metadata-editor [data-metadata-control]:is([data-focused], :hover, :focus-visible):not(:disabled) {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 .14rem var(--accent), var(--ui-focus-halo);
+}
+.game-metadata-editor [data-metadata-control]:disabled { opacity: .48; cursor: default; }
+.game-metadata-loading { margin: .35rem 0; color: var(--ink-2); font-size: max(13px, 1.2rem); }
+/* Opaque ink keeps the overlapping eyelids and the rim the same shade. */
+.game-metadata-loading > .aster-loader { color: color-mix(in srgb, var(--ink) 72%, var(--ui-canvas)); }
+@media (max-width: 680px) {
+  .game-metadata-fields { grid-template-columns: minmax(0, 1fr); }
+  .game-metadata-fields > :is(.is-metacritic, .is-userScore, .is-features) { grid-column: 1; grid-row: auto; }
+}

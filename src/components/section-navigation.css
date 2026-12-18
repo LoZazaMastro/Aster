@@ -1,0 +1,148 @@
+.app {
+  --section-brand-height: 2.35rem;
+  --section-icon-height: calc(var(--section-brand-height) * .698);
+}
+.section-navigation-slot {
+  --section-slot-gap: max(8px, .75rem);
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  gap: var(--section-slot-gap);
+}
+.active-section, .section-navigation > .tab {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-width: max(29px, 2.85rem);
+  height: max(30px, 2.7rem);
+  border-radius: var(--ui-radius-sm);
+  padding: 0;
+}
+.section-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: max(29px, 2.85rem, calc(var(--section-brand-height) * var(--section-icon-ratio, 1) + .4rem));
+}
+.section-icon > :is(svg, .home-media-glyph) {
+  display: block;
+  width: calc(var(--section-icon-height) * var(--section-icon-ratio, 1));
+  height: var(--section-icon-height);
+  overflow: visible;
+}
+.section-icon > .home-media-glyph {
+  mask-size: var(--section-mask-size, contain);
+  mask-position: var(--section-mask-position, center);
+}
+.active-section, .active-section-divider {
+  color: var(--ink);
+  transition: opacity var(--ui-dur-base) var(--ui-ease-out);
+}
+.active-section-divider {
+  position: absolute;
+  left: calc(var(--section-divider-center, -1rem) - var(--ui-stem-width) / 2);
+  width: var(--ui-stem-width);
+  height: max(29px, 2.85rem);
+  border-radius: var(--ui-radius-pill);
+  background: var(--ui-accent-line);
+  box-shadow: 0 0 .9rem var(--ui-accent-glow);
+  pointer-events: none;
+}
+.active-section > .section-icon {
+  filter: drop-shadow(0 0 .35rem var(--ui-accent-glow));
+}
+.active-section:focus-visible { box-shadow: var(--ui-focus); outline: none; }
+:is(.active-section, .active-section-divider)[data-hidden] { opacity: 0; pointer-events: none; }
+.section-navigation-dialog {
+  --section-track-gutter: max(10px, 1.55rem);
+  --section-tab-min-height: max(30px, 2.7rem);
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--ink);
+  background: transparent;
+  overflow: visible;
+}
+.section-navigation-dialog::backdrop { background: transparent; }
+.section-navigation-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgb(0 0 0 / .07) 0%, rgb(0 0 0 / .28) 10%);
+}
+.section-navigation-anchor {
+  position: absolute;
+  left: var(--section-left);
+  top: max(var(--section-top), calc(var(--section-track-gutter) + (var(--section-tab-min-height) - var(--section-height)) / 2));
+  width: var(--section-width);
+  height: var(--section-height);
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+.section-navigation-frame { position: relative; width: 100%; min-width: 0; overflow: visible; }
+.section-navigation-slot > .section-navigation-frame {
+  position: absolute;
+  inset-inline: 0;
+  pointer-events: none;
+}
+.section-navigation, .home-intro-sections {
+  --section-gap: max(5px, .65rem);
+}
+.section-navigation {
+  --section-track-fade: calc(var(--section-track-gutter) + .55rem);
+  --section-track-before: #000;
+  --section-track-after: #000;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--section-gap);
+  width: calc(100% + var(--section-track-gutter) * 2);
+  overflow: auto hidden;
+  padding: var(--section-track-gutter);
+  margin: calc(-1 * var(--section-track-gutter)) calc(-1 * var(--section-track-gutter));
+  scroll-padding-inline: var(--section-track-fade);
+  scrollbar-width: none;
+  pointer-events: auto;
+  mask-image: linear-gradient(90deg, var(--section-track-before), #000 var(--section-track-fade), #000 calc(100% - var(--section-track-fade)), var(--section-track-after));
+}
+.section-navigation[data-before] { --section-track-before: transparent; }
+.section-navigation[data-after] { --section-track-after: transparent; }
+.section-navigation > .tab {
+  color: var(--ink-2);
+  height: max(var(--section-tab-min-height), calc(var(--section-label-size, 1.2rem) * var(--section-label-line-height, 1.25)));
+  font-family: var(--section-label-font, var(--ui-font));
+  font-size: var(--section-label-size, 1.2rem);
+  line-height: var(--section-label-line-height, 1.25);
+}
+.section-navigation > .tab > .btn-label {
+  max-inline-size: min(25rem, max(0px, calc(var(--section-width, 100vw) - 4.2rem)));
+}
+.section-navigation > .tab[data-show-name] > .btn-label > span {
+  margin-inline: .35rem .7rem;
+}
+.section-navigation > .tab:is(.is-focused, :hover, :focus-visible) {
+  color: var(--ink);
+  outline: none;
+}
+.section-navigation > .tab.is-focused[data-selection-ready] {
+  background: var(--ui-veil-2);
+  box-shadow: inset var(--ui-focus-ring), var(--ui-focus-halo);
+}
+.section-navigation > .tab::after { box-shadow: 0 0 .95rem var(--ui-accent-glow); }
+.section-navigation > .tab[aria-current="page"]:not(.is-focused) { color: var(--ink); }
+.section-navigation-hints { position: absolute; inset: 0; pointer-events: none; }
+.section-navigation-hints .hint.is-pressable { pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) {
+  .active-section, .active-section-divider { transition: opacity .16s ease; }
+  .section-navigation > .tab :is(.btn-label, .btn-label > span) { transition-property: opacity; }
+}

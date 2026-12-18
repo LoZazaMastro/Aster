@@ -1,0 +1,147 @@
+.emulation-graphics-settings { gap: var(--ui-space-5); --setup-store-inset: var(--ui-space-6); animation: none; }
+.emulation-graphics-settings .aster-panel-heading { margin: 0; }
+.emulation-graphics-settings .aster-panel-heading p,
+.emulation-graphics-description { margin: 0; color: var(--ui-ink-2); font-size: var(--ui-text-label); }
+.emulation-graphics-settings > :is(.aster-panel-heading, .emulation-graphics-description, .setup-emulation-graphics,
+  .emulation-graphics-settings-actions, .emulation-graphics-error, .emulation-graphics-audio-page) {
+  align-self: center;
+  width: min(100%, 108rem);
+}
+.emulation-graphics-settings .setup-emulation-graphics { flex: 0 1 auto; }
+/* Request 133: wider, and the preview as tall as the rows on its right (16:9 from that height). Where
+   that is too wide for the window, it shrinks keeping its shape. */
+/* Andrea, 10 Dec (E74): the preview had a fixed width (rows' height × 16/9). Where that was wider than its
+   column it ran under the rows. The column itself now takes that width, capped at 58%, and the preview fills it. */
+.emulation-graphics-settings:not(.is-embedded) .setup-emulation-graphics {
+  grid-template-columns: minmax(0, min(58%, calc(var(--graphics-list-height, 16rem) * 16 / 9))) minmax(0, 1fr);
+}
+.emulation-graphics-settings:not(.is-embedded) .setup-emulation-preview-slot .emulation-graphics-preview {
+  width: 100%;
+  max-width: 100%;
+}
+.emulation-graphics-error { margin: 0; color: var(--bad-ink, var(--bad)); }
+.app.aster-light:has(.view.is-active .emulation-graphics-settings, .emulation-graphics-settings[data-emulation-graphics-scope="game"]) > .aster-scene > .topbar::before {
+  background: none;
+}
+.emulation-graphics-settings[data-emulation-graphics-scope="game"] .aster-panel-heading { overflow-wrap: anywhere; }
+
+.emulation-customize-link { text-align: start; width: 100%; }
+.emulator-native-settings {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  gap: var(--ui-space-4);
+}
+.emulator-native-settings .aster-panel-heading h2 {
+  margin: 0;
+  font-size: clamp(18px, 2rem, 38px);
+}
+.emulator-native-settings .aster-settings-nested {
+  min-height: 0;
+  flex: 1;
+  grid-template-columns: minmax(0, 3fr) minmax(10rem, 1fr);
+}
+/* Andrea, 10 Dec (E79): the emulators' own settings use Settings' rows, dropdowns, sliders and switches (PanelList settingsRows): no variant here. */
+.emulation-personalize { gap: var(--ui-space-5); }
+.emulation-personalize-columns {
+  display: grid;
+  grid-template-columns: minmax(12rem, 3fr) minmax(0, 7fr);
+  gap: var(--ui-space-8);
+  min-height: 0;
+  flex: 1;
+}
+.emulation-personalize-profiles, .emulation-graphics-settings.is-embedded {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.emulation-personalize-profiles .is-panel-list {
+  min-height: 0;
+  flex: 1;
+}
+.emulation-personalize .emulator-mark > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 0;
+}
+.emulation-graphics-settings.is-embedded { position: relative; }
+.emulation-graphics-settings.is-embedded .setup-emulation-graphics {
+  display: flex;
+  align-items: stretch;
+  flex-direction: column;
+  min-height: 0;
+}
+.emulation-graphics-settings.is-embedded .setup-emulation-preview-slot { display: none; }
+.emulation-graphics-settings.is-embedded > .aster-panel-heading { margin: 0; }
+.emulation-graphics-settings.is-embedded .aster-panel-heading h1 {
+  font-size: var(--ui-text-title-1);
+  overflow-wrap: anywhere;
+}
+
+.emulation-option-help {
+  position: absolute;
+  z-index: 3;
+  transform: translateY(calc(-100% - var(--ui-space-2)));
+  margin: 0;
+  padding: var(--ui-space-2) var(--ui-space-4);
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface-2);
+  color: var(--ink);
+  font-size: var(--ui-text-label);
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.emulation-graphics-audio-page {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  align-items: start;
+  gap: var(--ui-space-8);
+  min-height: 0;
+}
+
+.emulation-graphics-audio-context {
+  display: grid;
+  gap: var(--ui-space-3);
+  padding-block: var(--ui-space-5);
+  color: var(--ui-ink-2);
+  font-size: var(--ui-text-label);
+}
+
+.emulation-graphics-audio-context p { margin: 0; overflow-wrap: anywhere; }
+
+.emulation-graphics-slider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: var(--ui-space-3);
+}
+.emulation-graphics-slider > input { grid-column: 1 / -1; width: 100%; }
+.emulation-graphics-slider > span { color: var(--ui-ink-2); }
+
+.emulation-texture-control { grid-template-columns: minmax(0, 1fr) minmax(0, max-content) max-content; }
+.emulation-texture-control .emulation-audio-value { text-align: end; }
+
+.emulation-personalize-profiles .aster-row-content > span { min-width: 0; overflow-wrap: anywhere; }
+/* Andrea, 10 Dec (E84): in Emulation graphics and audio a slider's value («4× native (~1440p)», 100%, 50 ms…) sits
+   above the bar's right end, whole and always readable, instead of a narrow column after it. */
+.emulator-native-settings .aster-settings-rows .aster-settings-volume[data-ranged] {
+  grid-template-columns: minmax(0, 39%) minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  row-gap: max(3px, .3rem);
+  align-items: center;
+}
+.emulator-native-settings .aster-settings-volume[data-ranged] > .aster-settings-copy { grid-column: 1; grid-row: 1 / span 2; }
+.emulator-native-settings .aster-settings-volume[data-ranged] > output { grid-column: 2; grid-row: 1; justify-self: end; white-space: normal; }
+.emulator-native-settings .aster-settings-volume[data-ranged] > .volume-slider { grid-column: 2; grid-row: 2; }
+/* Andrea, 10 Dec: the emulator's icon beside the page title, faded in once decoded, as on the emulator's page. */
+.emulator-native-settings .emulator-profile-heading .emulator-mark > img {
+  display: block; inline-size: 100%; block-size: 100%; object-fit: contain; opacity: 0; transition: opacity .18s ease;
+}
+.emulator-native-settings .emulator-profile-heading .emulator-mark > img.is-loaded { opacity: 1; }
+/* Andrea, 14 Dec: under the emulator's name on a game's own page, whose settings apply to that game alone. */
+.emulator-game-settings-note { margin: calc(var(--ui-space-2) * -1) 0 0; color: var(--ui-ink-2); font-size: var(--ui-text-label); max-width: 70ch; }

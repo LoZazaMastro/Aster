@@ -1,0 +1,452 @@
+@property --settings-spectrum-hue {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 40deg;
+}
+@property --settings-spectrum-share {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
+}
+@property --settings-swatch {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: #7c8cff;
+}
+
+.settings.aster-settings {
+  --settings-title-top: clamp(54px, 8.2rem, 148px);
+  --settings-title-left: max(20px, var(--pad-x));
+  --settings-title-size: clamp(28px, 3.65rem, 84px);
+  padding: var(--settings-title-top) var(--settings-title-left) max(52px, 5.2rem);
+  padding-inline-end: max(20px, 4.5rem);
+  min-width: 0;
+  min-height: 0;
+  background: var(--ui-canvas);
+}
+.aster-settings {
+  --settings-spectrum: hsl(var(--settings-spectrum-hue) 78% 57%);
+  --settings-preview-accent: color-mix(in srgb, var(--settings-spectrum) var(--settings-spectrum-share), var(--accent));
+  transition: --settings-spectrum-share var(--accent-fade-duration) var(--accent-fade-ease);
+}
+.aster-settings[data-automatic-accent="true"] { --settings-spectrum-share: 100%; }
+/* Andrea, 17 Dec: «lo vedo rallentato». Measured on his TV: with the spectrum running, the whole Settings page
+   was restyled and repainted at 4K every frame (87% of a core on the page's main thread). The hue now moves
+   20 times a second (2° a step, still smooth), and only while Settings is the screen on show. */
+.aster-settings:has(.aster-settings-appearance) {
+  animation: settings-accent-spectrum 10s steps(200) infinite paused;
+}
+.app.view-settings:not(.is-idle) .aster-settings:is([data-automatic-accent="true"], :has(.aster-setting-accent-demo.is-automatic)) {
+  animation-play-state: running;
+}
+@keyframes settings-accent-spectrum {
+  to { --settings-spectrum-hue: 400deg; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aster-settings:has(.aster-settings-appearance) { animation: none; }
+}
+.aster-settings > .page-title,
+.aster-settings .game-music-source .page-title {
+  font-weight: 640;
+  line-height: 1;
+  letter-spacing: -.04em;
+  flex: none;
+  margin: 0;
+  font-size: var(--settings-title-size);
+  overflow-wrap: anywhere;
+}
+.aster-settings .settings-body {
+  --settings-column-gap: clamp(10px, 2.6rem, 52px);
+  --settings-category-halo: max(12px, 1.4rem);
+  --settings-track-inset: .5rem;
+  display: grid;
+  grid-template-columns: clamp(132px, 17rem, 29%) minmax(0, 1fr);
+  align-items: stretch;
+  gap: var(--settings-column-gap);
+  margin-top: max(12px, 1.3rem);
+  margin-inline-start: calc(var(--pad-x) - var(--settings-title-left));
+}
+.aster-settings-context { display: none; }
+.aster-settings-panel:first-child { grid-column: span 2; }
+@media (min-width: 760px) {
+  .aster-settings .settings-body {
+    grid-template-columns: minmax(clamp(148px, 18.5rem, 24%), max-content) minmax(0, 3.8fr) minmax(0, 1fr);
+  }
+  .aster-settings-nav {
+    max-inline-size: min(34vw, 32rem);
+  }
+  .aster-settings-context {
+    display: block;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+}
+@media (max-width: 759px) {
+  .aster-settings-context { display: block; grid-column: 1 / -1; }
+  .aster-settings-context .aster-settings-context-block { display:flex; align-items:center; gap:.8rem; margin:0; text-align:start; }
+  .aster-settings-context .aster-setting-context-icon { width:2rem; flex:none; }
+}
+.aster-settings-context-block {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: max(8px, .9rem);
+  margin-block-start: var(--settings-context-offset, 0px);
+}
+.aster-setting-context-icon {
+  display: block;
+  inline-size: max(96px, 10.65rem);
+  max-inline-size: 100%;
+}
+.aster-setting-context-icon svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.aster-settings-context p { margin: 0; color: var(--ink-2); font-size: max(12px, 1.05rem); line-height: 1.5; overflow-wrap: anywhere; }
+.aster-settings-context .aster-settings-context-choice { color: var(--ink); font-weight: 650; }
+.aster-settings-nested { display: grid; grid-template-columns: minmax(0, 3.8fr) minmax(0, 1fr); align-items: stretch; flex: 1; min-height: 0; gap: clamp(12px, 2.2vw, 42px); }
+.aster-settings-nested > .aster-settings-context { align-content: center; }
+@media (max-width: 759px) {
+  .aster-settings-nested { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+}
+.aster-setting-theme-demo { --theme-demo-bg: #0b0b0c; --theme-demo-block: #252528; width: 100%; aspect-ratio: 2; display: grid; gap: .3rem; grid-template: 1fr 1.6fr / repeat(2, 1fr); padding: .55rem; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner); background: var(--theme-demo-bg); }
+.aster-setting-theme-demo[data-theme="light"] { --theme-demo-bg: #edece8; --theme-demo-block: #dfded9; }
+.aster-setting-theme-demo i { border-radius: var(--ui-radius-xs); background: var(--theme-demo-block); }
+.aster-setting-theme-demo i:first-child { grid-column: 1 / -1; background: color-mix(in srgb, var(--settings-preview-accent) 18%, var(--theme-demo-block)); }
+.aster-setting-accent-demo {
+  --settings-spectrum-share: 0%;
+  width: max(30px, 3.15rem);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 1px solid var(--ui-line-strong);
+  background: color-mix(in srgb, var(--settings-spectrum) var(--settings-spectrum-share), var(--settings-swatch));
+  transition: --settings-swatch var(--accent-fade-duration) var(--accent-fade-ease),
+    --settings-spectrum-share var(--accent-fade-duration) var(--accent-fade-ease);
+}
+.aster-setting-accent-demo.is-automatic { --settings-spectrum-share: 100%; }
+.aster-setting-count-demo { display: flex; align-items: center; gap: .38rem; padding: .4rem .62rem; border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner); background: var(--ui-surface-2); font-size: max(11px, .98rem); }
+.aster-setting-count-demo span { padding: .08em .47em; border-radius: var(--ui-radius-xs); margin-inline-start: .15rem; background: var(--ui-surface-3); color: var(--ui-ink-3); font-variant-numeric: tabular-nums; }
+.aster-settings-nav {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin-inline-start: calc(-1 * var(--settings-category-halo));
+  margin-inline-end: calc(var(--settings-category-halo) - var(--settings-column-gap));
+}
+.aster-settings-panel > .setup-scroll-track { inset-block: var(--settings-track-inset); }
+.aster-settings .aster-settings-list {
+  --settings-row-halo: max(19px, 1.45rem);
+  padding: var(--settings-row-halo);
+  padding-inline-end: max(var(--settings-row-halo), 1.5rem);
+  scroll-padding-block: calc(var(--settings-row-halo) + .95rem);
+}
+.aster-settings .aster-settings-list:is(.has-before, .has-after) {
+  padding-inline-end: max(var(--settings-row-halo), 1.5rem);
+}
+.settings-recommended {
+  margin-inline-start: .35em;
+  color: var(--ink-3);
+  font-size: .82em;
+}
+.aster-settings .aster-settings-categories {
+  display: flex;
+  flex-direction: column;
+  padding: var(--settings-track-inset) var(--settings-category-halo);
+  scroll-padding-block: var(--settings-track-inset);
+}
+.aster-settings .aster-settings-categories:is(.has-before, .has-after) {
+  padding-inline-end: var(--settings-category-halo);
+}
+.aster-settings .aster-settings-categories:not(:is(.has-before, .has-after)) {
+  overflow: visible;
+  mask-image: none;
+}
+.aster-settings-categories + .setup-scroll-track { display: none; }
+.aster-settings .settings-cat {
+  flex: 1 0 0;
+  width: 100%;
+  min-height: max(32px, 3.25rem);
+  padding: max(5px, .48rem) max(6px, .87rem);
+  gap: max(6px, .72rem);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  font-size: clamp(12px, 1.28rem, 23px);
+  line-height: 1.14;
+  text-align: start;
+}
+.aster-settings .settings-cat + .settings-cat { margin-top: max(4px, .42rem); }
+.aster-settings .settings-cat > span:nth-child(2) { white-space: nowrap; }
+@media (max-width: 759px) {
+  .aster-settings .settings-cat > span:nth-child(2) {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+.aster-settings .aster-settings-categories .settings-cat.raised-key:not(:disabled):is(.is-focused, :hover, :focus-visible),
+.aster-settings .aster-settings-categories .settings-cat.raised-key:not(:disabled):is(.is-focused, :hover, :focus-visible) .settings-cat-icon {
+  transform: none;
+}
+html:not([data-pointer-navigation]) .aster-settings .aster-settings-categories .settings-cat.raised-key.is-focused,
+html[data-pointer-navigation] .aster-settings .aster-settings-categories .settings-cat.raised-key:hover {
+  outline: 2px solid transparent;
+  box-shadow: var(--ui-focus);
+}
+.aster-settings .settings-cat svg { width: max(15px, 1.32rem); height: max(15px, 1.32rem); }
+/* Categories use the raised-key focus with a flat face. The current category keeps
+   a brighter fill and full ink while focus is on the options. */
+.aster-settings .aster-settings-categories { --music-tint: var(--ui-accent); }
+.aster-settings .aster-settings-categories .settings-cat.raised-key { --raised-key-face: none; }
+.aster-settings .settings-cat-icon { display: grid; flex: none; place-items: center; }
+.aster-settings .raised-key-scope .settings-cat.raised-key:not(.is-current) { color: color-mix(in srgb, var(--player-ink) 74%, transparent); }
+.aster-settings .raised-key-scope .settings-cat.raised-key.is-current:not(.is-focused) { background-color: var(--player-tile-hover); background-image: var(--raised-key-face); }
+.aster-settings .settings-badge { flex: none; width: max(6px, .58rem); height: max(6px, .58rem); margin-inline-start: auto; }
+.aster-settings-rows {
+  --settings-row-min: max(39px, 4.2rem);
+  --settings-row-block: max(7px, .85rem);
+  --settings-row-inline: max(8px, 1.15rem);
+  --settings-row-title: clamp(13px, 1.24rem, 23px);
+  --settings-row-value: clamp(11px, 1.07rem, 20px);
+  display: grid;
+  align-content: start;
+  gap: max(2px, .3rem);
+}
+.aster-settings-rows[data-settings-category="audio"] {
+  --settings-row-min: max(38px, 3.7rem);
+  --settings-row-block: max(6px, .62rem);
+}
+.aster-settings-rows[data-settings-category="audio"] [data-setting="background-music-track"] .aster-row-value {
+  max-width: 58%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aster-settings-rows > .setup-news-region-row.setup-input-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 46%);
+  padding-inline: var(--settings-row-inline);
+}
+.aster-settings-rows > .setup-news-region-row .setup-input-label {
+  color: var(--ink);
+  font-size: var(--settings-row-title);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.aster-settings-rows > .setup-news-region-row .setup-input.setup-news-select {
+  min-height: var(--settings-row-min);
+  padding: var(--settings-row-block) var(--settings-row-inline);
+  color: var(--ink-2);
+  font-size: var(--settings-row-value);
+  font-weight: 545;
+  overflow-wrap: anywhere;
+}
+.aster-settings-rows > .setup-news-region-row .setup-news-picker-options .setup-action {
+  font-size: var(--settings-row-value);
+}
+.aster-settings-appearance {
+  --appearance-surface: var(--glass);
+  --appearance-line: var(--stroke);
+  --appearance-selected: var(--ink-2);
+  --setup-fade-accent: var(--settings-preview-accent);
+  margin-block-end: max(12px, 1.65rem);
+}
+.aster-settings-appearance .setup-theme-options { margin-block-start: 0; }
+.aster-settings-appearance .setup-theme-preview { height: clamp(54px, 10vh, 116px); }
+.aster-settings-appearance .setup-accent-options {
+  justify-content: start;
+  margin-top: calc(clamp(10px, 1.4rem, 23px) + max(8px, .8rem) + max(12px, 1.15rem));
+}
+.aster-settings-appearance .setup-accent-option { width: clamp(28px, 3.55vw, 56px); }
+.aster-settings-appearance .setup-accent-tooltip { --appearance-surface: var(--panel-solid, var(--bg)); }
+html:not([data-pointer-navigation]) .aster-settings-appearance :is(.setup-theme-option, .setup-accent-option).is-focused,
+html[data-pointer-navigation] .aster-settings-appearance :is(.setup-theme-option, .setup-accent-option):hover {
+  outline: var(--ui-focus-width) solid var(--ui-focus-color);
+  outline-offset: 2px;
+  box-shadow: var(--ui-focus-halo);
+}
+.aster-settings-rows :is(.setting, .aster-mode-choice) {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  min-height: var(--settings-row-min);
+  padding: var(--settings-row-block) var(--settings-row-inline);
+  text-align: start;
+  gap: max(7px, 1.05rem);
+}
+/* Andrea, 10 Dec (E65): a console's horizontal logo is the row's title, at the height of a row title. */
+.aster-settings .setting .emulation-console-mark--extended { block-size: max(15px, 1.35rem); color: var(--ui-ink-1); }
+/* Andrea, 10 Dec (E59): a transparent outline, never `outline: none`. None leaves the outline in the text
+   colour, so a category losing the selection faded a white ring into the raised key's transparent one. */
+.aster-settings :is(.settings-cat, .setting, .aster-mode-choice):is(.is-focused, :focus-visible, :hover) {
+  box-shadow: none;
+  backdrop-filter: none;
+  outline: 2px solid transparent;
+}
+.aster-settings .setting:is(.is-focused, :focus-visible, :hover) { background: transparent; }
+/* Andrea, 10 Dec: in the emulators' lists a switch or button row is drawn as in Settings: no panel and no edge
+   until it has the focus (the shared .aster-row gave it a card that looked already selected). */
+.aster-settings-rows .aster-row.setting:not(.is-focused) { background: transparent; box-shadow: none; }
+.aster-settings .aster-mode-choice:is(.is-focused, :focus-visible, :hover) { background: var(--ui-veil-2); }
+/* Aster UI row focus, as in src/design/aster-ui.css (.ui-row). */
+html:not([data-pointer-navigation]) .aster-settings :is(.settings-cat, .setting, .aster-mode-choice).is-focused,
+html[data-pointer-navigation] .aster-settings :is(.settings-cat, .setting:not(.aster-settings-volume), .aster-mode-choice):hover {
+  color: var(--ui-ink-1);
+  background: var(--ui-veil-2);
+  box-shadow: var(--ui-focus);
+  backdrop-filter: none;
+  outline: 2px solid transparent;
+}
+.aster-light .aster-settings :is(.settings-cat, .setting, .aster-mode-choice).is-focused { background: var(--ui-surface-2); }
+.aster-settings-copy { display: flex; align-items: center; min-width: 0; gap: max(8px, 1.05rem); }
+.aster-settings-copy > :is(.source-icon, .home-media-glyph, .aster-icon, .iidb-logo) { flex: none; width: max(22px, 2.35rem); height: max(22px, 2.35rem); }
+.aster-linked-folder-path { overflow-wrap: anywhere; }
+.aster-settings-copy > span:not(.source-icon, .home-media-glyph) { display: grid; gap: max(2px, .3rem); min-width: 0; }
+.aster-settings-copy strong { color: var(--ink); font-size: var(--settings-row-title); overflow-wrap: anywhere; }
+.aster-settings-copy small, .aster-settings-rows .aster-row-value {
+  color: var(--ink-2);
+  font-size: var(--settings-row-value);
+  font-weight: 545;
+  overflow-wrap: anywhere;
+}
+.aster-settings-rows .aster-row-value { display: block; min-width: 0; max-width: 40%; text-align: end; }
+.aster-settings-rows .switch { flex: none; }
+.aster-settings-rows .aster-settings-volume { display: grid; grid-template-columns: minmax(0, 39%) minmax(0, 1fr) 4ch; }
+.aster-settings-rows .aster-settings-volume[data-ranged] { grid-template-columns: minmax(0, 39%) minmax(0, 1fr) 6.7ch; }
+.aster-settings-volume[data-ranged] output { white-space: nowrap; }
+.aster-settings-volume .aster-settings-copy { text-align: start; }
+.aster-settings-volume .aster-settings-copy:focus-visible { outline: none; }
+.aster-settings-volume .volume-slider { min-width: 0; width: 100%; }
+html:not([data-pointer-navigation]) .aster-settings-volume .volume-slider:not(.is-slider-focused):not(:active)::-webkit-slider-thumb { opacity: 0; }
+html:not([data-pointer-navigation]) .aster-settings-volume .volume-slider:not(.is-slider-focused):not(:active)::-moz-range-thumb { opacity: 0; }
+.aster-settings-volume output { text-align: end; font-variant-numeric: tabular-nums; font-size: var(--settings-row-value); }
+.aster-settings-swatch { display: inline-block; flex: none; width: max(12px, 1.2rem); aspect-ratio: 1; border: 1px solid var(--ui-line-strong); border-radius: 50%; margin-inline-end: .45em; vertical-align: -.1em; }
+/* Group labels are Aster UI eyebrows with the spur in front. */
+.aster-settings-group {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-3);
+  margin: clamp(12px, 1.7rem, 32px) max(8px, 1.15rem) max(3px, .4rem);
+  color: var(--ui-ink-3);
+  font-size: var(--ui-text-eyebrow);
+  font-weight: var(--ui-w-eyebrow);
+  letter-spacing: var(--ui-track-eyebrow);
+  text-transform: uppercase;
+}
+.aster-settings-group:first-child { margin-top: max(6px, .8rem); }
+.aster-settings-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(9px, 1.05rem, 17px);
+  margin-bottom: max(7px, .8rem);
+}
+.aster-settings-mode-grid .aster-mode-choice {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  align-items: center;
+  justify-items: start;
+  min-height: max(105px, 11rem);
+  gap: max(6px, .7rem) max(7px, .9rem);
+  padding: max(10px, 1.08rem) max(13px, 1.4rem);
+}
+.aster-mode-choice { border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner); }
+.aster-mode-choice[aria-checked="true"] { border-color: var(--ui-accent-line); }
+.aster-mode-choice > svg { width: clamp(26px, 3.1rem, 48px); height: auto; }
+.aster-mode-choice strong { grid-column: 1/2; color: var(--ink); font-size: clamp(14px, 1.6rem, 25px); }
+.aster-mode-choice small { grid-column: 1/-1; color: var(--ink-2); font-size: clamp(11px, 1.07rem, 16px); line-height: 1.35; }
+.aster-mode-choice > .aster-mode-check {
+  grid-column: 2;
+  grid-row: 1;
+  width: max(14px, 1.35rem);
+  color: var(--accent);
+  visibility: hidden;
+}
+.aster-light .aster-mode-choice > .aster-mode-check { color: var(--ui-accent-line); }
+.aster-mode-choice[aria-checked="true"] .aster-mode-check { visibility: visible; }
+.aster-settings-weather .setup-weather { margin: auto; width: min(100%, 65rem); }
+@media (max-width: 760px) {
+  .settings.aster-settings { --settings-title-left: max(10px, 3vw); }
+  .aster-settings .settings-body { grid-template-columns: clamp(100px, 26vw, 145px) minmax(0, 1fr); }
+  .aster-settings .settings-cat { gap: 5px; }
+  .aster-settings .settings-cat svg { width: 13px; height: 13px; }
+  .aster-settings-mode-grid .aster-mode-choice { padding: 9px; }
+}
+
+/* Full-page menus use the same heading origin as Settings. Dialog cards and
+   illustrated setup forms retain their own compositions. */
+.settings.aster-settings .aster-modal:not(.aster-artwork-settings, .aster-settings-weather) {
+  padding-block-start: var(--settings-title-top);
+  padding-inline: var(--settings-title-left);
+}
+.settings.aster-settings .game-music-source { padding-block-start: var(--settings-title-top); padding-inline: var(--settings-title-left); }
+.settings.aster-settings .game-music-source .game-workspace-frame { max-width: none; }
+.settings.aster-settings :is(.aster-panel-heading h1, .gaming-logo-gallery > h1, .cc-speaker-page > h2) {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--settings-title-size);
+  font-weight: 640;
+  line-height: 1;
+  letter-spacing: -.04em;
+}
+:root.is-settings-navigating:not(.is-startup-preview-transition) .view.is-active .aster-settings { view-transition-name: aster-settings-page; }
+:root.is-settings-navigating .app > .folder-picker-dialog { view-transition-name: aster-settings-folder; }
+:root.is-startup-preview-transition .app > .gaming-splash[role="dialog"] { view-transition-name: aster-startup-preview; }
+:root.is-startup-preview-transition .app > .hintbar { view-transition-name: aster-startup-hints; }
+:root.is-startup-preview-transition::view-transition-group(aster-startup-preview),
+:root.is-startup-preview-transition::view-transition-group(aster-startup-hints),
+:root.is-startup-preview-transition::view-transition-old(aster-startup-hints),
+:root.is-startup-preview-transition::view-transition-new(aster-startup-hints) { animation: none; }
+:root.is-startup-preview-transition::view-transition-group(aster-startup-hints) { z-index: 1; }
+:root.is-startup-preview-transition::view-transition-old(aster-startup-preview) {
+  animation: aster-settings-leave .24s var(--ease) both;
+}
+:root.is-startup-preview-transition::view-transition-new(aster-startup-preview) {
+  animation: aster-settings-enter .36s var(--ease) both;
+}
+:root.is-settings-navigating [data-settings-transition-dialog] { view-transition-name: aster-settings-dialog; }
+:root.is-settings-navigating [data-settings-transition-dialog].aster-screen-enter {
+  animation: none;
+}
+:root.is-settings-navigating::view-transition-group(aster-settings-dialog) { animation: none; z-index: 2; }
+:root.is-settings-navigating::view-transition-old(aster-settings-dialog) { animation: aster-dialog-leave .2s ease-out both; }
+:root.is-settings-navigating::view-transition-new(aster-settings-dialog) { animation: aster-dialog-enter .24s ease-out both; }
+/* Andrea, 11 Dec (E61): the same dialog changing page: the old picture stays opaque under the new one. */
+:root.is-settings-dialog-swap::view-transition-old(aster-settings-dialog) { animation: none; }
+@keyframes aster-dialog-enter { from { opacity: 0; } }
+@keyframes aster-dialog-leave { to { opacity: 0; } }
+:root.is-settings-navigating::view-transition { pointer-events: none; }
+:root.is-settings-navigating::view-transition-group(root),
+:root.is-settings-navigating::view-transition-old(root),
+:root.is-settings-navigating::view-transition-new(root),
+:root.is-settings-navigating::view-transition-group(aster-settings-page),
+:root.is-settings-navigating::view-transition-group(aster-settings-folder) { animation: none; }
+:root.is-settings-navigating::view-transition-old(aster-settings-page),
+:root.is-settings-navigating::view-transition-old(aster-settings-folder) {
+  mix-blend-mode: normal;
+  animation: aster-settings-leave .24s var(--ease) both;
+}
+:root.is-settings-navigating::view-transition-new(aster-settings-page),
+:root.is-settings-navigating::view-transition-new(aster-settings-folder) {
+  mix-blend-mode: normal;
+  animation: aster-settings-enter .36s var(--ease) both;
+}
+:root.is-settings-dialog-transition::view-transition-old(aster-settings-page),
+:root.is-settings-dialog-transition::view-transition-new(aster-settings-page) { animation: none; }
+@keyframes aster-settings-enter { from { opacity: 0; transform: scale(.985); } }
+@keyframes aster-settings-leave { to { opacity: 0; transform: scale(.985); } }
+@supports not (view-transition-name: none) {
+  @media (prefers-reduced-motion: no-preference) {
+    .settings.aster-settings .aster-modal { animation: aster-settings-enter .36s var(--ease) both; }
+  }
+}
+
+.aster-settings .settings-label-with-icon { display: inline-flex; align-items: center; gap: max(8px, 1.05rem); }
+.aster-settings .settings-label-with-icon svg { width: max(22px, 2.35rem); height: max(22px, 2.35rem); flex: none; }
+
+/* Settings search: the line naming the query above the results. */
+.aster-settings-search-title { margin: 0 0 var(--ui-space-4); color: var(--ui-ink-2); font-size: var(--ui-text-label); }

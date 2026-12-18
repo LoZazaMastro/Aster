@@ -1,0 +1,32 @@
+.action-confirm {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+}
+.action-confirm::backdrop { background: transparent; }
+/* Andrea, 9 Dec (140): the veil darkens and blurs in one fade, as in «Manage texture packs». The blur sits on
+   the layer that fades: on the card's veil inside it, WebView2 paints no blur until the fade has ended, so the
+   page first went dark and then snapped to blurred. */
+.action-confirm-layer { position: absolute; inset: 0; }
+.action-confirm-layer:has(> .keyflow:not(.store-install-scrim)) {
+  background: rgba(5, 6, 10, 0.82);
+  backdrop-filter: blur(28px);
+}
+.aster-light .action-confirm-layer:has(> .keyflow:not(.store-install-scrim)) { background: var(--ui-scrim); }
+.action-confirm-layer > .keyflow:not(.store-install-scrim) { background: transparent; backdrop-filter: none; }
+.action-confirm .keyflow-card { max-width: calc(100vw - 2rem); }
+.action-confirm .keyflow-step.is-focused { box-shadow: var(--ui-focus); }
+.action-confirm.is-danger-confirmation .keyflow-step.danger {
+  background: var(--ui-bad);
+  color: #180808;
+}
+.aster-light .action-confirm.is-danger-confirmation .keyflow-step.danger { color: #fff; }
+.action-confirm .hintbar { z-index: 41; }

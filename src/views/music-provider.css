@@ -1,0 +1,464 @@
+.music-provider .aster-panel-heading { flex: none; }
+.music-provider-scroll { display: grid; align-content: start; gap: clamp(15px, 2.5rem, 36px); padding: 8px 9px 22px; }
+.music-provider-feature { row-gap: clamp(10px, 1.1rem, 18px); }
+.music-provider-feature .music-bp-art { width: clamp(72px, 10.6rem, 153px); }
+.music-provider-feature .music-bp-art > svg { width: 59%; }
+.music-provider .music-provider-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .7rem;
+}
+.music-provider-actions .setup-action { flex: none; white-space: nowrap; }
+.music-service-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(14px, 2.6rem, 52px);
+  width: min(100%, 71rem);
+  padding: clamp(14px, 1.72rem, 38px);
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  background: var(--glass);
+}
+.music-service-copy { min-width: 0; display: grid; justify-items: start; gap: clamp(8px, .85rem, 20px); }
+.music-service-copy h2 { margin: 0; font-size: clamp(22px, 2.25rem, 58px); letter-spacing: -.035em; line-height: 1.12; }
+.music-service-copy p, .music-provider-message { margin: 0; color: var(--ink-2); }
+.music-service-copy p { max-width: 38ch; font-size: max(14px, 1.25rem); line-height: 1.5; }
+.music-service-copy .setup-action { margin-top: .4rem; max-width: 100%; }
+.music-service-status { display: inline-flex; align-items: center; gap: .5em; color: var(--ink-2); }
+.music-service-intro {
+  display: grid;
+  grid-template-columns: minmax(0, .82fr) minmax(0, 1fr);
+  align-items: center;
+  justify-self: center;
+  width: min(100%, 78rem);
+  min-height: min(60vh, 42rem);
+  gap: clamp(18px, 4.3vw, 125px);
+  padding-block: clamp(14px, 3.4vh, 72px);
+}
+.spotify-connect-intro .spotify-pairing-illustration {
+  width: min(100%, clamp(100px, 24vh, 518px));
+  min-height: 0;
+  justify-self: end;
+  background: none;
+}
+.spotify-connect-intro .spotify-pairing-phone { width: 100%; font-size: clamp(11px, 1.44rem, 40px); }
+.music-service-intro .music-service-copy { gap: clamp(10px, 1.16rem, 33px); }
+.music-service-intro .music-service-copy h2 { font-size: clamp(27px, 3.2rem, 102px); }
+.music-service-intro .music-service-copy p { max-width: 34ch; font-size: clamp(14px, 1.44rem, 48px); }
+.music-service-intro .music-service-copy > .setup-action { font-size: clamp(14px, 1.27rem, 41px); }
+.music-service-mark {
+  display: grid;
+  place-items: center;
+  width: clamp(88px, 9rem, 170px);
+  aspect-ratio: 1;
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: color-mix(in srgb, #f04444 13%, var(--glass));
+  color: var(--ink);
+}
+.music-service-mark .aster-icon { width: 49%; }
+.music-provider-catalog { display: grid; align-content: start; gap: clamp(12px, 1.5rem, 32px); }
+.music-provider-catalog h2 { margin: 0; }
+.music-provider-catalog .aster-search-field { width: min(100%, 48rem); }
+.music-provider-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(115px, 12rem, 245px)), 1fr)); gap: clamp(10px, 1.1rem, 22px); }
+.music-provider-result-group { display: grid; gap: clamp(8px, .92rem, 20px); }
+.music-provider-result-group > h2 { margin: 0; }
+.music-provider-result-group > .setup-action { justify-self: start; }
+.music-provider-track-results { display: grid; width: min(100%, 72rem); gap: .4rem; }
+.aster-row.music-provider-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-width: 0;
+  gap: .33em;
+  padding: clamp(8px, .64rem, 16px);
+}
+.music-provider-item-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  width: 100%;
+  aspect-ratio: 1;
+  align-self: start;
+  margin-bottom: .35em;
+  background: var(--glass);
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+}
+.music-provider-item-art > .aster-icon { width: 32%; color: var(--ink-2); }
+.music-provider-item-art :is(img, .img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.music-provider-item :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-provider-item strong { font-size: max(13px, 1.24rem); }
+.music-provider-item small { color: var(--ink-2); font-size: max(11px, .95rem); }
+.aster-row.music-provider-item.is-track-result { grid-template-columns: auto minmax(0, 1fr); align-content: center; align-items: center; column-gap: .9rem; }
+.music-provider-item.is-track-result .music-provider-item-art { grid-row: 1 / span 2; width: clamp(35px, 3.25rem, 65px); margin: 0; }
+.music-provider-item.is-track-result :is(strong, small) { grid-column: 2; }
+.music-provider .music-provider-item:hover:not(.is-focused):not(:focus-visible) { background: var(--glass); box-shadow: none; }
+.music-provider-collection { display: flex; flex-wrap: wrap; align-items: center; gap: clamp(8px, .8rem, 18px); }
+.music-provider-collection h2 { flex: 1 1 auto; min-width: min(100%, 10ch); font-size: clamp(23px, 2.45rem, 58px); }
+.music-provider :is(.music-provider-collection, .music-service-copy, .music-provider-error) > .setup-action { font-size: max(13px, 1.16rem); }
+.music-provider-error { display: grid; justify-items: start; gap: 10px; }
+.music-provider-error p { margin: 0; color: var(--ink-2); }
+
+.music-provider-browse { --music-library-pill-font: var(--ui-text-label); gap: max(6px, .72rem); }
+.music-provider-browse > .filter-rail.spotify-library-filters { height: auto; }
+.music-provider-browse:is([data-music-page="home"], [data-spotify-tab="home"], [data-youtube-section="home"]) > .section-ribbon-spacer {
+  height: clamp(40px, 4.5rem, 104px);
+}
+.music-bp .music-provider-page-frame { margin-inline: calc(-1 * var(--music-focus-space)); }
+.music-bp .music-provider-page-frame > .setup-scroll-track { display: none; }
+.music-bp .music-provider-page-frame > .music-provider-page-scroll {
+  grid-template-columns: minmax(0, 1fr);
+  padding: max(9px, .8rem) var(--music-focus-space) max(16px, 1.45rem);
+  overflow-x: hidden;
+}
+.spotify-feature-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: max(5px, .55rem);
+}
+
+.spotify-library-heading { display: flex; flex-wrap: wrap; align-items: center; gap: max(8px, 1rem); }
+.spotify-library-filters { display: flex; flex-wrap: wrap; gap: max(5px, .5rem); }
+.spotify-library-filters .filter {
+  padding: .55em .8em;
+  border: 1px solid var(--stroke);
+  border-radius: .7em;
+  background: var(--glass);
+  color: var(--ink-2);
+  font-size: var(--music-library-pill-font);
+  line-height: 1.2;
+}
+.spotify-library-filters .filter.is-active { color: var(--ui-ink-1); background: var(--ui-veil-2); }
+/* The Library filters of the music pages (Playlists, Tracks, Albums, Artists). The ribbon's own
+   rule (filter-ribbon.css) is more specific than the one above and made them small pills; these
+   are larger, with one size and one text size in every state: the chosen one gets its outline
+   inside its own box, so nothing next to it moves. */
+.filter-rail.spotify-library-filters button.filter {
+  padding: .5em 1em;
+  border: 1px solid var(--stroke);
+  border-radius: .7em;
+  font-size: var(--music-library-pill-font);
+  font-weight: var(--ui-w-label);
+  letter-spacing: var(--ui-track-label);
+  line-height: 1.2;
+}
+.filter-rail.spotify-library-filters button.filter.is-active { box-shadow: inset var(--ui-focus-ring), var(--ui-focus-halo); }
+.spotify-library-filters .filter:is(.is-focused,:focus-visible) { outline: var(--ui-focus-width) solid var(--ui-focus-color); outline-offset: 1px; color: var(--ink); box-shadow: var(--ui-focus-halo); }
+.spotify-browse-tools { display: flex; }
+.spotify-feature {
+  display: grid;
+  grid-template-columns: minmax(94px, clamp(116px, 19dvh, 430px)) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(12px, 2.15rem, 60px);
+  padding: clamp(10px, 1.5rem, 43px);
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  background: var(--music-surface);
+}
+.spotify-feature > .music-provider-item-art { margin: 0; align-self: center; }
+.spotify-feature-copy { display: grid; justify-items: start; min-width: 0; gap: max(4px, .47rem); }
+.spotify-feature-copy h2 { margin: 0; font-size: clamp(24px, 3.6rem, 96px); letter-spacing: -.043em; line-height: 1.04; overflow-wrap: anywhere; }
+.spotify-feature-copy p { margin: 0; color: var(--ink-2); font-size: max(13px, 1.17rem); }
+.spotify-feature-actions { margin-top: max(6px, .8rem); column-gap: clamp(18px, 2.4rem, 64px); row-gap: .4rem; }
+.spotify-section { min-width: 0; gap: max(5px, .45rem); }
+.spotify-section h2 { font-size: clamp(17px, 1.75rem, 48px); }
+.music-provider-browse .spotify-shelf {
+  --spotify-shelf-gap: max(8px, .88rem);
+  margin: 0 min(-8px, -.7rem);
+  padding: max(9px, .75rem) max(8px, .7rem) max(12px, 1.25rem);
+  gap: var(--spotify-shelf-gap);
+}
+:is(.spotify-shelf, .spotify-shelf .home-shelf-track) > .music-provider-item { flex: 0 0 max(100px, calc((100% - 6 * var(--spotify-shelf-gap)) / 7)); }
+.music-provider-browse .spotify-portrait { border-radius: 50%; }
+.music-provider-browse .spotify-track-list { width: 100%; }
+.music-provider-browse .spotify-track-list .music-provider-item { grid-template-columns: auto minmax(0, 1fr) auto; }
+.spotify-track-time { grid-column: 3; grid-row: 1 / span 2; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+/* A title without a second line under it. Written on the title itself: a `:has()` on the row
+   that ends on a bare tag makes every change of selection restyle every title of the page. */
+.spotify-track-list .music-provider-item strong:not(:has(~ small)) { grid-row: 1 / span 2; }
+.spotify-track-list .music-provider-item:has(small) { row-gap: .08em; }
+.music-provider-page-scroll .aster-search-field:not(.aster-view-search) { width: min(100%, 48rem); }
+
+.spotify-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: max(10px, 1.2rem);
+}
+.spotify-page-header > h1 {
+  margin: 0;
+  font-size: clamp(26px, 3.15rem, 86px);
+  line-height: 1.1;
+  letter-spacing: -.05em;
+}
+.spotify-page-header .spotify-feature-actions { justify-content: flex-end; gap: max(12px, .95rem); }
+.spotify-page-header .spotify-feature-actions > .setup-action {
+  min-height: max(30px, 2.6rem);
+  padding: .38em .68em;
+  font-size: clamp(13px, 1.05rem, 24px);
+}
+.spotify-library-link { align-items: center; }
+.spotify-library-link { display: flex; flex-wrap: wrap; gap: 1rem; }
+.spotify-library-link .music-provider-message { margin: 0; }
+/* An artist is a round portrait: its name sits centred under it, on shelves and in the library grid. */
+.spotify-shelf .music-provider-item:has(.spotify-portrait),
+.music-provider-grid > .music-provider-item:has(> .spotify-portrait) { text-align: center; }
+
+/* Leave room for the enlarged artwork and its halo inside the horizontal
+   scroller. Its overflow must stay clipped on x without cutting the top. */
+.music-provider .gp-rail[data-home-shelf] {
+  padding-block: max(23px, 2.5rem) max(22px, 2.2rem);
+  scroll-padding-block: max(23px, 2.5rem);
+}
+.music-provider .music-provider-page-scroll {
+  padding-block-start: max(20px, 2rem);
+  scroll-padding-block: max(24px, 2.6rem);
+}
+.music-provider :is(.spotify-shelf, .music-provider-grid) > .music-provider-item {
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+  transform: none;
+}
+.music-provider :is(.spotify-shelf, .music-provider-grid) > .music-provider-item:is(:hover, :focus-visible, .is-focused) {
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+}
+.music-provider :is(.spotify-shelf, .music-provider-grid) > .music-provider-item:hover:not(.is-focused):not(:focus-visible) {
+  background: transparent;
+  box-shadow: none;
+}
+/* The pointer owns hover; the pad owns selection. A stale pad selection must
+   not leave a second enlarged cover or a rectangular artist highlight. */
+html[data-pointer-navigation] .music-provider [data-home-shelf] .music-provider-item:not(:hover) > .music-provider-item-art {
+  scale: 1;
+  outline: none;
+  box-shadow: none;
+}
+html:not([data-pointer-navigation]) .music-provider [data-home-shelf] .music-provider-item:not(.is-focused):not(:focus-visible) > .music-provider-item-art {
+  scale: 1;
+  outline: none;
+  box-shadow: none;
+}
+html[data-pointer-navigation] .music-provider [data-home-shelf] .music-provider-item:hover > .music-provider-item-art,
+html:not([data-pointer-navigation]) .music-provider [data-home-shelf] .music-provider-item:is(.is-focused, :focus-visible) > .music-provider-item-art {
+  scale: 1.09;
+  outline: var(--ui-focus-width) solid var(--ui-focus-color);
+  outline-offset: 1px;
+  box-shadow: var(--ui-focus-halo);
+}
+html:not([data-pointer-navigation]) .music-provider .music-provider-grid > .music-provider-item:is(.is-focused, :focus-visible) .music-provider-item-art,
+html[data-pointer-navigation] .music-provider .music-provider-grid > .music-provider-item:hover .music-provider-item-art {
+  outline: var(--ui-focus-width) solid var(--ui-focus-color);
+  outline-offset: 2px;
+  box-shadow: var(--ui-focus-halo);
+}
+.music-provider-grid { padding: max(9px, 1rem); margin-inline: min(-9px, -1rem); }
+.music-provider .spotify-group-feature {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: clamp(110px, 24dvh, 360px) minmax(0, 1fr);
+  align-items: end;
+  gap: clamp(18px, 2.6rem, 60px);
+  padding: clamp(20px, 3rem, 72px);
+  min-height: clamp(200px, 37dvh, 700px);
+  border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  background: var(--music-surface);
+}
+.spotify-group-feature::before {
+  content: "";
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  background: var(--collection-background, none) center / cover;
+  opacity: .5;
+}
+.spotify-group-feature::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: linear-gradient(0deg, var(--music-surface), color-mix(in srgb, var(--music-surface) 35%, transparent));
+}
+.spotify-group-feature > .music-provider-item-art { margin: 0; width: 100%; border: 1px solid var(--stroke); }
+.spotify-feature-description { max-width: 66ch; line-height: 1.5; white-space: pre-line; }
+@media (max-width: 620px) {
+  .music-provider .spotify-group-feature { grid-template-columns: clamp(85px, 25vw, 150px) minmax(0, 1fr); padding: 16px; gap: 16px; }
+}
+
+
+@media (max-width: 620px) {
+  .music-provider-feature .music-bp-transport-buttons { justify-content: start; }
+  .music-service-card { gap: 12px; }
+  .music-service-intro { gap: 12px; }
+}
+
+/* ---- Spotify / YouTube Music pages: consistent cards, rows and spacing ---- */
+/* Fixed line boxes: a title with a symbol drawn from a fallback font must not
+   push its card lower than its neighbours. */
+.music-provider .music-provider-item :is(strong, small) { display: block; line-height: 1.3; height: 1.3em; }
+.music-provider .music-provider-item small { margin: 0; }
+/* The cover grows when it is selected; its caption moves with it instead of
+   being covered by the enlarged artwork. */
+.music-provider :is(.spotify-shelf, .music-provider-grid) > .music-provider-item { container-type: inline-size; }
+.music-provider :is(.spotify-shelf, .music-provider-grid) > .music-provider-item > :is(strong, small) { transition: translate .22s var(--ease, ease-out); }
+html[data-pointer-navigation] .music-provider :is(.spotify-shelf, .music-provider-grid) > .music-provider-item:hover > :is(strong, small),
+html:not([data-pointer-navigation]) .music-provider :is(.spotify-shelf, .music-provider-grid) > .music-provider-item:is(.is-focused, :focus-visible) > :is(strong, small) {
+  translate: 0 calc(5cqi + max(4px, .35rem));
+}
+@media (prefers-reduced-motion: reduce) {
+  .music-provider :is(.spotify-shelf, .music-provider-grid) > .music-provider-item > :is(strong, small) { transition: none; }
+}
+/* Section titles sit at the same distance from their content, whether the
+   content is a list of tracks or a shelf that keeps room for the enlarged cover. */
+.music-provider .spotify-section > h2 { line-height: 1.15; }
+.music-provider .spotify-section > .gp-rail[data-home-shelf] { margin-block-start: calc(max(6px, .5rem) - max(23px, 2.5rem)); }
+/* Room between the page header and the first section. */
+.music-provider :is(.music-bp-artist, .spotify-collection-header) { margin-block-end: clamp(14px, 2rem, 52px); }
+/* Album and playlist pages use the local album layout: no card, the page itself
+   carries the background. */
+.music-provider .spotify-collection-header > .music-provider-item-art { width: 100%; margin: 0; border: 1px solid var(--stroke); border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner); box-shadow: 0 1.4rem 3rem -1.2rem rgb(0 0 0 / .65); }
+.music-provider .spotify-collection-header .music-bp-collection-copy > h2 { font-size: clamp(30px, 4.6rem, 88px); }
+/* The album backdrop (blurred cover) is shared with the local albums: music-big-picture.css. */
+/* Track rows: identical height whatever the title contains or whether the row is selected. */
+.music-provider .spotify-track-list > .music-provider-item.is-track-result {
+  box-sizing: border-box;
+  height: clamp(56px, 4.9rem, 120px);
+  min-height: 0;
+  padding-block: 0;
+  row-gap: .12em;
+  align-content: center;
+  overflow: hidden;
+}
+.music-provider .spotify-track-list > .music-provider-item.is-track-result .music-provider-item-art { width: clamp(38px, 3.4rem, 82px); }
+.spotify-feature-owner { color: var(--ink) !important; font-weight: 640; font-size: max(14px, 1.32rem) !important; }
+.spotify-feature-meta { font-variant-numeric: tabular-nums; }
+.spotify-listeners {
+  display: inline-flex;
+  align-items: center;
+  gap: .5em;
+  padding: .32em .85em .32em .7em;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: var(--ui-veil-2);
+  color: var(--ink) !important;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+.spotify-listeners svg { width: 1.1em; height: 1.1em; color: var(--accent); flex: none; }
+/* Artwork placeholder while the image arrives; the rest of the page is already usable. */
+.music-provider-item-art.is-awaiting-art:not(:has(img.is-loaded))::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 20%, color-mix(in srgb, var(--ink) 9%, transparent) 50%, transparent 80%) 0 0 / 250% 100%;
+  animation: music-art-wait 1.3s linear infinite;
+}
+.music-provider-item-art:has(img.is-loaded) > .aster-icon { visibility: hidden; }
+@keyframes music-art-wait { from { background-position: 125% 0; } to { background-position: -125% 0; } }
+@media (prefers-reduced-motion: reduce) { .music-provider-item-art.is-awaiting-art::before { animation: none; } }
+.spotify-loading-row { pointer-events: none; }
+
+/* ---- Spotify: one rhythm for every page, from the design system's spacing ---- */
+.spotify-browse {
+  --spotify-section-gap: var(--ui-space-8);
+  /* From the bottom of a category title to the top of its first cover or row. */
+  --spotify-title-gap: var(--ui-space-4);
+  /* A selected cover grows from its top edge, so it never comes closer to its title: the
+     room above only holds the focus ring and halo, the room below holds the growth too. */
+  --spotify-rail-top: var(--ui-space-6);
+  --spotify-rail-bottom: var(--ui-space-12);
+}
+.spotify-browse .gp-rail[data-home-shelf] .music-provider-item > .music-provider-item-art {
+  transform-origin: center top;
+  transition: scale .16s var(--ease, ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .spotify-browse .gp-rail[data-home-shelf] .music-provider-item > .music-provider-item-art { transition: none; }
+}
+/* The caption moves down by the cover's growth (9% of its width) plus a little air. */
+.spotify-browse[data-spotify-tab="search"] .spotify-shelf .home-shelf-track > .music-provider-item {
+  container-type: inline-size;
+}
+html[data-pointer-navigation] .spotify-browse .gp-rail[data-home-shelf] .home-shelf-track > .music-provider-item:hover > :is(strong, small),
+html:not([data-pointer-navigation]) .spotify-browse .gp-rail[data-home-shelf] .home-shelf-track > .music-provider-item:is(.is-focused, :focus-visible) > :is(strong, small) {
+  translate: 0 calc(9cqi + max(4px, .35rem));
+}
+.spotify-browse .music-provider-page-scroll { gap: var(--spotify-section-gap); }
+.spotify-browse .spotify-section { gap: 0; }
+.spotify-browse .spotify-section > h2 { margin: 0; }
+.spotify-browse .spotify-section > h2 + * { margin-block-start: var(--spotify-title-gap); }
+/* A shelf keeps room above its covers for the enlarged selection: the title gap is measured
+   to the covers, not to that room. */
+.spotify-browse .spotify-section > h2 + .gp-rail[data-home-shelf] { margin-block-start: calc(var(--spotify-title-gap) - var(--spotify-rail-top)); }
+.spotify-browse .gp-rail[data-home-shelf] { padding-block: var(--spotify-rail-top) var(--spotify-rail-bottom); scroll-padding-block: var(--spotify-rail-top); }
+/* A list of tracks ends with the same room as a shelf, so every category is as far from the next. */
+.spotify-browse .spotify-section:has(> .spotify-track-list) { padding-block-end: var(--spotify-rail-bottom); }
+
+/* Covers fade in once loaded, over the loading waves; a cover never paints half-loaded. */
+.spotify-browse .music-provider-item-art > img { opacity: 0; transition: opacity .38s cubic-bezier(.2, .7, .2, 1); }
+.spotify-browse .music-provider-item-art > img.is-loaded { opacity: 1; }
+/* The bone and its band come from spotify-artwork.css; here only its place and its exit. */
+.spotify-browse .music-provider-item-art.is-awaiting-art::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  transition: opacity .25s .3s;
+}
+.spotify-browse .music-provider-item-art.is-awaiting-art:has(> img.is-loaded)::before { opacity: 0; animation: none; }
+.spotify-browse .music-provider-item-art.is-awaiting-art:has(> .aster-icon)::before { content: none; }
+.spotify-browse .music-provider-item-art.is-awaiting-art:not(:has(> .aster-icon)) { background: transparent; }
+
+/* Loading rows: the shape of a track row. */
+.spotify-loading-row > .music-provider-item-art { grid-row: 1 / span 2; align-self: center; }
+.spotify-loading-row > .spotify-loading-title { grid-column: 2; max-width: 60%; height: .95em; border-radius: var(--ui-radius-xs); }
+.spotify-loading-row > .spotify-loading-subtitle { grid-column: 2; max-width: 40%; height: .75em; border-radius: var(--ui-radius-xs); }
+.spotify-loading-row > .spotify-loading-time { grid-column: 3; grid-row: 1 / span 2; width: 2.6em; height: .9em; border-radius: var(--ui-radius-xs); }
+.spotify-browse .spotify-track-list > .spotify-loading-row { row-gap: .5em; }
+
+/* Page headers. */
+.spotify-backdrop-layer { position: absolute; inset: 0; pointer-events: none; }
+.spotify-header-art > .spotify-picture > .aster-icon { position: absolute; inset: 0; margin: auto; width: 32%; color: var(--ink-2); }
+.music-provider .spotify-collection-header > .spotify-header-art { overflow: hidden; }
+/* The cover and the title keep clear of the tabs above, like the artist pages. */
+.spotify-browse .spotify-collection-header.music-bp-album { padding-block-start: var(--ui-space-20); }
+.music-provider .spotify-artist-header { grid-template-columns: clamp(108px, 24dvh, 330px) minmax(0, 1fr); }
+.music-provider .spotify-artist-header > .spotify-header-art { border-radius: 50%; corner-shape: round; }
+/* Artists are circles everywhere, never squircles. */
+.spotify-browse .spotify-portrait, .spotify-browse .spotify-bone.is-round { corner-shape: round; }
+.spotify-collection-header .music-bp-collection-copy > .spotify-bone { font-size: max(13px, 1.25rem); height: .8lh; margin-block: .1lh; border-radius: var(--ui-radius-xs); }
+.spotify-collection-header .music-bp-collection-copy > .spotify-bone-meta { width: 7em; }
+.spotify-collection-header .music-bp-collection-copy > .spotify-bone-description { width: min(30em, 90%); line-height: 1.5; }
+.spotify-collection-header .music-bp-collection-copy > .spotify-bone-listeners { width: 13em; height: calc(1lh + .64em); margin-block: 1px; border-radius: var(--ui-radius-sm); }
+
+/* Album pages: the track number stands where a playlist shows the cover. */
+.spotify-track-list .music-provider-item > .spotify-track-number {
+  grid-row: 1 / span 2;
+  width: clamp(38px, 3.4rem, 82px);
+  text-align: center;
+  color: var(--ink-2);
+  font-size: max(14px, 1.3rem);
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.spotify-track-list .music-provider-item.is-focused > .spotify-track-number { color: var(--ink); }
+
+/* Room on the right for the last round letter under tight tracking (see music-big-picture.css). */
+.music-service-copy h2, .spotify-feature-copy h2, .spotify-page-header > h1 { padding-inline-end: .14em; }
+
+/* Row pages (the Spotify and local Music Homes): scrolled to a row, the page shows that row
+   from its title, at the scroll padding. Whatever sits above that title (the player, the end of
+   the previous row) fades out completely there instead of leaving a strip of itself under the
+   tabs; at the top of the page nothing is masked and the player shows whole. */
+.music-provider-page-scroll.has-before:has(.spotify-section > .gp-rail[data-home-shelf]) {
+  mask-image: linear-gradient(to bottom, transparent calc(max(24px, 2.6rem) - max(8px, .7rem)), #000 max(24px, 2.6rem),
+    #000 calc(100% - .95rem), var(--setup-scroll-after, #000));
+}

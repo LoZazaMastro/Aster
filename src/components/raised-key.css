@@ -1,0 +1,66 @@
+/* ---- Raised key: the music player's transport key, shared ----
+   Drawn first for the player of Music Home and Spotify Home; the Tabs menu (View/Back) uses the
+   same key. A soft light from above gives every key volume; the focused one rises a step,
+   brightens, takes the tint as outline and glow, and its icon grows.
+   .raised-key-scope sets the colours (the player also sets --music-tint to its album's tint;
+   elsewhere the scope gives the accent). .raised-key-primary marks a key that paints its own
+   face (the player's play key) and keeps it on focus. */
+.raised-key-scope {
+  --player-ink: #fff;
+  --player-focus: var(--music-tint);
+  --player-tile: #1d1f28aa;
+  --player-tile-hover: #30323dd9;
+}
+.aster-light .raised-key-scope {
+  --player-ink: #171520;
+  --player-focus: color-mix(in srgb, var(--music-tint) 65%, var(--player-ink));
+  --player-tile: #fffa;
+  --player-tile-hover: #fffe;
+}
+.raised-key-scope .raised-key {
+  --raised-key-face: linear-gradient(180deg, color-mix(in srgb, var(--player-ink) 9%, transparent), transparent 62%);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--player-ink) 13%, transparent);
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background-color: var(--player-tile);
+  background-image: var(--raised-key-face);
+  color: var(--player-ink);
+  outline: 2px solid transparent;
+  outline-offset: 1px;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--player-ink) 12%, transparent), 0 .25rem .7rem -.35rem #0007;
+  transition: transform .26s var(--ui-ease-pop), background-color .18s ease, outline-color .16s ease,
+    box-shadow .26s var(--ui-ease-out), opacity .18s ease, color .18s ease;
+}
+.raised-key-scope .raised-key .raised-key-icon { transition: transform .26s var(--ui-ease-pop); }
+/* Generic focus looks (rings, halos, tonal swaps) never reach a raised key: it keeps its face
+   until the focus below (pad, keyboard) or the hover (pointer) lifts it. */
+.raised-key-scope .raised-key:is(.is-focused,:focus-visible,:hover) {
+  outline: 2px solid transparent;
+  outline-offset: 1px;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--player-ink) 12%, transparent), 0 .25rem .7rem -.35rem #0007;
+}
+.raised-key-scope .raised-key:not(.raised-key-primary):is(.is-focused,:focus-visible) { background-color: var(--player-tile); background-image: var(--raised-key-face); }
+html[data-pointer-navigation] .raised-key-scope .raised-key:not(:disabled):not(.raised-key-primary):hover { background-color: var(--player-tile-hover); }
+html:not([data-pointer-navigation]) .raised-key-scope .raised-key:not(:disabled):is(.is-focused,:focus-visible),
+html[data-pointer-navigation] .raised-key-scope .raised-key:not(:disabled):hover {
+  outline: 2px solid var(--player-focus);
+  outline-offset: 1px;
+  transform: translateY(-.14rem) scale(1.045);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--player-ink) 22%, transparent),
+    0 .7rem 1.4rem -.6rem #000a, 0 0 1.1rem color-mix(in srgb, var(--player-focus) 40%, transparent);
+}
+html:not([data-pointer-navigation]) .raised-key-scope .raised-key:not(:disabled):not(.raised-key-primary):is(.is-focused,:focus-visible),
+html[data-pointer-navigation] .raised-key-scope .raised-key:not(:disabled):not(.raised-key-primary):hover {
+  background-color: color-mix(in srgb, var(--player-ink) 9%, var(--player-tile));
+  background-image: var(--raised-key-face);
+}
+html:not([data-pointer-navigation]) .raised-key-scope .raised-key:not(:disabled):is(.is-focused,:focus-visible) .raised-key-icon,
+html[data-pointer-navigation] .raised-key-scope .raised-key:not(:disabled):hover .raised-key-icon { transform: scale(1.12); }
+.raised-key-scope .raised-key:not(:disabled):active { transform: translateY(0) scale(.96); transition-duration: .08s; }
+/* On paper the focused key lights up towards white instead of darkening. */
+html:not([data-pointer-navigation]) .aster-light .raised-key-scope .raised-key:not(:disabled):not(.raised-key-primary):is(.is-focused,:focus-visible) { background-color: color-mix(in srgb, #fff 70%, var(--player-tile)); }
+@media (prefers-reduced-motion: reduce) {
+  .raised-key-scope .raised-key, .raised-key-scope .raised-key .raised-key-icon { transform: none !important; }
+}

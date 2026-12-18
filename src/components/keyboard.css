@@ -1,0 +1,266 @@
+.osk.aster-osk {
+  --osk-gap: clamp(4px, .65rem, 11px);
+  --osk-key-height: clamp(27px, 3.85rem, 62px);
+  --osk-key-bg: var(--ui-surface-2);
+  --osk-key-ink: var(--ui-ink-1);
+  --osk-key-line: var(--ui-line);
+  --osk-focus-bg: var(--ui-ink-1);
+  width: min(100%, 67rem);
+  gap: var(--osk-gap);
+  margin-inline: auto;
+}
+.aster-light .osk.aster-osk {
+  --osk-key-bg: var(--ui-surface-2);
+  --osk-key-ink: var(--ui-ink-1);
+  --osk-key-line: var(--ui-line-strong);
+}
+.aster-osk .osk-row {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: var(--osk-gap);
+}
+.aster-osk .osk-key {
+  width: 100%;
+  height: var(--osk-key-height);
+  padding: 0 .25em;
+  min-width: 0;
+  border-radius: var(--ui-radius-sm);
+  corner-shape: var(--ui-corner);
+  background: var(--osk-key-bg);
+  color: var(--osk-key-ink);
+  box-shadow: inset 0 0 0 1px var(--osk-key-line);
+  font-size: clamp(13px, 1.46rem, 24px);
+  line-height: 1;
+  transition: background var(--ui-dur-instant), color var(--ui-dur-instant), box-shadow var(--ui-dur-base) var(--ui-ease-out), scale var(--ui-dur-move) var(--ui-ease-pop);
+}
+/* A pressed key dips; a change of keyboard (capitals, symbols) cross-fades the letters in place. Each layout
+   has its own animation name, so the change replays it without rebuilding the keys. */
+.aster-osk .osk-key.is-pressed { scale: .92; }
+.aster-osk .osk-label { display: inline-block; }
+@media (prefers-reduced-motion: no-preference) {
+  .aster-osk[data-layout="lower"] .osk-label { animation: osk-layout-lower .2s var(--ui-ease-out); }
+  .aster-osk[data-layout="upper"] .osk-label { animation: osk-layout-upper .2s var(--ui-ease-out); }
+  .aster-osk[data-layout="symbols"] .osk-label { animation: osk-layout-symbols .2s var(--ui-ease-out); }
+}
+@keyframes osk-layout-lower { from { opacity: 0; translate: 0 .28em; } }
+@keyframes osk-layout-upper { from { opacity: 0; translate: 0 -.28em; } }
+@keyframes osk-layout-symbols { from { opacity: 0; scale: .86; } }
+.aster-osk .osk-actions .osk-key {
+  font-size: clamp(10px, 1.12rem, 18px);
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aster-osk .osk-key[aria-pressed="true"] {
+  background: var(--ui-veil-2);
+  box-shadow: inset var(--ui-focus-ring);
+}
+.aster-osk .osk-key:is(.is-focused, :focus-visible) {
+  position: relative;
+  /* The console swap: the key turns ink, its label the page colour. */
+  background: var(--osk-focus-bg);
+  color: var(--ui-on-ink);
+  transform: none;
+  outline: none;
+  box-shadow: var(--ui-focus-halo);
+  scale: 1.06;
+  z-index: 1;
+}
+/* Andrea, 14 Dec: the focus glides between keys («fluido»): one highlight that travels to the key in focus,
+   which then only turns its label to the page colour. The size eases with the position. */
+.osk.aster-osk { position: relative; isolation: isolate; }
+.aster-osk .osk-cursor {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: var(--ui-radius-sm);
+  corner-shape: var(--ui-corner);
+  background: var(--osk-focus-bg);
+  box-shadow: var(--ui-focus-halo);
+  opacity: 0;
+  /* Position and size ease together, on one curve: the highlight goes straight from one key's shape to the next. */
+  transition: translate .22s cubic-bezier(.22, 1, .36, 1), width .22s cubic-bezier(.22, 1, .36, 1), height .22s cubic-bezier(.22, 1, .36, 1),
+    opacity var(--ui-dur-base) var(--ui-ease-out);
+  will-change: translate, width, height;
+}
+.aster-osk[data-cursor] .osk-cursor { opacity: 1; }
+.aster-osk[data-cursor] .osk-key.is-focused:not(:focus-visible) { background: transparent; box-shadow: none; z-index: 3; }
+/* The label turns to the page colour as the highlight arrives, not before it. */
+@media (prefers-reduced-motion: no-preference) {
+  .aster-osk[data-cursor] .osk-key.is-focused:not(:focus-visible) { transition: color .12s linear .05s, scale var(--ui-dur-move) var(--ui-ease-pop); }
+}
+.aster-osk[data-cursor] .osk-actions .osk-key.done.is-focused:not(:focus-visible) { background: transparent; box-shadow: none; }
+/* The accented letters rise out of their key. */
+@media (prefers-reduced-motion: no-preference) {
+  .aster-osk .osk-variants { animation: osk-variants-in .2s cubic-bezier(.22, 1, .36, 1); }
+  .aster-osk .osk-variant { transition: background var(--ui-dur-base) var(--ui-ease-out), color var(--ui-dur-base) var(--ui-ease-out), scale var(--ui-dur-move) var(--ui-ease-pop); }
+  .aster-osk .osk-variant.is-focused { scale: 1.08; }
+}
+@keyframes osk-variants-in { from { opacity: 0; translate: 0 .6rem; scale: .9; } }
+@media (prefers-reduced-motion: reduce) { .aster-osk .osk-cursor { transition: opacity var(--ui-dur-base); } }
+.aster-osk .osk-key.shift svg {
+  width: clamp(16px, 1.8rem, 26px);
+  height: clamp(16px, 1.8rem, 26px);
+  vertical-align: middle;
+}
+.aster-osk .osk-key:hover:not(:is(.is-focused, :focus-visible)) {
+  background: color-mix(in srgb, var(--osk-key-ink) 12%, var(--osk-key-bg));
+}
+/* The confirm key is tonal ink; the point of light is reserved for focus. */
+.aster-osk .osk-actions .osk-key.done {
+  background: var(--ui-veil-3);
+  color: var(--ui-ink-1);
+  box-shadow: inset var(--ui-focus-ring);
+}
+.aster-osk .osk-actions .osk-key.done:is(:hover, :focus-visible, .is-focused) {
+  background: var(--ui-ink-1);
+  color: var(--ui-on-ink);
+}
+.aster-osk .osk-row:not(.osk-actions) { position: relative; }
+.aster-osk .osk-variants {
+  --osk-variant-size: clamp(19px, 2.7vw, 38px);
+  --osk-variant-gap: clamp(3px, .35vw, 7px);
+  --osk-variant-width: calc((var(--osk-variant-size) + var(--osk-variant-gap)) * var(--osk-variant-count) + var(--osk-variant-gap));
+  --osk-variant-edge: min(50%, calc(var(--osk-variant-width) / 2));
+  position: absolute;
+  z-index: 5;
+  transform-origin: 50% 100%;
+  inset-block-end: calc(100% + .65rem);
+  inset-inline-start: clamp(var(--osk-variant-edge), var(--osk-anchor), calc(100% - var(--osk-variant-edge)));
+  display: flex;
+  justify-content: center;
+  gap: var(--osk-variant-gap);
+  width: min(100%, var(--osk-variant-width));
+  padding: var(--osk-variant-gap);
+  transform: translateX(-50%);
+  color: var(--osk-key-ink);
+  background: var(--osk-key-bg);
+  border: 1px solid var(--osk-key-line);
+  border-radius: .8rem;
+  box-shadow: 0 .45rem 1.2rem #05081450;
+}
+.aster-osk .osk-variant {
+  display: grid;
+  flex: 0 1 var(--osk-variant-size);
+  place-items: center;
+  min-width: 0;
+  min-height: var(--osk-variant-size);
+  border-radius: .45rem;
+  color: inherit;
+  font-size: clamp(13px, 1.45rem, 22px);
+  line-height: 1;
+}
+.aster-osk .osk-variant:is(.is-focused, :focus-visible), html[data-pointer-navigation] .aster-osk .osk-variant:hover {
+  outline: var(--ui-focus-width) solid var(--ui-focus-color);
+  background: var(--osk-focus-bg);
+  color: var(--ui-on-ink);
+  box-shadow: var(--aster-focus-halo);
+}
+.app :is(.aster-text-prompt, .aster-search-keyboard) .aster-keyboard-field {
+  background: var(--ui-surface-1);
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  box-shadow: none;
+}
+.app.aster-light :is(.aster-text-prompt, .aster-search-keyboard) .aster-keyboard-field {
+  background: var(--ui-surface-2);
+  border-color: var(--ui-line-strong);
+}
+.app :is(.aster-text-prompt, .aster-search-keyboard) .aster-keyboard-field:is(:focus, :focus-within) {
+  outline: none;
+  box-shadow: var(--ui-focus);
+}
+.app:not(.aster-light) :is(.aster-text-prompt, .aster-search-keyboard) .aster-keyboard-field:is(:focus, :focus-within) {
+  border-color: transparent;
+}
+.app :is(.aster-text-prompt input.aster-keyboard-field, .aster-search-keyboard .aster-keyboard-field input) {
+  caret-color: var(--ink);
+}
+
+.aster-keyboard-input-wrap,
+.aster-search-keyboard .aster-keyboard-field { position: relative; }
+.aster-keyboard-input-wrap > :is(input, textarea) { width: 100%; }
+.aster-keyboard-input-wrap > textarea { display: block; max-height: 24vh; resize: none; text-align: start; color: var(--ink); }
+.aster-osk .osk-key.newline { font-size: max(10px, .9em); }
+.aster-pad-caret {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.aster-pad-caret-measure {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: max-content;
+  visibility: hidden;
+  white-space: pre;
+}
+.aster-pad-caret-mark {
+  position: absolute;
+  width: max(2px, .14rem);
+  border-radius: 1px;
+  background: var(--ink);
+}
+.app :is(.aster-text-prompt, .aster-search-keyboard) input[data-aster-pad-caret] { caret-color: transparent; }
+
+.aster-text-prompt .prompt-card {
+  width: min(67rem, calc(100% - max(24px, 7rem)));
+  gap: clamp(.5rem, 1vh, 1rem);
+}
+.aster-text-prompt .prompt-card h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: clamp(18px, 2.1rem, 35px);
+  line-height: 1.12;
+  letter-spacing: -.02em;
+}
+.aster-text-prompt .prompt-input {
+  min-height: 35px;
+  padding: .7rem 1.15rem;
+  font-size: clamp(14px, 1.75rem, 24px);
+}
+.aster-text-prompt .prompt-hint {
+  margin: .05rem 0;
+  font-size: max(11px, 1.03rem);
+}
+.aster-text-prompt .osk.aster-osk { margin-top: .85rem; }
+.aster-search-keyboard.search { padding-top: clamp(18px, 5.4rem, 80px); }
+.aster-search-keyboard .search-field { width: min(67rem, calc(100% - max(28px, 7rem))); min-height: 35px; }
+.aster-search-keyboard .search-field input { font-size: clamp(14px, 1.75rem, 26px); }
+.aster-search-keyboard .search-results { flex: none; min-height: 0; height: min(24rem, 30vh); }
+.aster-search-keyboard .search-rail { padding-block: 1rem; }
+/* The horizontal scroller clips on both axes. Keep the tiles in place while making
+   room for the focus halo above and the two lines of the selected title below. */
+.aster-search-keyboard .search-results.is-active .search-rail {
+  padding-block: 3rem 5rem;
+  margin-block: -2rem -4rem;
+}
+.aster-search-keyboard .osk.aster-osk {
+  width: min(67rem, calc(100% - max(28px, 7rem)));
+  margin: auto auto max(42px, 6.4rem);
+}
+.app:has(.aster-text-prompt, .aster-search-keyboard) > .hintbar,
+.cc-fullscreen:has(.aster-text-prompt) .cc-control-band .hintbar {
+  max-width: calc(100% - 1.4rem);
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  row-gap: .5rem;
+  font-size: max(11px, 1.12rem);
+}
+/* The ending group is positioned at the right edge. Give the starting group its own space. */
+.app:has(.aster-text-prompt, .aster-search-keyboard) > .hintbar[data-fit][data-has-start] { justify-content: flex-start; }
+.cc-fullscreen:has(.aster-text-prompt) .cc-control-band .hintbar {
+  grid-column: 1 / -1;
+  justify-self: end;
+}
+@media (max-height: 450px) {
+  .aster-search-keyboard.search { padding-top: 14px; }
+  .aster-search-keyboard .search-results { height: min(20rem, 26vh); }
+  .aster-search-keyboard .search-rail .cover { width: min(9rem, 14vh); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aster-osk .osk-key { transition: none; }
+}

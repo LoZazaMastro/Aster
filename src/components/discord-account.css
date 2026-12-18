@@ -1,0 +1,19 @@
+.account-card[data-account="Discord"]:has(.discord-qr-host) {
+  width: min(calc(100vw - 32px), max(950px, 58rem));
+  padding: clamp(18px, 2.7dvh, 3rem) clamp(18px, 3vw, 3.4rem);
+}
+
+.discord-qr-host {
+  display: grid;
+  place-items: center;
+  width: clamp(196px, min(16rem, 24vh), 240px);
+  aspect-ratio: 1;
+  margin-inline: auto;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+}
+
+.account-card[data-account="Discord"]:has(.discord-qr-host) .keyflow-status,
+.account-card[data-account="Discord"]:has(.discord-qr-host) .keyflow-steps {
+  margin-top: clamp(10px, 1.4dvh, 1.4rem);
+}

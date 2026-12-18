@@ -1,0 +1,13 @@
+.aster-eye {
+  display: block;
+  height: var(--aster-eye-size, 1em);
+  width: auto;
+  overflow: visible;
+  color: var(--ink, #f4f4f1);
+}
+.aster-eye-letters, .aster-eye-lid { fill: currentColor; }
+.aster-eye-pupil {
+  fill: var(--accent, #FFCF12);
+  transform-box: fill-box;
+  transform-origin: center;
+}

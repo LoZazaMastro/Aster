@@ -1,0 +1,165 @@
+.setup-emulation-intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .66fr);
+  align-items: center;
+  gap: var(--ui-space-8);
+  flex: 1 1 auto;
+  min-block-size: 0;
+  padding-inline: clamp(0px, 2vw, 2.5rem);
+}
+
+.setup-emulation-intro-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ui-space-4);
+  min-inline-size: 0;
+}
+
+.setup-emulation-intro-copy .setup-head {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: var(--ui-space-3);
+  margin: 0;
+  text-align: left;
+}
+.setup-emulation-intro-copy .setup-title { margin: 0; text-align: left; }
+.setup-emulation-intro-copy p { margin: 0; color: var(--ink-2); font-size: var(--ui-text-body); }
+
+.setup-emulation-intro-choices { display: grid; inline-size: 100%; gap: var(--ui-space-2); }
+.setup-emulation-intro-actions { display: flex; justify-content: flex-end; inline-size: 100%; }
+
+.setup-emulation-intro .setup-emulation-intro-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--ui-space-4);
+  inline-size: 100%;
+  min-block-size: 3.9rem;
+  block-size: auto;
+  padding: .6rem 1rem;
+  text-align: left;
+}
+
+.setup-emulation-intro-choice > svg { inline-size: 1.65rem; block-size: 1.65rem; }
+.setup-emulation-intro-choice small { display: block; color: var(--ink-2); font-size: var(--ui-text-caption); }
+.setup-emulation-intro-example { display: grid; gap: var(--ui-space-2); color: var(--ink-2); }
+.setup-emulation-intro-example code { color: var(--ink); overflow-wrap: anywhere; }
+
+.setup-emulation-placement { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.setup-emulation-placement .setup-emulation-intro-copy { gap: var(--ui-space-6); }
+.setup-emulation-placement .setup-head { gap: var(--ui-space-5); }
+.setup-emulation-placement .setup-emulation-intro-actions { justify-content: flex-start; }
+.setup-emulation-folder-tree {
+  display: grid;
+  gap: var(--ui-space-4);
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--ui-space-5);
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface-1);
+  color: var(--ink);
+  font-size: var(--ui-text-caption);
+}
+.setup-emulation-folder-tree :is(figcaption, li > span) {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+.setup-emulation-folder-tree svg { flex: 0 0 auto; inline-size: 1.15em; block-size: 1.15em; }
+.setup-emulation-folder-tree code { font: inherit; font-weight: 650; overflow-wrap: anywhere; }
+.setup-emulation-folder-tree figcaption { font-size: var(--ui-text-body); }
+.setup-emulation-folder-tree ul {
+  display: grid;
+  gap: var(--ui-space-3);
+  margin: 0;
+  margin-inline-start: .55em;
+  padding-inline-start: var(--ui-space-3);
+  border-inline-start: 1px solid var(--ui-line-strong);
+  list-style: none;
+}
+.setup-emulation-folder-tree li > ul { margin-block-start: var(--ui-space-3); }
+.setup-emulation-folder-tree li > span > span { color: var(--ink-2); }
+.setup-emulation-folder-files { color: var(--ink); }
+
+.setup-emulation-scene {
+  position: relative;
+  justify-self: center;
+  inline-size: min(94%, 31rem);
+  aspect-ratio: 220 / 132;
+  color: var(--ink);
+  pointer-events: none;
+}
+
+.setup-emulation-crt {
+  justify-self: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 15%;
+  gap: var(--ui-space-4);
+  align-items: stretch;
+  inline-size: min(88%, 26rem);
+  aspect-ratio: 1.4;
+  padding: clamp(.6rem, 2.1vw, 1.6rem);
+  border: max(2px, .19rem) solid var(--ink);
+  border-radius: 12% / 15%;
+  background: var(--ui-surface-2);
+  pointer-events: none;
+}
+
+.setup-emulation-crt-screen {
+  display: grid;
+  min-inline-size: 0;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 17% / 22%;
+  border: max(2px, .17rem) solid var(--ui-line-strong);
+  background: #141417;
+}
+
+.setup-emulation-crt-mark {
+  display: grid;
+  grid-template: repeat(14, minmax(0, 1fr)) / repeat(16, minmax(0, 1fr));
+  column-gap: .95%;
+  row-gap: 1.085%;
+  inline-size: 100%;
+  block-size: 100%;
+  min-block-size: 0;
+  --crt-unlit: rgb(244 244 241 / .055);
+  --crt-glow: 0 0 .45rem color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.setup-emulation-crt-mark > [data-crt-pixel] { background: var(--crt-unlit); }
+.setup-emulation-crt-mark > [data-crt-pixel="on"] { background: #f4f4f1; }
+.setup-emulation-crt-mark[data-crt-gaze="center"] > [data-crt-eye~="center"],
+.setup-emulation-crt-mark[data-crt-gaze="left"] > [data-crt-eye~="left"],
+.setup-emulation-crt-mark[data-crt-gaze="right"] > [data-crt-eye~="right"],
+.setup-emulation-crt-mark[data-crt-gaze="upper"] > [data-crt-eye~="upper"] {
+  --crt-open: var(--accent);
+  --crt-open-glow: var(--crt-glow);
+}
+.setup-emulation-crt-mark > [data-crt-eye] {
+  background-color: var(--crt-open, var(--crt-unlit));
+  box-shadow: var(--crt-open-glow, none);
+}
+.setup-emulation-crt-mark[data-crt-blink] > [data-crt-eye] { animation: crt-eye 6.4s step-end infinite; }
+.setup-emulation-crt-mark[data-crt-blink] > [data-crt-lid] { animation: crt-lid 6.4s step-end infinite; }
+
+.setup-emulation-crt-controls { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: var(--ui-space-3); padding-block-end: 19%; }
+.setup-emulation-crt-controls span { inline-size: 58%; aspect-ratio: 1; border-radius: 50%; background: var(--ink); }
+.setup-emulation-crt-controls i { inline-size: 19%; aspect-ratio: 1; border-radius: 50%; background: var(--accent); }
+
+@keyframes crt-eye {
+  0%, 67%, 100% { background-color: var(--crt-open, var(--crt-unlit)); box-shadow: var(--crt-open-glow, none); }
+  63% { background-color: var(--crt-unlit); box-shadow: none; }
+}
+@keyframes crt-lid {
+  0%, 67%, 100% { background-color: var(--crt-open, var(--crt-unlit)); box-shadow: var(--crt-open-glow, none); }
+  64% { background-color: #f4f4f1; }
+}
+
+@media (max-width: 760px) {
+  .setup-emulation-intro { grid-template-columns: minmax(0, 1fr); }
+  .setup-emulation-placement { gap: var(--ui-space-4); overflow-y: auto; }
+  .setup-emulation-intro .setup-emulation-crt { display: none; }
+}

@@ -1,0 +1,28 @@
+.curtain-sound-page .setup-scroll-frame { flex: 1 1 auto; min-height: 0; }
+.curtain-sound-list {
+  display: flex;
+  flex-direction: column;
+  gap: .6rem;
+  min-height: 0;
+  padding: .45rem;
+}
+.curtain-sound-actions { display: flex; gap: .6rem; }
+.curtain-sound-actions > .aster-row { flex: 1; }
+.curtain-sound-result { gap: .6rem; justify-content: flex-start; }
+.curtain-sound-caption { display: grid; flex: 1; gap: .2rem; min-width: 0; }
+.curtain-sound-caption > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.curtain-sound-caption > small, .curtain-sound-status { color: var(--muted); }
+.curtain-sound-list .aster-small-button {
+  position: static;
+  flex: 0 0 max(38px,3rem);
+  width: max(38px,3rem);
+  height: max(38px,3rem);
+  display: inline-grid;
+  place-items: center;
+}
+.curtain-sound-list .aster-small-button:not(:disabled):is(.is-focused,:focus-visible) {
+  outline: none;
+  box-shadow: 0 0 0 .14rem var(--accent), var(--aster-focus-halo);
+}
+.curtain-sound-list .aster-small-button .aster-icon, .curtain-sound-actions .aster-icon { width: 1.45rem; height: 1.45rem; }
+.curtain-sound-status { margin: .15rem .8rem; }

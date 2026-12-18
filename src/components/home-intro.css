@@ -1,0 +1,47 @@
+/* The Home composing itself after setup (HomeIntro.tsx). */
+
+/* The pupil's colour growing with the dive: a full disc clipped out of a layer the size of the
+   screen, above setup and Home alike. Nothing shows until the dive sets its circle. */
+.home-intro-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  pointer-events: none;
+  clip-path: circle(0 at 50% 50%);
+}
+/* Nothing under it can be pointed at while it plays. */
+.home-intro-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 201;
+  background: transparent;
+}
+
+/* Each piece waits out of sight until its turn; then its own animation brings it in.
+   zoom → logo → navigation → games → final. Of the background only the game's art waits: its shade
+   stays, so the empty Home is the ground every piece is drawn for, in both themes. */
+.app[data-home-intro="zoom"] .topbar .aster-brand,
+.app:is([data-home-intro="zoom"], [data-home-intro="logo"], [data-home-intro="navigation"]) .topbar:not([data-intro-navigation="impact"]) :is(.active-section, .active-section-divider),
+.app:is([data-home-intro="zoom"], [data-home-intro="logo"], [data-home-intro="navigation"]) .home :is(.shelf-slot > *, .shelf-glow),
+.app[data-home-intro]:not([data-home-intro="final"]) :is(.topbar .aster-main-status, .home .hero-layer, .home .empty-state),
+.app[data-home-intro]:not([data-home-intro="final"]) > .aster-scene > .bg > :is(.bg-layer, .bg-trailer-layer),
+.app[data-home-intro]:not([data-home-intro="final"]) > .hintbar {
+  visibility: hidden;
+}
+
+/* The last step of setup is the one the camera dives into: on a layer of its own from the start,
+   so the dive scales a picture already drawn instead of drawing it again at every size. */
+.setup.is-welcome { will-change: transform; }
+
+.home-intro-sections {
+  position: absolute;
+  inset-inline: 0;
+  top: 50%;
+  translate: 0 -50%;
+  display: flex;
+  align-items: center;
+  gap: var(--section-gap);
+  color: var(--ink);
+  pointer-events: none;
+}
+.home-intro-sections > [data-section-id] { flex: none; opacity: 0; }

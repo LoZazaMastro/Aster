@@ -1,0 +1,374 @@
+.setup-library-scene { min-width: 0; }
+
+.setup-folder-stage { width: 100%; }
+
+.setup-folder-picker,
+.setup-folder-review {
+  --folder-surface: color-mix(in srgb, var(--bg) 89%, var(--ink));
+  --folder-entry: color-mix(in srgb, var(--bg) 94%, var(--ink));
+  --folder-border: color-mix(in srgb, var(--bg) 69%, var(--ink));
+  width: min(100%, 76rem);
+  min-width: 0;
+  margin-inline: auto;
+}
+
+.setup-folder-title,
+.setup-folder-review .aster-panel-heading h1 {
+  margin: 0 0 max(14px, 1.45rem);
+  color: var(--ink);
+  font-size: clamp(27px, 4.25rem, 66px);
+  font-weight: 650;
+  line-height: 1.04;
+  letter-spacing: -.045em;
+}
+
+.setup-folder-shell {
+  border: 1px solid var(--folder-border);
+  border-radius: max(12px, 1.3rem);
+  background: var(--folder-surface);
+}
+
+.setup-folder-address {
+  display: flex;
+  align-items: center;
+  min-height: max(50px, 4.6rem);
+  padding: max(6px, .65rem) max(10px, 1rem);
+  gap: max(8px, .8rem);
+  border-bottom: 1px solid var(--folder-border);
+}
+
+.setup-folder-location,
+.setup-folder-up {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 34px;
+  gap: max(8px, .75rem);
+  border-radius: max(7px, .7rem);
+  color: var(--ink);
+}
+
+.setup-folder-location {
+  flex: 1;
+  background: var(--folder-entry);
+  padding: 4px max(8px, .8rem);
+  font-size: max(13px, 1.32rem);
+}
+
+.setup-folder-location span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: ltr;
+}
+
+.setup-folder-address svg,
+.setup-folder-entry svg {
+  flex: none;
+  width: max(18px, 1.65rem);
+  height: max(18px, 1.65rem);
+  color: var(--ink-2);
+}
+
+.setup-folder-up {
+  place-content: center;
+  width: max(34px, 3.4rem);
+}
+
+.setup-folder-entries {
+  block-size: clamp(110px, 38dvh, 390px);
+  padding: max(7px, .7rem);
+}
+.setup-folder-entries:is(.has-before, .has-after) { padding-inline-end: max(17px, 1.85rem); }
+.setup-folder-list { display: grid; align-content: start; gap: 3px; }
+
+.setup-folder-entry {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: max(10px, 1.1rem);
+  min-height: max(40px, 4.05rem);
+  padding: 4px max(8px, .85rem);
+  border-radius: max(7px, .72rem);
+  color: var(--ink);
+  text-align: start;
+  font-size: max(13px, 1.25rem);
+  font-weight: 590;
+}
+
+.setup-folder-entry > span { min-width: 0; overflow-wrap: anywhere; }
+
+html:not([data-pointer-navigation]) .setup-folder-picker :is(.setup-folder-entry, .setup-folder-up, .setup-folder-location, .setup-folder-create).is-focused,
+html[data-pointer-navigation] .setup-folder-picker :is(.setup-folder-entry, .setup-folder-up, .setup-folder-location, .setup-folder-create):hover {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  box-shadow: var(--aster-focus-halo);
+  background: var(--folder-entry);
+}
+
+.setup-folder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: max(10px, 1.2rem);
+  margin-top: max(12px, 1.25rem);
+}
+.setup-folder-note {
+  flex: 1 1 19rem;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: max(12px, 1.04rem);
+  line-height: 1.4;
+  text-align: start;
+}
+.setup-folder-actions .setup-action:disabled { visibility: hidden; }
+.setup-folder-actions[data-empty="true"] { visibility: hidden; }
+
+.setup-folder-import { display: flex; flex-direction: column; width: min(100%, 86rem); gap: max(10px, 1rem); }
+.setup-folder-import-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: max(8px, .8rem); }
+.setup-folder-import-header .setup-folder-title { margin: 0; }
+.setup-folder-import-results { display: grid; gap: max(9px, .85rem); max-height: clamp(168px, 47dvh, 940px); padding: max(7px, .65rem); }
+.setup-folder-import-results:is(.has-before,.has-after) { padding-inline-end: max(16px, 1.7rem); }
+.setup-folder-import-group {
+  display: grid;
+  gap: max(5px, .5rem);
+  min-width: 0;
+  padding: clamp(10px, 1.05rem, 32px);
+  border: 1px solid var(--stroke);
+  border-radius: max(10px, 1rem);
+  background: var(--folder-surface);
+}
+.setup-folder-import-group h2 { margin: 0; overflow-wrap: anywhere; font-size: max(15px, 1.4rem); }
+.setup-folder-import-group p { margin: .23rem 0 0; }
+.setup-folder-import-group .setup-action { justify-self: start; }
+.setup-folder-import-group .setup-music-scan-line { width: min(100%, 24rem); margin-top: .3rem; }
+.setup-folder-game-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(91px, 10rem, 250px)), 1fr));
+  align-items: start;
+  gap: clamp(8px, .95rem, 22px);
+  min-width: 0;
+  padding-block: max(5px, .45rem);
+}
+.setup-folder-game { display: block; min-width: 0; width: 100%; padding: 0; border-radius: .65rem; text-align: start; }
+.setup-folder-game .cover { width: 100%; }
+.setup-folder-game .cover-name { color: var(--ink); }
+.setup-folder-game:is(:focus-visible,.is-focused) { outline: none; }
+
+.setup-folder-review-path,
+.setup-folder-status {
+  color: var(--ink-2);
+  font-size: max(13px, 1.18rem);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.setup-folder-entries > .setup-folder-status { padding: 12px; }
+.setup-folder-status.is-error { color: var(--bad); }
+
+.folder-picker-dialog {
+  position: absolute;
+  z-index: 47;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: max(24px, 4.5rem) max(14px, 4.25vw) max(45px, 5.5rem);
+  overflow: auto;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(7px);
+}
+.folder-picker-dialog .setup-folder-picker {
+  width: min(100%, 66rem);
+  padding: clamp(12px, 2rem, 32px);
+  background: var(--folder-surface);
+  border: 1px solid var(--stroke);
+  border-radius: clamp(11px, 1.35rem, 22px);
+  box-shadow: 0 2rem 7rem -3rem #080a13a6;
+}
+.folder-picker-dialog .setup-folder-title {
+  margin-bottom: max(12px, 1.25rem);
+  font-size: clamp(21px, 3rem, 46px);
+}
+.folder-picker-dialog .setup-folder-actions { padding-inline: .3rem; }
+@media (prefers-reduced-motion: reduce) {
+  .folder-picker-dialog { backdrop-filter: none; }
+}
+
+
+.setup-folder-create {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: .45rem;
+  min-height: 2.2rem;
+  padding: .15rem .7rem;
+  border: 1px solid var(--stroke);
+  border-radius: .65rem;
+  background: var(--panel);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.setup-folder-create > span { font-size: 1.35rem; line-height: 1; }
+/* The path is a button: selecting it opens a text field to type, paste or copy a path. */
+.setup-folder-location { min-width: 0; border: 0; font: inherit; text-align: start; cursor: text; }
+.prompt-error { color: var(--warn, #ff6d80); }
+
+/* ---- Folder import: what was found, one row per game, grouped by folder ---------------------
+   The review carries on from the picker: the same title, shell, address bar and rows, with a
+   checkbox where the picker has a folder icon and the actions row under the shell. */
+.setup-folder-import.is-review {
+  --import-folder-size: max(46px, 4.4rem);
+  --import-game-size: max(52px, 5.1rem);
+  width: min(100%, 76rem);
+  gap: 0;
+}
+.setup.has-guide .setup-folder-import.is-review { width: min(100%, 76rem); align-items: stretch; text-align: start; gap: 0; }
+/* (Specific enough to win over the guided steps' heading scale: this is the picker's title.) */
+.setup .setup-folder-review.setup-folder-import.is-review .setup-folder-title {
+  margin: 0 0 max(14px, 1.45rem);
+  font-size: clamp(27px, 4.25rem, 66px);
+  font-weight: 650;
+  line-height: 1.04;
+  letter-spacing: -.045em;
+  white-space: normal;
+}
+.setup-folder-import.is-review .setup-folder-import-results {
+  display: block;
+  /* The picker's shell, address bar and list together: the title stays where the picker had it, and
+     nothing moves while a folder is scanned. */
+  block-size: calc(clamp(110px, 38dvh, 390px) + max(50px, 4.6rem) + 1px);
+  padding: max(7px, .7rem);
+}
+.setup-folder-import.is-review .setup-folder-import-results:is(.has-before, .has-after) { padding-inline-end: max(17px, 1.85rem); }
+.setup-folder-import.is-review .setup-folder-import-group {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.setup-folder-import-group + .setup-folder-import-group { margin-top: max(10px, 1rem); }
+.setup-folder-import-group .setup-folder-address { padding-inline: 0; min-height: 0; border-bottom: 0; padding-block: 0 max(5px, .5rem); }
+.setup-folder-import-folder { min-height: var(--import-folder-size); padding-block: max(5px, .45rem); }
+.setup-folder-import-folder-text { display: grid; flex: 1; min-width: 0; }
+.setup-folder-import-folder-text > *,
+.setup-folder-import-count,
+.setup-folder-import-text > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.setup-folder-import-folder-text b { font-weight: 650; }
+.setup-folder-import-folder-text small,
+.setup-folder-import-count { color: var(--ink-2); font-size: max(12px, 1.05rem); }
+.setup-folder-import-count { flex: 0 1 auto; max-width: 40%; }
+.setup-folder-import-state { display: grid; justify-items: start; gap: max(6px, .6rem); padding: max(8px, .8rem) max(8px, .85rem); }
+.setup-folder-import-state .setup-folder-status { margin: 0; }
+.setup-folder-import-rows {
+  display: grid;
+  /* One column per action, shared by the folder's rows: the same action is always in the same place. */
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  column-gap: max(6px, .6rem);
+  row-gap: 3px;
+}
+.setup-folder-import-rows > .setup-folder-status { grid-column: 1 / -1; margin: max(4px, .4rem) max(8px, .85rem) 0; }
+.setup-folder-import-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-width: 0;
+}
+.setup-folder-import-row > .is-exe { grid-column: 2; }
+.setup-folder-import-row > .is-match { grid-column: 3; }
+.setup-folder-import-game {
+  grid-column: 1;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: var(--import-game-size);
+}
+.setup-folder-import-exes .aster-row-value .aster-icon { color: var(--accent); }
+.setup-folder-import-cover {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: max(30px, 2.9rem);
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: max(4px, .4rem);
+  background: var(--folder-entry);
+  color: var(--ink-3);
+}
+.setup-folder-import-cover img { width: 100%; height: 100%; object-fit: cover; opacity: 0; }
+.setup-folder-import-cover img.is-loaded { opacity: 1; }
+.setup-folder-import-cover .cover-placeholder { padding: .18rem; }
+.setup-folder-import-cover .cover-placeholder::before { font-size: 4rem; }
+.setup-folder-import-cover .cover-placeholder span { font-size: max(8px, .56rem); }
+.setup-folder-import-cover > svg { width: 62%; height: auto; }
+.setup-folder-import-text { display: grid; min-width: 0; gap: 1px; }
+.setup-folder-import-text strong { font-weight: 620; }
+.setup-folder-import-text small { color: var(--ink-2); font-size: max(12px, 1.05rem); font-weight: 450; }
+.setup-folder-import-text small b { color: var(--ink); font-weight: 560; }
+.setup-folder-import-row:not(.is-checked) .setup-folder-import-text { color: var(--ink-2); }
+.setup-folder-import-row:not(.is-checked) .setup-folder-import-cover { opacity: .55; }
+.setup-folder-import-game .setup-tag {
+  margin: 0;
+  white-space: nowrap;
+  color: var(--ink-2);
+  background: var(--folder-entry);
+  border: 1px solid var(--folder-border);
+}
+.setup-folder-import-action {
+  --import-action-size: var(--import-game-size);
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--import-action-size);
+  block-size: var(--import-action-size);
+  border: 1px solid var(--stroke);
+  border-radius: max(7px, .72rem);
+  background: var(--folder-entry);
+  color: var(--ink);
+}
+.setup-folder-import-action.is-remove { --import-action-size: var(--import-folder-size); }
+.setup-folder-import-action svg { width: max(18px, 1.65rem); height: max(18px, 1.65rem); color: var(--ink-2); }
+.setup-folder-import-action:is(.is-focused, :focus-visible, :hover) { z-index: 1; }
+.setup-folder-import-action > [role="tooltip"] {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: calc(100% + .55rem);
+  inset-block-start: 50%;
+  translate: 0 -50%;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: .48em .7em;
+  border: 1px solid var(--stroke);
+  border-radius: .5rem;
+  background: var(--bg);
+  box-shadow: 0 .25rem 1rem #0003;
+  font-size: max(12px, 1rem);
+  font-weight: 550;
+}
+.setup-folder-import-action:is(.is-focused, :focus-visible) > [role="tooltip"],
+html[data-pointer-navigation] .setup-folder-import-action:hover > [role="tooltip"] { visibility: visible; }
+html[data-pointer-navigation] .setup-folder-import:has(.setup-folder-import-action:hover) .setup-folder-import-action:not(:hover) > [role="tooltip"] { visibility: hidden; }
+.setup-folder-import :is(.setup-folder-entry, .setup-folder-location, .setup-folder-import-action):is(.is-focused, :focus-visible, :hover) {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  box-shadow: var(--aster-focus-halo);
+  background: var(--folder-entry);
+}
+.setup-folder-import.is-review .setup-folder-actions { margin-top: max(12px, 1.25rem); flex-wrap: nowrap; }
+.setup-folder-import.is-review .setup-folder-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setup-folder-import.is-review .setup-folder-note .is-error { color: var(--bad); }
+.setup-folder-import.is-review .setup-folder-actions .setup-action:disabled { visibility: visible; opacity: .45; }
+.setup-folder-import-dialog { position: absolute; inset: 0; z-index: 60; }
+.setup-folder-import-dialog-path {
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

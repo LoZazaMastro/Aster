@@ -1,0 +1,248 @@
+.spotify-pairing-illustration {
+  --spotify-green: #38d476;
+  display: grid;
+  place-items: center;
+  width: clamp(88px, 9rem, 170px);
+  min-height: clamp(116px, 12rem, 220px);
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: radial-gradient(ellipse at 50% 20%, #26be6752, transparent 80%), #14251d;
+  color: #e8f4ec;
+}
+.spotify-pairing-phone {
+  display: grid;
+  position: relative;
+  justify-items: center;
+  align-content: center;
+  gap: .8em;
+  width: 68%;
+  aspect-ratio: 0.62;
+  padding: .82em .45em .22em;
+  border: max(1px, .1em) solid #86b89a;
+  border-radius: 16% / 9%;
+  background: #101914;
+  box-shadow: 0 .55em 1.6em #0006;
+  font-size: clamp(10px, .83rem, 16px);
+}
+.spotify-pairing-notch {
+  position: absolute;
+  top: 5%;
+  left: 36%;
+  width: 28%;
+  height: clamp(2px, .14em, 4px);
+  border-radius: 1em;
+  background: #608a6f;
+}
+.spotify-pairing-phone > .aster-icon { color: var(--spotify-green); width: 46%; }
+.spotify-pairing-device {
+  display: flex;
+  align-items: center;
+  gap: .24em;
+  padding: .35em .38em;
+  border-radius: .38em;
+  width: 100%;
+  background: #243d2d;
+  line-height: 1;
+}
+.spotify-pairing-device .aster-icon { color: var(--spotify-green); width: 1.05em; flex: none; }
+.spotify-pairing-device > span { margin-left: auto; width: .37em; height: .37em; border-radius: 50%; background: var(--spotify-green); flex: none; }
+.youtube-signin-illustration {
+  position: relative;
+  isolation: isolate;
+  justify-self: end;
+  width: min(100%, clamp(150px, 44vh, 780px));
+  aspect-ratio: 1.23;
+  background: radial-gradient(ellipse at 58% 54%, #f4486740, transparent 65%);
+}
+.youtube-signin-orbit {
+  position: absolute;
+  inset: 7% 2%;
+  transform: rotate(-17deg);
+  border: max(1px, .07rem) solid color-mix(in srgb, #f44867 26%, transparent);
+  border-radius: 50%;
+}
+.youtube-signin-display {
+  position: absolute;
+  inset: 14% 3% 14% 14%;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  place-items: center;
+  padding: 6%;
+  overflow: hidden;
+  transform: rotate(6deg);
+  border: max(1px, .1rem) solid #db7a913d;
+  border-radius: 8% / 11%;
+  background: radial-gradient(ellipse at 66% 31%, #8b314b, transparent 67%), linear-gradient(138deg, #3c203e, #181523 76%);
+  color: #ffccd8;
+  box-shadow: 0 1.2rem 2.4rem #21102142, inset 0 1px #ffffff1c;
+}
+.youtube-signin-record {
+  display: grid;
+  place-items: center;
+  width: 49%;
+  aspect-ratio: 1;
+  margin-left: 23%;
+  border-radius: 50%;
+  background: repeating-radial-gradient(circle, #ffb1c618 0 1px, transparent 1px 8%), linear-gradient(135deg, #642e47, #1c172b 84%);
+  box-shadow: inset 0 0 0 1px #ffe2eb2b, 0 .55rem 1.25rem #140c2366;
+}
+.youtube-signin-record .aster-icon {
+  width: 43%;
+  color: #ff6b83;
+  filter: drop-shadow(0 0 .6rem #f4486755);
+}
+.youtube-signin-playback {
+  width: 53%;
+  margin: 4% 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 7%;
+}
+.youtube-signin-playback .aster-icon { width: 13%; flex: none; }
+.youtube-signin-playback i {
+  width: 87%;
+  height: max(2px, .23rem);
+  border-radius: 100px;
+  background: linear-gradient(90deg, #ff8498 56%, #ffd9e333 56%);
+}
+.youtube-signin-window {
+  display: grid;
+  position: absolute;
+  inset: 31% 49% 27% 2%;
+  grid-template-rows: 22% 1fr auto;
+  justify-items: center;
+  align-items: center;
+  overflow: hidden;
+  transform: rotate(-10deg);
+  border: max(1px, .075rem) solid color-mix(in srgb, var(--ink) 23%, transparent);
+  border-radius: 9% / 12%;
+  background: color-mix(in srgb, var(--bg) 91%, #f44867);
+  color: var(--ink);
+  box-shadow: 0 .85rem 1.65rem #21102145;
+}
+.youtube-signin-toolbar {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4%;
+  padding-inline: 9%;
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+.youtube-signin-toolbar i {
+  width: 4.5%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .45;
+}
+.youtube-signin-avatar {
+  width: 30%;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink) 11%, transparent);
+}
+.youtube-signin-avatar .aster-icon { width: 66%; }
+.youtube-signin-profile-line {
+  width: 21%;
+  height: max(2px, .18rem);
+  margin-bottom: .55rem;
+  border-radius: 100px;
+  background: currentColor;
+  opacity: .28;
+}
+.youtube-signin-mark {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  right: 2%;
+  bottom: 7%;
+  width: 18%;
+  aspect-ratio: 1;
+  border-radius: 31%;
+  transform: rotate(9deg);
+  background: #221e30;
+  color: var(--accent);
+  border: max(1px, .075rem) solid #ffd7e340;
+  box-shadow: 0 .6rem 1.4rem #21102155;
+}
+.youtube-signin-mark .aster-icon { width: 59%; }
+@media (max-width: 680px) {
+  .music-service-intro.youtube-music-intro {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    justify-items: center;
+  }
+  .youtube-music-intro .youtube-signin-illustration { justify-self: center; width: min(65%, 12rem); }
+  .youtube-music-intro .music-service-copy { text-align: center; justify-items: center; }
+}
+
+.music-account-card .account-card-heading {
+  display: grid;
+  grid-template-columns: minmax(95px, .42fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(14px, 2.15rem, 36px);
+}
+.music-account-card .keyflow-title { font-size: max(23px, 3rem); }
+.music-account-card .eyebrow { display: none; }
+.music-account-card .keyflow-intro { margin: 0; max-width: 44ch; }
+.music-account-card .spotify-pairing-illustration {
+  width: min(100%, clamp(88px, 11rem, 188px));
+  min-height: 0;
+  justify-self: center;
+  background: none;
+}
+.music-account-card .spotify-pairing-phone { width: 88%; }
+.music-account-card .youtube-signin-illustration { width: 100%; justify-self: center; }
+.music-account-card .keyflow-status {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  gap: .65em;
+  font-size: max(13px, 1.15rem);
+}
+.music-account-card .keyflow-note { margin-block: .15rem .45rem; }
+.music-account-card .keyflow-steps:empty { display: none; }
+.music-connection-steps {
+  display: grid;
+  gap: .35em;
+  margin: .7em 0 0;
+  padding-inline-start: 1.25em;
+  color: var(--ink-2);
+  font-size: max(13px, 1.16rem);
+  line-height: 1.35;
+}
+.music-connection-check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: max(32px, 2.8rem);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--good) 18%, var(--bg));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--good) 60%, transparent);
+  color: var(--good);
+}
+.music-connection-check svg { width: 61%; }
+.music-connection-check.is-animated { animation: music-connection-confirm .46s var(--bounce) both; }
+.music-connection-check.is-animated path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: music-connection-draw .3s .12s ease-out both;
+}
+@keyframes music-connection-confirm {
+  from { opacity: 0; transform: scale(.55); }
+  70% { opacity: 1; transform: scale(1.1); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes music-connection-draw { from { stroke-dashoffset: 1; } }
+@media (max-width: 500px) {
+  .music-account-card .account-card-heading { grid-template-columns: 1fr; }
+  .music-account-card .spotify-pairing-illustration,
+  .music-account-card .youtube-signin-illustration { width: 105px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .music-connection-check.is-animated,
+  .music-connection-check.is-animated path { animation: none; }
+}

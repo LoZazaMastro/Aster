@@ -1,0 +1,44 @@
+.aster-notification-settings { display: contents; }
+.aster-notification-settings .aster-modal > .is-panel-list {
+  width: min(100%, 50rem);
+  align-self: flex-start;
+}
+.aster-notification-settings .aster-list {
+  --notice-row-inset: max(9px, .75rem);
+  --notice-row-height: max(36px, 2.9rem);
+  gap: max(3px, .32rem);
+}
+.aster-notification-settings .setup-news-region-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, min(43%, 15rem));
+  column-gap: max(9px, 1.05rem);
+}
+.aster-notification-settings .setup-news-region-row .setup-input-label {
+  padding-inline-start: var(--notice-row-inset);
+  color: var(--ink);
+  font-size: max(13px, 1.16rem);
+  font-weight: 650;
+}
+.aster-notification-settings .setup-news-region-row .setup-input.setup-news-select {
+  min-height: var(--notice-row-height);
+  padding: .3rem var(--notice-row-inset);
+  font-size: max(13px, 1.09rem);
+  color: var(--ink-2);
+}
+.aster-notification-settings .setup-news-picker-options .setup-action { font-size: max(13px, 1.09rem); }
+.aster-notification-settings .aster-list-section-title {
+  margin: max(12px, 1.1rem) 0 0;
+  padding: 0 var(--notice-row-inset) .52rem;
+  border-bottom: 1px solid var(--stroke);
+  color: var(--ink-2);
+  font-size: max(13px, 1.02rem);
+  font-weight: 650;
+}
+.aster-notification-settings .aster-list > .aster-row {
+  min-height: var(--notice-row-height);
+  padding: .28rem var(--notice-row-inset);
+  background: transparent;
+  border-color: transparent;
+}
+.aster-notification-settings .aster-list > .aster-row:is(.is-focused, :hover) { background: var(--glass-hi); }
+.aster-notification-settings .aster-list > .aster-row strong { font-size: max(13px, 1.16rem); }
+.aster-notification-settings .aster-row-value { padding-inline-end: var(--notice-row-inset); }

@@ -1,0 +1,5 @@
+Kodi 21.3-Omega, commit a3a448d26b8d560a65655dab2cd122994dc4e146
+https://github.com/xbmc/xbmc/tree/a3a448d26b8d560a65655dab2cd122994dc4e146/xbmc/utils
+BitstreamReader.h and BitstreamReader.cpp are unmodified upstream files.
+Copyright 2017–2018 Team Kodi. GPL-2.0-or-later. AVC helpers include LGPL-2.1-or-later code by Baptiste Coudurier.
+codec.cpp is the Aster adapter for HEVC profile, tier and level.

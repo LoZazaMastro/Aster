@@ -1,0 +1,12 @@
+.aster-fit-hero { position: absolute; inset: 0 0 auto; }
+/* A game's background always spans the whole width: one taller than the screen is cut at the bottom,
+   never shrunk between two bands. */
+.aster-fit-hero .aster-hero-image { position: relative; display: block; max-height: 100dvh; object-fit: cover; object-position: center top; }
+.aster-fit-hero[data-hero-crop] .aster-hero-image { height: auto; max-height: none; }
+.bg-dim .aster-fit-hero[data-hero-crop] .aster-hero-image { filter: blur(3.4rem) saturate(.85) brightness(.24); }
+.aster-light .bg-dim .aster-fit-hero[data-hero-crop] .aster-hero-image { opacity: .07; }
+.aster-hero-mark { position: absolute; display: grid; place-items: center; transform: translate(-50%, -50%); text-align: center; pointer-events: none; }
+.aster-hero-mark img { width: 100%; max-height: 12em; object-fit: contain; }
+.aster-hero-mark .game-name { color: white; font-size: clamp(1rem, 4cqw, 5rem); line-height: .95; }
+.aster-hero-mark.with-shadow { filter: drop-shadow(0 .2rem .8rem #000c); }
+.bg-layer { container-type: inline-size; }

@@ -1,0 +1,49 @@
+.dc-author-overlay {
+  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
+  padding: 3vh 4vw var(--ui-hintbar-height); background: color-mix(in srgb, var(--ui-canvas) 54%, var(--ui-scrim));
+}
+.dc-author-profile {
+  width: min(92vw, max(360px, 30rem)); max-height: calc(92vh - var(--ui-hintbar-height)); overflow-y: auto;
+  overscroll-behavior: contain; scrollbar-width: thin; scroll-padding-block: 1.5rem;
+  color: var(--ui-ink-1); background: var(--ui-surface-1); border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner); box-shadow: 0 1.2rem 5rem #0005, 0 0 0 1px #8883; outline: none;
+  overflow-wrap: anywhere;
+}
+.dc-author-banner {
+  height: max(84px, 8.5rem); background-color: var(--ui-accent);
+  background-image: linear-gradient(114deg, #fff2, transparent 56%, #0002);
+}
+.dc-author-banner img { width: 100%; height: 100%; object-fit: cover; }
+.dc-author-body { padding: 0 max(18px, 1.7rem) max(18px, 1.7rem); }
+.dc-author-portrait { display: flex; align-items: flex-start; gap: 1.75rem; margin-top: calc(-1 * max(36px, 3.25rem)); }
+.dc-author-portrait .dc-avatar-face { box-shadow: 0 0 0 max(4px, .38rem) var(--ui-surface-1); }
+.dc-author-portrait .dc-presence { box-shadow: 0 0 0 max(3px,.3rem) var(--ui-surface-1); width: 25%; height: 25%; right: 3%; bottom: 3%; }
+.dc-author-portrait .is-dnd::before { content: ""; position: absolute; inset: 40% 17%; background: var(--ui-surface-1); border-radius: 99px; }
+.dc-author-note {
+  position: relative; margin-block: max(21px, 1.85rem) .5rem; padding: .65rem 1rem; color: var(--ui-ink-1);
+  border-radius: var(--ui-radius-md); background: var(--ui-surface-3); font-size: var(--ui-text-caption);
+  line-height: 1.35; white-space: pre-wrap; box-shadow: 0 .24rem .75rem #0002;
+}
+.dc-author-note::before, .dc-author-note::after {
+  content: ""; position: absolute; background: inherit; border-radius: 50%; width: .84rem; height: .84rem; top: -.35rem; left: .55rem;
+}
+.dc-author-note::after { width: .4rem; height: .4rem; top: -.9rem; left: .04rem; }
+.dc-author-body h2 { margin: 1.1rem 0 .3rem; font-size: max(23px, 2rem); letter-spacing: -.025em; line-height: 1.1; }
+.dc-author-meta { display: flex; flex-wrap: wrap; gap: .3rem .6rem; color: var(--ui-ink-2); font-size: var(--ui-text-caption); }
+.dc-author-meta > span + span::before { content: "·"; margin-right: .6rem; }
+.dc-author-wait, .dc-author-actions { margin-top: 1.35rem; display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; color: var(--ui-ink-2); font-size: var(--ui-text-caption); }
+.dc-author-actions .setup-action {
+  display: inline-flex; align-items: center; justify-content: center; gap: .55rem; min-height: max(38px, 3rem); min-width: max(38px, 3rem);
+  padding: .65rem 1rem; font-size: var(--ui-text-label); font-weight: var(--ui-w-label);
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner); color: var(--ui-ink-1); background: var(--ui-surface-3);
+}
+.dc-author-actions .setup-action[data-dc-key="author:friend"] { background: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-surface-2)); }
+.dc-author-actions .setup-action .dc-icon { width: 1.25rem; height: 1.25rem; }
+.dc-author-actions .setup-action:is(:focus,:focus-visible), .dc-author-link:focus {
+  outline: none; box-shadow: var(--ui-focus); color: var(--ui-ink-1);
+}
+.dc-author-actions .setup-action:hover { filter: brightness(1.15); }
+.dc-author-actions[aria-busy=true] .setup-action { opacity: .7; }
+.dc-author-about { font-size: var(--ui-text-body); line-height: 1.45; color: var(--ui-ink-1); margin-top: 1.4rem; white-space: pre-wrap; }
+.dc-author-link { display: inline; padding: 0; font: inherit; text-align: left; text-decoration: underline; text-underline-offset: .17em;
+  color: color-mix(in oklab, var(--ui-accent) 64%, var(--ui-ink-1)); overflow-wrap: anywhere; max-width: 100%; }

@@ -1,0 +1,300 @@
+.news-reader {
+  --reader-footer-space: max(54px, 5.2rem);
+  /* Heading and text share one column, so the source line, the title and the article start at the same edge. */
+  --reader-column: 59rem;
+  position: absolute;
+  inset: 0;
+  z-index: 52;
+  isolation: isolate;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+  overflow: hidden;
+}
+.news-reader-hero {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  align-items: end;
+  /* Andrea, 14 Dec: between the title and the article there is one empty line of the article's own text
+     (its size and line height, so it follows the text size chosen with the reader), and nothing more. */
+  --reader-line: calc(max(14px, 1.27rem) * var(--reader-scale, 1) * 1.62);
+  padding: max(22px, 2.8rem) 0 var(--reader-line);
+}
+.news-reader-hero:has(.news-reader-banner.is-loaded) {
+  /* The cover fades into the page inside that one line, under the title. */
+  --reader-cover-fade: var(--reader-line);
+  min-height: clamp(320px, 78vh, 58rem);
+  padding-top: clamp(180px, 43vh, 35rem);
+  color: #fff;
+}
+/* The cover fades into the page, which is light in the light theme: the white title ends above that fade, on the
+   dark part, in both themes alike (the themes differ only in colours). */
+.news-reader-hero:has(.news-reader-banner.is-loaded) { padding-bottom: var(--reader-cover-fade); }
+.news-reader-banner {
+  z-index: -2;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center center;
+  opacity: 0;
+  transition: opacity .28s ease;
+}
+.news-reader-banner.is-loaded { opacity: 1; }
+.news-reader-hero:has(.news-reader-banner.is-loaded)::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  /* One pixel past the cover: at fractional scales the cover's last row of pixels showed under the fade's edge
+     as a thin coloured line across the page (Andrea's TV at 250 %, 8 Dec). */
+  inset: 0 0 -1px;
+  background: linear-gradient(to bottom,
+    transparent 22%, rgb(11 11 12 / .22) 43%, rgb(11 11 12 / .79) 66%,
+    rgb(11 11 12 / .96) calc(100% - var(--reader-cover-fade)), var(--ui-canvas) 100%);
+}
+.news-reader .news-reader-frame { flex: 1; min-height: 0; margin-block-end: var(--reader-footer-space); }
+/* The article fades out above the hint bar instead of running under it. */
+.news-reader .news-reader-frame { -webkit-mask-image: linear-gradient(#000 calc(100% - 4rem), transparent); mask-image: linear-gradient(#000 calc(100% - 4rem), transparent); }
+.news-reader .news-reader-scroll,
+.news-reader .news-reader-scroll:is(.has-before, .has-after) {
+  padding: 0;
+  --setup-scroll-before: #000;
+  overscroll-behavior: contain;
+  scroll-behavior: auto;
+}
+.news-reader :is(.news-reader-heading, .news-reader-text) {
+  width: min(100% - max(36px, 2 * var(--pad-x)), var(--reader-column));
+  margin-inline: auto;
+}
+.news-reader-heading > p {
+  font-size: max(12px, 1.06rem);
+  color: var(--ink-2);
+  margin: 0 0 .6rem;
+  overflow-wrap: anywhere;
+}
+.news-reader-hero:has(.news-reader-banner.is-loaded) .news-reader-heading > p { color: #e5e8ef; }
+.news-reader-heading h1 {
+  font-size: clamp(28px, 5.1vh, 3.4rem);
+  font-weight: 690;
+  letter-spacing: -.036em;
+  line-height: 1.14;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  margin: 0;
+}
+.news-reader-text {
+  position: relative;
+  padding-block: 0 max(28px, 3rem);
+  font-size: calc(max(14px, 1.27rem) * var(--reader-scale, 1));
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+.news-reader-text > p, .news-reader-text > blockquote {
+  margin: 0 0 1.2em;
+}
+.news-reader-text .news-reader-lead { color: var(--ink-2); }
+.news-reader-text > h2 { font-size: 1.4em; line-height: 1.2; margin: 1.45em 0 .5em; }
+.news-reader-text > blockquote { padding-inline-start: .9em; border-inline-start: .18em solid var(--stroke); color: var(--ink-2); }
+.news-reader-image { margin: 1.6em 0; }
+.news-reader-image img { display: block; width: 100%; max-height: min(66vh, 37rem); object-fit: contain; border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner); }
+.news-reader-image figcaption { color: var(--ink-2); margin-block-start: .45em; font-size: .86em; }
+.news-reader-text .news-reader-status { margin: 0 0 1.2em; color: var(--ink-2); }
+.news-reader-original { display: block; inline-size: fit-content; margin-block-start: 1em; }
+.news-reader-loading { display: grid; place-items: center; padding-block-start: 1rem; color: var(--ink); }
+/* Aster reading the paper (the onboarding's news scene): the eye box in monogram proportions; the
+   newspaper reaches past it on both sides, so the box keeps room for it and stays centred. */
+.news-reader-loading .news-reader-reading-aster {
+  position: relative;
+  inset: auto;
+  height: clamp(78px, 12vh, 9rem);
+  aspect-ratio: 104 / 107.6;
+  margin-inline: 30%;
+}
+.news-embed {
+  display: grid;
+  gap: 1rem;
+  margin: 1.8rem 0;
+  padding: clamp(12px, 1.5rem, 26px);
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-1);
+  color: var(--ui-ink-1);
+  font-size: max(13px, 1rem);
+}
+.news-embed figcaption { font-size: max(14px, 1.15rem); font-weight: 650; }
+.news-embed blockquote { line-height: 1.5; margin: 0; overflow-wrap: anywhere; }
+.news-embed iframe {
+  display: block;
+  justify-self: center;
+  min-width: 0;
+  width: 100%;
+  height: clamp(250px, 50vh, 460px);
+  border: 0;
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  background: #0b0b0c;
+}
+.news-embed:is(.is-youtube, .is-vimeo) iframe { height: auto; min-height: 200px; aspect-ratio: 16/9; }
+.news-embed.is-tiktok iframe { max-width: 460px; height: min(75vh, 660px); }
+.news-embed:is(.is-instagram, .is-x) figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .6rem 1rem;
+}
+.news-youtube-space { width: 100%; aspect-ratio: 16 / 9; min-height: 200px; }
+.news-youtube-player.is-expanded {
+  --news-video-canvas: #000;
+  --news-video-ink: #fff;
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--news-video-canvas);
+  color: var(--news-video-ink);
+}
+.news-embed.is-youtube .news-youtube-player.is-expanded > .hintbar {
+  position: static;
+  padding: 1.15rem var(--ui-gutter-end) 1.15rem var(--ui-gutter-start);
+  color: inherit;
+}
+.news-embed.is-youtube .news-youtube-player.is-expanded > .hintbar .glyph.key {
+  --key-face: var(--news-video-ink);
+  --key-ink: var(--news-video-canvas);
+}
+.news-embed.is-youtube .news-youtube-player.is-expanded iframe {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+.news-embed :is(.news-instagram-slot, .news-x-slot) {
+  position: relative;
+  display: grid;
+  place-items: center;
+  justify-self: center;
+  width: min(100%, 658px);
+  min-width: 0;
+  aspect-ratio: 1 / 1;
+}
+.news-embed .news-x-slot {
+  width: min(100%, 550px);
+  aspect-ratio: 11 / 6;
+}
+.news-embed :is(.news-instagram-slot, .news-x-slot) iframe {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  max-width: 100%;
+  height: 100%;
+  background: transparent;
+  visibility: hidden;
+}
+.news-embed :is(.news-instagram-slot, .news-x-slot) iframe.is-ready { visibility: visible; }
+.news-embed .news-x-slot iframe:not(.is-ready) { visibility: visible; opacity: 0; pointer-events: none; }
+.news-reader-text :is(.news-instagram-status, .news-social-status) { margin: 0; color: var(--ink-2); }
+.news-embed-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem 1rem; }
+.news-embed-actions .setup-action { color: var(--ink); }
+.news-embed-link { text-decoration: underline; text-underline-offset: .18em; color: var(--ink-2); }
+.news-embed-loading {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 1rem;
+  justify-items: center;
+  background: var(--ui-canvas);
+  color: var(--ui-ink-1);
+}
+.app:has(> .news-reader) .topbar { visibility: hidden; }
+.cc-fullscreen .cc.cc-news-expanded:has(> .news-reader) .cc-footer {
+  position: absolute;
+  z-index: 53;
+  inset-inline: var(--pad-x) 4.5rem;
+  inset-block-end: 2.15rem;
+}
+.cc-fullscreen .cc.cc-news-expanded:has(> .news-reader) .cc-control-band {
+  display: flex;
+  justify-content: flex-end;
+}
+@media (max-width: 700px) {
+  .news-reader-heading h1 { font-size: clamp(22px, 4.7vw, 32px); }
+  .news-reader-hero:has(.news-reader-banner.is-loaded) { padding-top: max(140px, 40vh); }
+}
+.news-reader-list { margin: 0 0 1.2em; padding-inline-start: 1.3em; }
+.news-reader-list li { margin: 0 0 .35em; }
+.news-reader-list li::marker { color: var(--ink-2); }
+/* Publisher video: poster and play button until started, then the player page (or the file) in a 16:9 slot. */
+.news-embed.is-video figcaption { overflow-wrap: anywhere; }
+.news-player-poster, .news-player-slot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 0;
+  padding: 0;
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  background: #0b0b0c;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.news-player-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .28s ease; }
+.news-player-still.is-loaded { opacity: 1; }
+.news-player-poster::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top, rgb(11 11 12 / .72), transparent 55%); }
+.news-player-play {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: clamp(54px, 5.4rem, 92px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: rgb(11 11 12 / .62);
+  box-shadow: 0 0 0 2px rgb(255 255 255 / .82);
+  transition: transform .18s ease, background-color .18s ease;
+}
+.news-player-play svg { width: 44%; height: 44%; translate: 6% 0; }
+.news-embed.is-focused .news-player-play { transform: scale(1.08); background: var(--focus, rgb(11 11 12 / .8)); }
+.news-player-title {
+  position: absolute;
+  z-index: 1;
+  inset: auto 0 0;
+  padding: .7rem 1rem;
+  text-align: start;
+  font-size: max(13px, .95rem);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.news-player-slot { cursor: default; }
+.news-player-slot iframe, .news-player-slot video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: inherit;
+  background: #0b0b0c;
+}
+.news-player-slot iframe:not(.is-ready) { opacity: 0; }
+.news-embed.is-focused { outline: var(--focus-width, 3px) solid var(--focus, currentColor); outline-offset: 2px; }

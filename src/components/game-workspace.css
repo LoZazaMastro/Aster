@@ -1,0 +1,143 @@
+.game-workspace {
+  position: absolute;
+  isolation: isolate;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  padding: clamp(25px,6vh,100px) max(22px,6vw) max(4.85rem,50px);
+  color: var(--ink);
+  background: var(--ui-canvas);
+}
+.game-workspace-art {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 27%;
+  pointer-events: none;
+  mask-image: linear-gradient(to right, transparent 2%, black 48%);
+}
+.game-workspace-art-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  opacity: 0;
+  transition: opacity 450ms var(--ease);
+}
+.game-workspace-art-image.is-loaded { opacity: .73; }
+.game-workspace-art-image[data-hero-crop] { object-fit: contain; }
+.game-workspace-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, var(--bg), transparent 68%),
+    linear-gradient(0deg, var(--bg), transparent 58%);
+}
+.aster-light .game-workspace-art-image.is-loaded { opacity: .51; }
+.game-workspace-frame {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  width: min(100%,112rem);
+  max-width: 112rem;
+  margin-inline: auto;
+  gap: clamp(20px,2.4rem,40px);
+}
+.game-workspace-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 1.4rem; }
+.game-workspace-context { display: flex; align-items: center; min-width: 0; gap: clamp(12px,1.6rem,28px); }
+.game-workspace-cover {
+  position: relative;
+  display: block;
+  flex: none;
+  width: clamp(37px,4.65rem,80px);
+  aspect-ratio: 2 / 3;
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--stroke);
+  background: var(--glass);
+}
+.game-workspace-cover-image, .game-workspace-cover-empty { width: 100%; height: 100%; }
+.game-workspace-cover-image { display: block; object-fit: cover; }
+.game-workspace-cover.is-square { aspect-ratio: 1; }
+/* An app's icon keeps its margins; a game without a square cover fills the square with its box (E38). */
+.game-workspace-cover.is-app-icon .game-workspace-cover-image { object-fit: contain; }
+.game-workspace-cover-empty { display: grid; place-items: center; color: var(--ink-3); }
+.game-workspace-cover.is-app-icon .game-workspace-cover-empty { font-size: clamp(18px, 2.3rem, 40px); font-weight: 650; }
+.game-workspace-cover-empty svg { width: 65%; height: auto; }
+.game-workspace-heading { min-width: 0; }
+.game-workspace-heading p { margin: 0 0 .32rem; color: var(--ink-3); font-size: max(12px,1.15rem); font-weight: 570; overflow-wrap: anywhere; }
+.game-workspace-heading h1 { margin: 0; color: var(--ink); font-size: clamp(28px,4.05rem,73px); line-height: 1.05; letter-spacing: -.044em; overflow-wrap: anywhere; }
+.game-workspace-header-actions { display: flex; flex: none; align-items: center; gap: .8rem; }
+.game-workspace-content { display: flex; flex: 1 1 auto; flex-direction: column; gap: clamp(10px,1.1rem,20px); min-width: 0; min-height: 0; }
+.game-workspace .aster-list { margin-inline: 0; padding-inline: .22rem; }
+.game-workspace .aster-row strong, .game-workspace .aster-row small { white-space: normal; overflow-wrap: anywhere; }
+.game-workspace .aster-row:is(.is-focused,:focus-visible) { outline: none; box-shadow: 0 0 0 .14rem var(--accent), var(--ui-focus-halo); }
+@media (max-width: 580px) {
+  .game-workspace { padding-inline: 16px; }
+  .game-workspace-frame { gap: 17px; }
+}
+.game-workspace .aster-list { padding: .65rem .85rem 1.2rem; }
+.game-workspace .aster-row-value { min-width: 0; max-width: 48%; overflow-wrap: anywhere; text-align: end; }
+.game-personalization-layout {
+  display: grid;
+  align-content: start;
+  gap: clamp(12px, 2vw, 38px);
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: none;
+  padding: .24rem .35rem 1rem;
+}
+.game-personalization-art {
+  position: relative;
+  align-self: start;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: color-mix(in srgb, var(--ink) 6%, var(--bg));
+}
+.game-personalization-art .game-personalization-preview { position: absolute; inset: 0; }
+.game-personalization-preview img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center top; }
+.game-personalization-preview.full img { object-position: var(--hero-position, 66% 22%); }
+.game-personalization-preview.fit img {
+  height: auto;
+  max-height: 100%;
+  object-fit: contain;
+}
+.game-personalization-preview img[data-hero-crop] { object-fit: contain; object-position: center; }
+.game-personalization-preview.fit { display: grid; align-items: center; background: var(--bg); }
+.game-personalization-actions { min-width: 0; display: grid; align-content: start; gap: max(10px,1rem); }
+.game-personalization-actions h2 { margin: 0; font-size: max(15px, 1.4rem); }
+.game-personalization-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: max(7px,.6rem); }
+.game-layout-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: .65rem;
+  min-height: max(67px, 6.5rem);
+  min-width: 0;
+  text-align: start;
+  line-height: 1.2;
+  padding: max(7px,.85rem);
+  font-size: max(12px,1.1rem);
+  overflow-wrap: anywhere;
+  border: 1px solid var(--stroke);
+}
+.game-layout-card svg { width: max(18px,1.7rem); height: max(18px,1.7rem); color: var(--ink-2); }
+.game-layout-card[aria-pressed="true"] { border-color: var(--accent); }
+.game-layout-card[aria-pressed="true"] svg { color: var(--accent); }
+@media (min-width: 760px) {
+  .game-personalization-layout:has(.game-personalization-art) {
+    grid-template-columns: minmax(0,1.13fr) minmax(0,1fr);
+  }
+}
+@media (max-width: 759px) {
+  .game-personalization-art { max-height: 23vh; }
+}
+.game-workspace .aster-row { min-height: max(40px,3.85rem); }
+.game-workspace .aster-row strong { font-size: max(13px,1.24rem); }
+.game-workspace .aster-row small, .game-workspace .aster-row-value { font-size: max(12px,1rem); }

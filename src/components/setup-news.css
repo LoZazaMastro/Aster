@@ -1,0 +1,179 @@
+.setup-step.is-news {
+  display: grid;
+  place-items: center;
+  padding: clamp(70px, 10rem, 180px) max(20px, var(--pad-x)) max(54px, 6.7rem);
+  scroll-padding-block-end: max(54px, 6.7rem);
+  overflow: auto;
+  scrollbar-width: none;
+}
+.setup .setup-step.is-news:has(.setup-news-picker-popover.opens-up) { z-index: 4; }
+.setup-extra-news {
+  width: min(100%, 88rem);
+  min-height: min(60vh, 38rem);
+}
+.setup-news-page { display: grid; align-content: start; gap: clamp(12px, 1.55rem, 27px); }
+.setup-news-region-fields { display: grid; gap: max(8px, .9rem); width: min(100%, max(350px, 50rem)); }
+.setup-news-region-row.setup-input-row {
+  display: grid;
+  grid-template-columns: max(74px, 7.4rem) minmax(0, 1fr);
+  align-items: center;
+  column-gap: max(8px, 1.1rem);
+  width: 100%;
+  margin: 0;
+}
+.setup-news-region-row .setup-input-label { font-size: max(13px, 1.22rem); font-weight: 650; color: var(--ink-2); }
+.setup-news-region-row .setup-input-field { min-width: 0; position: relative; }
+.setup-news-select > span { min-inline-size: 0; overflow-wrap: anywhere; }
+.preference-field { position: relative; }
+:is(.setup-news-region-row, .preference-custom):has(.setup-news-picker-popover) { position: relative; z-index: 3; }
+.preference-field > :first-child { transition: opacity .17s ease; }
+.preference-field.is-open > :first-child { opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .preference-field > :first-child { transition-duration: 0s; }
+}
+.setup-news-region-row .setup-input.setup-news-select {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .8rem;
+  width: 100%;
+  min-height: max(34px, 3.75rem);
+  padding-inline: max(11px, 1.3rem);
+  font-size: max(13px, 1.45rem);
+  text-align: start;
+}
+.setup-news-select svg { flex: none; width: max(16px, 1.6rem); height: auto; }
+.setup-news-picker-popover {
+  position: absolute;
+  top: 0;
+  inset-inline: 0;
+  z-index: 1;
+  border: 1px solid #565656;
+  border-radius: .95rem;
+  padding: .6rem max(8px, .82rem);
+  background: #252525;
+  box-shadow: 0 1rem 2.2rem rgb(0 0 0 / .25);
+}
+.aster-light .setup-news-picker-popover { background: #f2f2f2; border-color: #a6a6a6; }
+.setup-news-picker-popover.opens-up { top: auto; bottom: 0; }
+.setup-scroll-viewport.setup-news-picker-scroll {
+  --preference-focus-space: max(10px, 1.35rem);
+  max-height: max(0px, min(calc(var(--preference-space, 40vh) - 1.2rem - 2px), 40vh, max(150px, 22rem)));
+  padding: var(--preference-focus-space);
+  scroll-padding-block: var(--preference-focus-space);
+  mask-image: none;
+}
+.setup-scroll-viewport.setup-news-picker-scroll:is(.has-before, .has-after) {
+  padding-inline-end: calc(var(--preference-focus-space) + max(9px, .9rem));
+}
+.setup-news-picker-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: .3rem; }
+.setup-news-picker-options .setup-action { min-width: 0; min-height: max(32px, 3.35rem); font-size: max(13px, 1.32rem); text-align: start; }
+.setup-news-picker-options .setup-action > span:last-child { min-inline-size: 0; overflow-wrap: anywhere; white-space: normal; }
+.setup-news-picker-options .setup-action:is(.is-focused, :focus-visible),
+html[data-pointer-navigation] .setup-news-picker-options .setup-action:not(:disabled):hover {
+  color: var(--ink);
+  background: var(--ui-veil-2);
+  box-shadow: inset var(--ui-focus-ring), var(--ui-focus-halo);
+  outline: none;
+}
+.setup-news-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(4px, .7rem, 12px) max(12px, 1.45rem);
+}
+.setup-news-sources {
+  max-height: clamp(108px, 34vh, 275px);
+  padding-block: .5rem .55rem;
+  padding-inline-start: .12rem;
+}
+.setup-step.is-news::-webkit-scrollbar { display: none; }
+.setup-news-grid .setup-news-option {
+  min-width: 0;
+  min-height: max(34px, 3.6rem);
+  padding-inline: var(--ui-space-3);
+  padding-inline-start: max(8px, var(--ui-space-3));
+  gap: var(--ui-space-2);
+  font-size: max(14px, 1.5rem);
+  line-height: 1.2;
+  text-align: start;
+}
+.setup-news-option > span:last-child { overflow-wrap: anywhere; }
+.setup-news-tick {
+  flex: none;
+  width: max(14px, 1.3rem);
+  color: var(--accent);
+}
+.aster-light .setup-news-tick { color: color-mix(in srgb, var(--accent) 55%, var(--ink)); }
+.setup-news-actions { display: flex; justify-content: flex-start; }
+@media (max-width: 720px) {
+  .setup-news-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ---- In setup's column (setup-guide.css, "One column for every guided step") ----------------
+   Aster and its line stay at the top; each page (country, topics, sources) is the title, its
+   controls across the column and Continue, all on the centre axis. */
+/* Aster stays where it is while the pages turn (SetupGuide places it once per step): the block is
+   as tall as its tallest page (sources) from the start, so its top, and Aster's slot, never move.
+   The sources list is sized in rem for that, so the sum holds at every resolution. */
+.setup.has-guide .setup-extra-news { gap: 0; align-content: start; min-height: min(46.5rem, 100%); }
+.setup.has-guide .setup-extra-news .setup-news-sources { max-height: 17rem; }
+.setup.has-guide .setup-news-guide { margin-block-end: var(--ui-space-3); }
+.setup.has-guide .setup-news-page {
+  width: 100%;
+  justify-items: center;
+  gap: 0;
+}
+.setup.has-guide .setup-news-page > .setup-extra-heading { margin-block-end: var(--ui-space-8); }
+.setup.has-guide .setup-news-actions { justify-content: center; margin-block-start: var(--ui-space-8); }
+/* Continent and country side by side, each label over its field, as wide together as the column. */
+.setup.has-guide .setup-extra-news .setup-news-region-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--ui-space-5);
+  width: 100%;
+}
+.setup.has-guide .setup-extra-news .setup-news-region-row.setup-input-row {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--ui-space-2);
+  text-align: start;
+}
+/* Topics and sources: three even columns across the column. */
+.setup.has-guide .setup-extra-news :is(.setup-news-grid, .setup-news-sources) { width: 100%; text-align: start; }
+
+/* The title above Aster: one grid cell, so the old and the new title cross-fade without moving. */
+.setup-news-title { display: grid; justify-items: center; margin-block-end: clamp(8px, 1rem, 18px); }
+.setup-news-title > h1 { grid-area: 1 / 1; margin: 0; }
+
+@media (max-width: 1100px), (max-height: 640px) {
+  .setup .setup-step.is-news {
+    align-items: start;
+    padding-block-start: max(70px, 10rem, 19vh);
+  }
+  .setup.has-guide .setup-news-guide > .setup-guide-say {
+    min-height: calc(2 * 1.35 * var(--ui-text-label) + 2 * var(--ui-space-4));
+    margin-block-end: max(8px, var(--ui-space-5));
+    transition: none;
+  }
+}
+@media (max-width: 760px), (max-height: 560px) {
+  .setup.has-guide .setup-step.is-news .setup-extra-news {
+    width: min(100%, max(280px, 46rem));
+  }
+  .setup.has-guide .setup-news-guide > .setup-guide-say {
+    min-height: calc(3 * 1.35 * var(--ui-text-label) + 2 * var(--ui-space-4));
+  }
+  .setup-step.is-news ~ .setup-guide .setup-guide-bubble.is-say {
+    max-width: min(max(280px, 46rem), 86vw);
+  }
+}
+
+@media (max-height: 580px) {
+  .setup .setup-step.is-news {
+    --news-focus-space: max(12px, 1.35rem);
+    bottom: max(42px, var(--ui-hintbar-height));
+    padding-block-end: 0;
+    scroll-padding-block-end: var(--news-focus-space);
+  }
+  .setup .setup-step.is-news .setup-news-page {
+    padding-block-end: var(--news-focus-space);
+  }
+}

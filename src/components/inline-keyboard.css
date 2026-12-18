@@ -1,0 +1,69 @@
+/* Andrea, 18 Dec: keyboards gone on «Choose a game», the launch window's search and other pages. The open keyboard is
+   the layer taking the controller, so it sits over any page panel (Control Center 58, previews 59, pickers 60) and only
+   the command bar (62, below) stays over it. Per-panel exceptions broke when the keyboard moved into .aster-scene. */
+.aster-inline-keyboard {
+  position: fixed;
+  z-index: 61;
+  inset: auto 0 0;
+  display: grid;
+  justify-items: center;
+  gap: clamp(7px, 1vh, 16px);
+  padding: clamp(9px, 1.6vh, 26px) var(--pad-x, 3vw) max(51px, 6.2rem);
+  color: var(--ink);
+  isolation: isolate;
+}
+.aster-inline-keyboard::before {
+  content: "";
+  position: absolute;
+  inset: -9vh 0 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(transparent, #07080df1 9vh, #07080d 70%);
+}
+.aster-light .aster-inline-keyboard::before {
+  background: linear-gradient(transparent, color-mix(in oklab, var(--ui-canvas) 96%, transparent) 9vh, var(--ui-canvas) 70%);
+}
+.aster-inline-keyboard .osk.aster-osk {
+  --osk-key-height: min(clamp(24px, 3.3rem, 61px), 6.2vh);
+  --osk-gap: clamp(3px, .55rem, 9px);
+  width: min(100%, 67rem);
+}
+.aster-inline-field {
+  width: min(100%, 67rem);
+  display: grid;
+  gap: clamp(4px, .65vh, 10px);
+  color: inherit;
+}
+.aster-inline-field label { font-size: max(13px, 1.35rem); font-weight: 700; }
+.aster-inline-field :is(input, textarea) {
+  width: 100%;
+  min-height: 33px;
+  max-height: 14vh;
+  padding: .48rem .8rem;
+  color: var(--ink);
+  border: 1px solid var(--stroke);
+  border-radius: .8rem;
+  background: var(--glass-hi);
+  font-size: clamp(14px, 1.55rem, 23px);
+  caret-color: var(--ink);
+}
+.aster-inline-field textarea { display: block; resize: none; }
+[data-aster-inline-field]:focus, .aster-inline-field :is(input, textarea):focus {
+  outline: 0;
+  box-shadow: var(--ui-focus);
+}
+.aster-inline-field input[data-aster-pad-caret] { caret-color: transparent; }
+.aster-inline-field p {
+  margin: 0;
+  font-size: max(11px, 1rem);
+  color: var(--ink-2);
+}
+.app:has(.aster-inline-keyboard) > .hintbar { display: flex; z-index: 62; }
+/* The keyboard's own first-visit guide (portalled to .app, after the keyboard) stays over it, under the command bar. */
+.app:has(.aster-inline-keyboard) > .first-guide { z-index: 61; }
+/* Andrea, 17 Dec: «non compare la tastiera se faccio change location all'interno del widget espanso del meteo»:
+   the open Control Center (58) covered the keyboard. Covered now by the keyboard's own layer above. */
+.app:has(.aster-inline-keyboard) .cc-control-band .hintbar { visibility: hidden; }
+@media (max-height: 500px) {
+  .aster-inline-keyboard { padding-bottom: 3.25rem; }
+}

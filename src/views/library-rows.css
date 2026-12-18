@@ -1,0 +1,48 @@
+.library:has(> .library-viewport) > .library-head { position: relative; z-index: 1; }
+.library-viewport {
+  position: relative;
+  flex: 1;
+  min-block-size: 0;
+  margin: -1rem -3.15rem 0;
+  contain: paint;
+  /* Fade the cards into the actual backdrop, including its colored side margins. */
+  mask-image: linear-gradient(to bottom, var(--library-scroll-leading, #000) .9rem, #000 1.85rem,
+    #000 calc(100% - var(--aster-catalog-fade-height)), transparent calc(100% - 4.5rem));
+}
+.library-viewport:has(.library-windowed-scroll.has-before) { --library-scroll-leading: transparent; }
+.grid-scroll.library-windowed-scroll {
+  block-size: 100%;
+  margin: 0;
+  padding-block-start: 1.85rem;
+  mask-image: none;
+  overflow-anchor: none;
+}
+.library-scroll-range { position: relative; padding-block-end: 12rem; }
+.library-scroll-range.is-measured { block-size: calc(var(--library-grid-height) + 12rem); }
+.grid.library-windowed-grid { padding: 0; animation: none; }
+.library-scroll-range.is-measured > .library-windowed-grid {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: var(--library-window-top);
+}
+.library-grid-empty { padding-top: 3rem; }
+.library-windowed-grid .store-tile { aspect-ratio: var(--cover-aspect, 2 / 3); }
+html[data-fast-navigation] .library-windowed-grid .cover.is-focused .cover-frame,
+html[data-fast-navigation] .library-windowed-grid .cover.is-focused::before { animation: none; }
+/* Held down, rows fly past: covers that arrive late still dissolve in, just quicker. */
+html[data-fast-navigation] .library-windowed-grid .cover-img { transition-duration: .16s; }
+
+.bg.library-background {
+  background: var(--ui-canvas);
+}
+/* The Home's background waits here, hidden, so that coming back shows it at once (Background.tsx). */
+.bg.library-background > .bg-layer { visibility: hidden; }
+/* Hidden, its slow drift needn't run under the scrolling grid; it resumes where it stopped. */
+.bg.library-background > .bg-layer .bg-image { animation-play-state: paused; }
+
+/* Sort and filter (X): the settings-style panel over the library, faded out on close. */
+.library-view-panel { position: absolute; inset: 0; z-index: 40; }
+.library-view-panel .aster-row-value .switch { display: block; }
+/* Andrea, 10 Dec: in the Nintendo 64 tab only, rows of 6 boxes instead of 7, so the wide boxes are bigger;
+   the grid keeps its width. Doubled classes outweigh the square-cover rule in styles.css. */
+.grid.grid.library-windowed-grid.library-windowed-grid[data-console="n64"] { grid-template-columns: repeat(6, minmax(0, 1fr)); }

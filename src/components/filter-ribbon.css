@@ -1,0 +1,40 @@
+.filter-rail { min-width: 0; }
+.filter-rail .filter-track { position: relative; }
+:is(.music-bp, .cinema-page) > .filter-rail { flex: none; }
+.filter-rail button.filter {
+  padding: .18em .5em;
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+}
+.filter-rail:not([data-appearance="text"]) button.filter.is-active {
+  background: var(--ui-veil-2);
+  box-shadow: inset var(--ui-focus-ring);
+}
+.filter-rail:not([data-appearance="text"]) button.filter:is(.is-focused, :focus-visible),
+html[data-pointer-navigation] .filter-rail:not([data-appearance="text"]) button.filter:not(:disabled):hover {
+  color: var(--ui-ink-1);
+  background: var(--ui-veil-2);
+  box-shadow: inset var(--ui-focus-ring), var(--ui-focus-halo);
+  outline: none;
+}
+.filter-rail[data-appearance="text"] button.filter:is(:focus-visible, .is-focused, :hover) { color: var(--ui-ink-1); outline: none; }
+.filter-rail[data-appearance="text"] button.filter:focus-visible { text-decoration: underline; text-underline-offset: .22em; }
+@media (max-width: 800px) {
+  .filter-rail .filter:not(.is-active) { font-size: max(13px,1.5rem); }
+}
+/* A change of collection never animates layout: the row is laid out as it will rest, and
+   FilterRibbon.tsx moves and scales each piece from where it was with a transform (one curve, one
+   duration, --filter-move). Only colour and opacity change here, over the same time. */
+.filter-rail .filter {
+  transition: color var(--filter-move, 200ms) var(--ui-ease-standard), opacity var(--filter-move, 200ms) var(--ui-ease-standard);
+}
+.filter-rail .filter > * { transform-origin: 0 0; }
+/* Out of the row, just left of its edge: it slides under that edge with the others. */
+.filter-rail .filter.is-gone {
+  position: absolute; inset-inline-end: 100%; margin-inline-end: var(--filter-gap, 2.4rem); opacity: 0; pointer-events: none;
+}
+.filter-rail .filter > .filter-count {
+  pointer-events: none;
+  transition: opacity var(--filter-move, 200ms) var(--ui-ease-standard);
+}
+.filter-rail .filter:not(.is-active) > .filter-count { width: 0; margin-inline-start: -.6rem; opacity: 0; }

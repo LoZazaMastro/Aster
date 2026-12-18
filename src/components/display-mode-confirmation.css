@@ -1,0 +1,40 @@
+.aster-display-confirm {
+  z-index: 62;
+  background: #06070b80;
+  backdrop-filter: blur(6px);
+  animation-duration: .16s;
+}
+.app:has(.aster-display-confirm) > .hintbar { display: flex; z-index: 63; }
+.app:has(.aster-display-confirm) .cc-control-band .hintbar { visibility: hidden; }
+
+.aster-display-confirm-card {
+  display: grid;
+  gap: .85rem;
+  width: min(43rem, calc(100vw - 2rem));
+  padding: clamp(18px, 2rem, 52px);
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-xl); corner-shape: var(--ui-corner);
+  color: var(--ink);
+  background: var(--surface, var(--bg));
+  box-shadow: 0 20px 70px #0006;
+}
+
+.aster-display-confirm-card h2,
+.aster-display-confirm-card p { margin: 0; }
+.aster-display-confirm-card h2 { font-size: clamp(21px, 2rem, 46px); }
+.aster-display-confirm-card p { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+.aster-display-confirm-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .7rem;
+  margin-block-start: .45rem;
+}
+
+.aster-display-confirm-actions button { justify-content: center; text-align: center; }
+.aster-display-confirm-actions button:focus { outline: 2px solid var(--ui-focus-color); }
+.aster-display-confirm-actions button:disabled { opacity: .5; }
+
+@media (prefers-reduced-motion: reduce) {
+  .aster-display-confirm { animation: none; }
+}

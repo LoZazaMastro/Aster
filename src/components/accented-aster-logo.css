@@ -1,0 +1,41 @@
+.accented-aster-logo {
+  display: inline-grid;
+  place-items: center;
+  position: relative;
+  flex: none;
+}
+.accented-aster-logo > .aster-eye { width: 100%; height: 100%; }
+
+.setup-brand .accented-aster-logo {
+  width: 2.2rem;
+  height: 2.2rem;
+}
+
+/* While music plays: headphones over the mark and a nod on the beat, like the listening mascot. */
+.accented-aster-logo-head { position: relative; display: grid; place-items: center; width: 100%; height: 100%; transform-origin: 50% 90%; }
+.accented-aster-logo-head > .aster-eye { width: 100%; height: 100%; }
+.accented-aster-logo.is-listening .accented-aster-logo-head { animation: aster-listening-nod 1.11s cubic-bezier(.45, 0, .55, 1) infinite; }
+.accented-aster-logo-phones {
+  position: absolute;
+  left: -19.2%;
+  top: -20.4%;
+  width: 138.4%;
+  height: 127.8%;
+  overflow: visible;
+  pointer-events: none;
+}
+.accented-aster-logo-band { fill: none; stroke: currentColor; stroke-width: 7; stroke-linecap: round; }
+.accented-aster-logo-cup { fill: currentColor; }
+@keyframes aster-listening-nod {
+  0%, 100% { translate: 0 0; rotate: 0deg; }
+  18% { translate: 0 4%; rotate: -2.5deg; }
+  50% { translate: 0 0; rotate: 0deg; }
+  68% { translate: 0 4%; rotate: 2.5deg; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .accented-aster-logo.is-listening .accented-aster-logo-head { animation: none; }
+}
+/* Andrea, 10 Dec: the mascot's colour follows the accent with the accent's own fade, never at once. */
+.accented-aster-logo .aster-eye-pupil, .accented-aster-logo-cushion {
+  transition: fill var(--accent-fade-duration) var(--accent-fade-ease);
+}

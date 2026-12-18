@@ -1,0 +1,20 @@
+{
+  "data": {
+    "PlayerAchievement": {
+      "playerAchievementGameRecordsBySandbox": {
+        "records": [
+          {
+            "totalUnlocked": 3,
+            "playerAchievements": [
+              { "playerAchievement": { "achievementName": "FIRST_WIN", "unlocked": true, "unlockDate": "2026-10-28T12:34:56.1234567Z" } },
+              { "playerAchievement": { "achievementName": "COLLECTOR", "unlocked": false, "unlockDate": null } },
+              { "playerAchievement": { "achievementName": "ENDING", "unlocked": true, "unlockDate": "2026-10-28T12:34:56+02:00" } },
+              { "playerAchievement": { "achievementName": "EXPLORER", "unlocked": true, "unlockDate": "unknown" } },
+              { "playerAchievement": { "achievementName": "REMOVED_FROM_GAME", "unlocked": true, "unlockDate": "2025-01-01T00:00:00Z" } }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

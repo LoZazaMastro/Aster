@@ -1,0 +1,134 @@
+.hintbar > .hint-group {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: inherit;
+  width: max-content;
+  white-space: nowrap;
+}
+
+.hintbar[data-fit][data-has-start] {
+  left: var(--ui-gutter-start, var(--pad-x));
+  width: auto;
+  justify-self: stretch;
+  justify-content: flex-start;
+  align-items: flex-end;
+  scale: none;
+  pointer-events: none;
+}
+
+.hintbar[data-fit][data-has-start] > .hint-group {
+  scale: var(--hint-scale, 1);
+}
+
+.hintbar[data-fit][data-has-start] > [data-hint-group="start"] {
+  transform-origin: left bottom;
+}
+
+.hintbar[data-fit][data-has-start] > [data-hint-group="end"] {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  transform-origin: right bottom;
+}
+
+.hintbar[data-fit][data-has-start] .is-pressable { pointer-events: auto; }
+
+.hint.is-pressable, .hint-part { cursor: pointer; }
+.hintbar :is(.hint, .hint-part)[aria-disabled="true"] { cursor: default; }
+.hintbar[data-fit] .hint.is-pressable[data-hint-action][aria-disabled="true"]:not([data-guide-spotlight]):hover {
+  color: inherit;
+  background: transparent;
+  text-decoration: none;
+}
+.hintbar[data-fit][data-has-start] .hint.is-pressable[data-hint-action][aria-disabled="true"][data-guide-spotlight] {
+  position: relative;
+  color: var(--ui-ink-1);
+  background: transparent;
+  text-decoration: none;
+}
+.hintbar [data-guide-spotlight]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: var(--ui-focus), 0 0 calc(1.1rem * 4) color-mix(in oklab, var(--ui-accent) 48%, transparent);
+  animation: fadeIn var(--ui-dur-screen) var(--ui-ease-out) both;
+}
+.hint-confirm-glyph { position: relative; display: inline-flex; }
+.hint-confirm-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(100% + .8rem);
+  height: auto;
+  transform: translate(-50%, -50%) rotate(-90deg);
+  overflow: visible;
+  fill: none;
+  stroke: var(--ui-focus-color);
+  stroke-width: 1.15;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--ui-dur-fast) var(--ui-ease-out);
+}
+.hint-confirm-glyph[data-waiting] .hint-confirm-ring { opacity: 1; }
+.hint-confirm-track { opacity: .25; }
+.hint-confirm-progress { stroke-dasharray: 1; stroke-dashoffset: 0; stroke-linecap: round; }
+.hint-confirm-ring[data-counting] .hint-confirm-progress { animation: hint-confirm-countdown var(--hint-confirm-delay) linear forwards; }
+@keyframes hint-confirm-countdown { to { stroke-dashoffset: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .hint-confirm-ring[data-counting] .hint-confirm-progress {
+    /* Keep the discrete countdown synchronized with the tutorial's input lock. */
+    animation-duration: var(--hint-confirm-delay) !important;
+    animation-timing-function: steps(3, end);
+  }
+}
+.hint-part { display: inline-flex; align-items: center; padding: 0; }
+.hint-direction { display: grid; position: relative; }
+.hint-direction > [aria-hidden] { display: flex; }
+.hint-direction-targets {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+}
+.hint-direction-targets .hint-part { min-width: 0; }
+.hint-direction[data-device="pad"][data-axes="4"] .hint-part {
+  position: absolute;
+  inset: 0;
+}
+.hint-direction[data-device="pad"][data-axes="4"] [data-hint-action="left"] {
+  clip-path: polygon(0 0, 50% 50%, 0 100%);
+}
+.hint-direction[data-device="pad"][data-axes="4"] [data-hint-action="up"] {
+  clip-path: polygon(0 0, 100% 0, 50% 50%);
+}
+.hint-direction[data-device="pad"][data-axes="4"] [data-hint-action="down"] {
+  clip-path: polygon(0 100%, 50% 50%, 100% 100%);
+}
+.hint-direction[data-device="pad"][data-axes="4"] [data-hint-action="right"] {
+  clip-path: polygon(100% 0, 50% 50%, 100% 100%);
+}
+
+:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light)) .hintbar {
+  --hint-ink: var(--ui-ink-2);
+  --hint-outline: transparent;
+  color: var(--hint-ink);
+  font-weight: 600;
+}
+:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light)) .hintbar .hint.is-pressable:hover,
+:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light)) .hintbar .hint.is-pressable:focus-visible {
+  color: inherit;
+  background: var(--ui-veil-2);
+  box-shadow: var(--ui-focus);
+}
+:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light)) .hintbar .glyph.key {
+  --key-face: var(--ui-ink-1);
+  --key-ink: var(--ui-canvas);
+}
+
+/* Andrea, 8 Dec: the light theme differs from the dark one only in colours, so it has no light bands of its own here. */
+
+

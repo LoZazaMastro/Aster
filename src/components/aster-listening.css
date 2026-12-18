@@ -1,0 +1,63 @@
+/* Aster with headphones, keeping time while Spotify arrives. */
+.aster-listening {
+  --aster-listening-size: 6.5rem;
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+  pointer-events: none;
+}
+.aster-listening-figure { position: relative; display: grid; place-items: center; }
+/* A nod on the beat (about 108 per minute): down a little, a tilt, back up. */
+.aster-listening-head {
+  position: relative;
+  display: grid;
+  place-items: center;
+  animation: aster-listening-nod 1.11s cubic-bezier(.45, 0, .55, 1) infinite;
+  transform-origin: 50% 90%;
+}
+.aster-listening-head > .aster-eye { color: var(--ink); }
+.aster-listening-phones {
+  position: absolute;
+  /* The same box as the mark, grown by the padding of the viewBox (20 / 104 and 22 / 107.6). */
+  left: -19.2%;
+  right: -19.2%;
+  top: -20.4%;
+  bottom: -7.4%;
+  width: 138.4%;
+  height: 127.8%;
+  overflow: visible;
+}
+.aster-listening-band { fill: none; stroke: currentColor; stroke-width: 7; stroke-linecap: round; }
+.aster-listening-cup { fill: currentColor; }
+.aster-listening-cushion { fill: var(--accent, #FFCF12); }
+.aster-listening-notes {
+  position: absolute;
+  left: 100%;
+  bottom: 55%;
+  width: calc(var(--aster-listening-size) * .42);
+  height: auto;
+  overflow: visible;
+}
+.aster-listening-note {
+  fill: var(--accent, #FFCF12);
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  animation: aster-listening-note 2.22s ease-out infinite;
+}
+.aster-listening-note.is-second { animation-delay: 1.11s; }
+@keyframes aster-listening-nod {
+  0%, 100% { translate: 0 0; rotate: 0deg; }
+  18% { translate: 0 4%; rotate: -2.5deg; }
+  50% { translate: 0 0; rotate: 0deg; }
+  68% { translate: 0 4%; rotate: 2.5deg; }
+}
+@keyframes aster-listening-note {
+  0% { opacity: 0; translate: -30% 30%; rotate: -8deg; scale: .7; }
+  20% { opacity: 1; }
+  70% { opacity: .85; }
+  100% { opacity: 0; translate: 40% -120%; rotate: 10deg; scale: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aster-listening-head { animation: none; }
+}

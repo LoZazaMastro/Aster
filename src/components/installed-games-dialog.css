@@ -1,0 +1,109 @@
+/* Settings › Library › Manage installed games: the install dialog's card, with a list that
+   scrolls under the drive row. */
+.installed-games-dialog .installed-games-card {
+  grid-template-rows: auto auto minmax(0, 1fr);
+  width: min(calc(100vw - 2rem), max(460px, 52rem));
+  max-height: calc(100dvh - clamp(5rem, 14vh, 9rem));
+}
+
+.installed-games-heading .keyflow-title {
+  margin: 0 0 .45rem;
+}
+
+.installed-games-heading .keyflow-intro {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.installed-games-dialog .setup-scroll,
+.installed-games-dialog .is-panel-list {
+  min-height: 0;
+}
+
+.installed-games-dialog .installed-games-card {
+  display: flex;
+  flex-direction: column;
+  --installed-games-focus-room: max(10px, 1.25rem);
+}
+
+.installed-games-dialog :is(.installed-games-heading, .keyflow-error, .devices-search-status) {
+  flex: none;
+}
+
+.installed-games-dialog .is-panel-list {
+  flex: 0 1 auto;
+}
+
+/* The storage dialog and the Bluetooth pairing (request 147: its focused row was cut at the top) scroll their own
+   area and need room for the focus ring on every edge of it. */
+.installed-games-dialog .is-panel-list > .setup-scroll-viewport {
+  overflow: auto;
+  margin: calc(-1 * var(--installed-games-focus-room));
+  padding: var(--installed-games-focus-room);
+  scroll-padding: var(--installed-games-focus-room);
+}
+
+.installed-games-dialog .is-panel-list > .setup-scroll-viewport:is(.has-before, .has-after) {
+  padding-inline-end: calc(var(--installed-games-focus-room) + max(12px, 1.35rem));
+}
+
+.installed-games-dialog .aster-panel-settings-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: max(5px, .48rem);
+}
+
+.installed-games-dialog .aster-row:is(.is-focused, :focus-visible) {
+  position: relative;
+  z-index: 1;
+}
+
+.installed-games-dialog .aster-row-content strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.installed-games-art {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: max(32px, 2.8rem);
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: var(--ui-radius-sm);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-2);
+}
+
+.installed-games-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.installed-games-art > svg {
+  width: 52%;
+  height: auto;
+  color: var(--ink-2);
+}
+
+.installed-games-dialog .aster-row-value {
+  gap: .8rem;
+}
+
+.installed-games-size {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.installed-games-dialog .aster-row-value > svg {
+  flex: none;
+  width: max(16px, 1.35rem);
+  height: max(16px, 1.35rem);
+}
+
+.installed-games-empty {
+  margin: 0;
+  padding: 1rem 0;
+  color: var(--ui-ink-2);
+}

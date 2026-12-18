@@ -1,0 +1,33 @@
+/* The subtitle preview under the explanation in Settings → Stremio. A video frame stays dark in both themes. */
+.stremio-caption-preview {
+  container-type: inline-size;
+  display: grid;
+  align-items: end;
+  justify-items: center;
+  inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0 6% 7%;
+  box-sizing: border-box;
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background:
+    radial-gradient(ellipse at 72% 18%, #6b7f93 0, transparent 46%),
+    radial-gradient(ellipse at 18% 88%, #3c2f2a 0, transparent 52%),
+    linear-gradient(157deg, #2a3442 10%, #10141b 82%);
+  overflow: hidden;
+}
+.stremio-caption-preview-text {
+  max-inline-size: 100%;
+  padding: .16em .45em;
+  border-radius: .12em;
+  color: var(--cinema-caption-color);
+  background: rgb(0 0 0 / var(--cinema-caption-background));
+  font-family: var(--cinema-caption-font, sans-serif);
+  font-size: calc(6cqi * var(--cinema-caption-size));
+  font-weight: 600;
+  line-height: 1.24;
+  text-align: center;
+  text-shadow: var(--cinema-caption-edge, none);
+  transition: color .17s ease, background-color .17s ease, font-size .17s ease, text-shadow .17s ease;
+}
+@media (prefers-reduced-motion: reduce) { .stremio-caption-preview-text { transition: none; } }

@@ -1,0 +1,54 @@
+/* Discord avatars and icons, shared by the Discord tab and the Control Center widget. */
+.dc-icon { width: 100%; height: 100%; display: block; }
+.dc-avatar { --size: max(34px, 2.75rem); position: relative; flex: none; width: var(--size); height: var(--size); display: block; }
+.dc-avatar.is-xs { --size: max(20px, 1.6rem); }
+.dc-avatar.is-sm { --size: max(22px, 1.75rem); }
+.dc-avatar.is-lg { --size: max(40px, 3.25rem); }
+.dc-avatar.is-xl { --size: max(72px, 6.5rem); }
+.dc-avatar-face {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--ui-surface-3);
+  display: grid;
+  place-items: center;
+}
+.dc-avatar.is-square .dc-avatar-face { border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner); }
+.dc-avatar-initials { color: var(--ui-ink-2); font-size: calc(var(--size) * .36); font-weight: 650; letter-spacing: -.02em; line-height: 1; }
+.dc-avatar-default { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; }
+.dc-avatar-default .dc-icon { width: 60%; height: 60%; }
+.dc-avatar .spotify-picture { border-radius: inherit; }
+.dc-presence {
+  position: absolute;
+  right: -2%;
+  bottom: -2%;
+  width: 34%;
+  height: 34%;
+  min-width: 9px;
+  min-height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 max(2px, .18rem) var(--dc-panel, var(--ui-surface-1));
+  background: var(--ui-ink-3);
+}
+.dc-presence.is-online { background: var(--ui-good); }
+.dc-presence.is-idle { background: var(--ui-warn); }
+.dc-presence.is-dnd { background: var(--ui-bad); }
+.dc-badge {
+  position: absolute;
+  top: -10%;
+  right: -16%;
+  min-width: max(18px, 1.35rem);
+  height: max(18px, 1.35rem);
+  padding: 0 .35rem;
+  border-radius: var(--ui-radius-pill);
+  display: grid;
+  place-items: center;
+  background: var(--ui-bad);
+  color: #fff;
+  font-size: max(10px, .78rem);
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 max(2px, .18rem) var(--dc-panel, var(--ui-surface-1));
+}
+

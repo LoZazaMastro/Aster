@@ -1,0 +1,282 @@
+.setup-step:is(.is-start, .is-coverShape, .is-emulationCoverShape) {
+  display: grid;
+  place-items: center;
+  padding: clamp(70px, 10rem, 180px) max(20px, var(--pad-x)) max(54px, 6.7rem);
+  overflow: auto;
+}
+
+.setup-gaming-mode { width: min(100%, 76rem); }
+.setup-extra.setup-two-choice {
+  width: min(100%, 46rem);
+  justify-items: center;
+  align-items: center;
+  text-align: center;
+  gap: var(--ui-space-8);
+}
+.setup-two-choice .setup-extra-heading { justify-items: center; }
+.setup-cover-format .setup-extra-heading h1 { text-wrap: balance; }
+.is-coverShape .setup-extra.setup-cover-format { width: min(100%, 66rem); gap: var(--ui-space-6); }
+.is-coverShape .setup-cover-format .setup-extra-heading h1 { font-size: clamp(26px, 3.65rem, 72px); }
+.is-coverShape .setup-cover-format .setup-extra-heading p { max-width: 62ch; text-wrap: balance; }
+.is-coverShape .setup-cover-format .setup-startup-cards { inline-size: min(100%, 53rem); column-gap: var(--ui-space-12); }
+.is-coverShape .setup-cover-format .setup-startup-body { gap: var(--ui-space-5); }
+.is-coverShape .setup-cover-format .setup-cover-choice { padding-inline: 0; font-size: max(16px, 1.8rem); }
+/* The label already follows focus. The shared button pulse would light the
+   empty rectangle around both examples when moving between formats. */
+.is-coverShape .setup-cover-choice.setup-action::after { content: none; }
+.setup-box-pair {
+  --box-height: min(11.5rem, 20vh, 15vw);
+  display: flex;
+  justify-content: center;
+  gap: var(--ui-space-5);
+}
+.setup-box-pair > span { display: grid; justify-items: center; gap: var(--ui-space-3); }
+.setup-box-pair .setup-cover-shape { block-size: var(--box-height); }
+.setup-box-pair > span { grid-template-columns: minmax(0, max-content); }
+.setup-box-pair small { inline-size: 0; min-inline-size: 100%; text-align: center; }
+.setup-box-pair .setup-box-cycle {
+  position: relative;
+  overflow: visible;
+  background: transparent;
+  border: none;
+  transition: width 400ms cubic-bezier(.4, 0, .2, 1);
+}
+.setup-box-pair .setup-box-cycle img {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  max-width: none;
+  object-fit: contain;
+  object-position: left center;
+  border-radius: inherit;
+  transition: opacity 400ms cubic-bezier(.4, 0, .2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .setup-box-pair .setup-box-cycle, .setup-box-pair .setup-box-cycle img,
+  .setup-box-pair .setup-box-cycle img.is-loaded { transition: none; }
+}
+.setup-startup-choice .setup-box-pair small { font-size: max(11px, 1.05rem); font-weight: 550; white-space: nowrap; }
+.is-coverShape .setup-cover-note { max-inline-size: 64ch; font-size: max(12px, 1.1rem); }
+@media (max-width: 550px) {
+  .setup-box-pair { --box-height: min(8rem, 14vh, 28vw); }
+  .setup-step.is-coverShape { place-items: safe center; }
+}
+.setup-two-choice .setup-startup-cards {
+  margin-block: 0;
+  column-gap: var(--ui-space-10);
+}
+.setup-cover-format .setup-startup-cards {
+  inline-size: max-content;
+  min-inline-size: min(100%, 30rem);
+  max-inline-size: 100%;
+  column-gap: var(--ui-space-6);
+}
+.setup-two-choice .setup-startup-choice { justify-items: center; }
+.setup-two-choice .setup-startup-choice small { text-wrap: balance; }
+.setup-startup-cards,
+.setup-gaming-options { display: grid; }
+.setup-startup-cards {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(20px, 3.2rem, 52px);
+  margin-block: clamp(10px, 1.4rem, 24px);
+}
+.setup-startup-choice {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  min-width: 0;
+  gap: max(7px, .75rem);
+}
+.setup-startup-choice > svg {
+  width: clamp(28px, 3.9rem, 58px);
+  height: auto;
+  color: var(--ink);
+}
+.setup-startup-choice small {
+  color: var(--ink-2);
+  font-size: clamp(12px, 1.28rem, 20px);
+  line-height: 1.35;
+}
+.setup-cover-format .setup-cover-choice {
+  display: grid;
+  justify-items: center;
+  gap: var(--ui-space-3);
+  padding-inline: .55em;
+}
+.setup-cover-format .setup-cover-choice.setup-action:not(:disabled):not([aria-disabled="true"]):is(.is-focused, :focus-visible),
+html[data-pointer-navigation] .setup-cover-format .setup-cover-choice.setup-action:not(:disabled):not([aria-disabled="true"]):hover {
+  background: transparent;
+  box-shadow: none;
+}
+.setup-cover-choice img { filter: brightness(.76); }
+.setup-cover-choice.is-focused img { filter: none; }
+/* Focus moves with navigation. The check marks the saved format. */
+.setup-cover-choice-label {
+  position: relative;
+  display: inline-block;
+  padding: .18em .55em;
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  color: var(--ui-ink-2);
+  transition: background-color var(--ui-dur-fast), color var(--ui-dur-fast);
+}
+.setup-cover-choice.is-focused .setup-cover-choice-label {
+  background: var(--ui-ink-1);
+  color: var(--ui-on-ink);
+}
+.setup-cover-check {
+  position: absolute;
+  right: calc(100% + .12em);
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+}
+.setup-cover-choice[aria-pressed="true"] .setup-cover-check { display: block; }
+.setup-cover-choice .setup-cover-check .setup-startup-check {
+  display: block;
+  position: static;
+  width: 1.05em;
+  color: #22b965;
+}
+.setup-cover-shape {
+  display: block;
+  block-size: clamp(78px, 12rem, 190px);
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface-2);
+}
+.setup-cover-shape[data-cover-shape="portrait"] { aspect-ratio: 2 / 3; }
+.setup-cover-shape img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity var(--ui-dur-fast); }
+.setup-cover-shape img.is-loaded { opacity: 1; }
+/* Emulated games: real LaunchBox boxes of different consoles take turns, fading. The original stage is
+   wide enough for a box lying on its side (Super Nintendo, 1.45) and as tall as the PC samples; each box
+   stands whole on its floor. The square one fills the PC samples' square. */
+.setup-emulation-cover { display: grid; justify-items: center; gap: var(--ui-space-2); }
+.setup-emulation-cover-stage {
+  position: relative;
+  display: block;
+  block-size: clamp(78px, 12rem, 190px);
+  aspect-ratio: 1.45;
+  border-radius: var(--ui-radius-md);
+}
+.setup-emulation-cover[data-cover-shape="square"] .setup-emulation-cover-stage {
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface-2);
+}
+.setup-emulation-cover-stage img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: 50% 100%;
+  opacity: 0;
+  transition: opacity var(--ui-dur-slow) var(--ui-ease-out);
+}
+.setup-emulation-cover[data-cover-shape="square"] .setup-emulation-cover-stage img { object-fit: cover; object-position: 50% 50%; }
+.setup-emulation-cover-stage img.is-shown { opacity: 1; }
+.setup-cover-note { max-inline-size: 55ch; color: var(--ink-2); line-height: 1.4; text-wrap: pretty; }
+.setup-startup-choice .setup-text-action[aria-pressed="true"] { color: var(--ink); }
+.setup-startup-check {
+  position: absolute;
+  inset-inline-start: calc(100% + .45em);
+  inset-block-start: .19em;
+  width: max(15px, .8em);
+  height: auto;
+  visibility: hidden;
+  pointer-events: none;
+  color: var(--accent);
+}
+.setup-startup-choice [aria-pressed="true"] .setup-startup-check { visibility: visible; }
+.aster-light .setup-startup-check { color: color-mix(in srgb, var(--accent) 45%, var(--ink)); }
+/* Request 160: the title travels with its page, so the switch between the two pages is one fade. */
+.setup-startup-stage {
+  display: grid;
+  justify-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: clamp(12px, 1.4rem, 28px);
+  text-align: center;
+}
+.setup .setup-extra .setup-startup-title {
+  margin: 0;
+  font-size: var(--ui-text-title-1);
+  font-weight: var(--ui-w-title-1);
+  line-height: var(--ui-lh-title-1);
+  letter-spacing: var(--ui-track-title-1);
+}
+.setup-startup-body {
+  display: grid;
+  justify-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: var(--ui-space-8);
+}
+.setup-cover-format .setup-startup-body { grid-template-columns: minmax(0, 1fr); }
+.setup.has-guide .setup-extra.setup-gaming-config {
+  width: min(100%, 43rem);
+  justify-items: center;
+  text-align: center;
+}
+.setup-gaming-config .setup-startup-body {
+  position: relative;
+  gap: var(--ui-space-2);
+}
+/* The options are Aster's shared rows, one column, one width: icon · label · control.
+   The focus is the row's own (surface + ring + halo), never the text actions' underline. */
+.setup-gaming-config :is(.setup-gaming-options, .setup-gaming-secondary) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ui-space-2);
+  width: 100%;
+}
+.setup-gaming-config .setup-gaming-delay { justify-self: stretch; width: 100%; }
+.setup-gaming-config .aster-row.setup-gaming-row {
+  display: grid;
+  grid-template-columns: 1.65rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--ui-space-4);
+  inline-size: 100%;
+  min-block-size: 3.9rem;
+  padding: .6rem 1rem;
+  text-align: start;
+  font-size: clamp(14px, 1.24rem, 22px);
+  font-weight: 650;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.setup-gaming-row > svg:first-child { inline-size: 1.65rem; block-size: 1.65rem; }
+.setup-gaming-delay-value { display: inline-flex; align-items: center; gap: .5em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.setup-gaming-delay-value svg, .setup-gaming-row-open { flex: none; inline-size: 1.1rem; block-size: 1.1rem; color: var(--ink-2); }
+.setup-gaming-actions { display: flex; justify-content: center; }
+.setup-gaming-config .setup-gaming-actions { margin-block-start: var(--ui-space-5); }
+.setup-step.is-start:has(.setup-gaming-config) {
+  place-items: safe center;
+  padding-block: max(60px, var(--ui-topbar-height)) max(54px, var(--ui-hintbar-height));
+}
+.setup.is-welcome { background: var(--bg); }
+.setup .setup-step.is-done { inset: 0; display: grid; place-items: center; padding: 2rem; isolation: isolate; }
+.setup-final.setup-final-brand { margin: 0; text-align: center; }
+.setup-final.setup-final-brand .setup-mark {
+  font-size: clamp(5rem, min(20vw, 48vh), 21rem);
+  font-weight: 420;
+  text-transform: none;
+}
+.setup-final-brand .setup-letter {
+  background-image: linear-gradient(105deg, transparent 38%, white 50%, transparent 62%),
+    linear-gradient(180deg, var(--ink) 30%, color-mix(in srgb, var(--ink) 72%, transparent) 62%, color-mix(in srgb, var(--ink) 34%, transparent) 96%);
+}
+.setup-final-brand .setup-press { margin-top: clamp(1.4rem, 6vh, 4.4rem); }
+@media (prefers-reduced-motion: reduce) {
+  .is-done :is(.setup-letter, .setup-glow, .setup-press-pulse) { animation: none; }
+}
+@media (max-width: 550px) {
+  .setup-startup-cards,
+  .setup-gaming-config :is(.setup-gaming-options, .setup-gaming-secondary) { grid-template-columns: minmax(0, 1fr); }
+}

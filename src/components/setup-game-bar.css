@@ -1,0 +1,29 @@
+.setup-step:is(.is-gameBar, .is-setupPad) {
+  display: grid;
+  place-items: center;
+  padding: clamp(70px, 10rem, 180px) max(20px, var(--pad-x)) max(54px, 6.7rem);
+  overflow: auto;
+}
+.setup-extra.setup-game-bar {
+  width: min(100%, 46rem);
+  justify-items: center;
+  text-align: center;
+  gap: var(--ui-space-8);
+}
+.setup-game-bar .setup-extra-heading { width: 100%; justify-items: center; }
+.setup-game-bar-copy {
+  display: grid;
+  gap: .45rem;
+  max-width: 40rem;
+  text-wrap: pretty;
+}
+.setup-game-bar-illustration {
+  width: min(100%, clamp(150px, 19rem, 248px));
+  justify-self: center;
+  margin-block-end: .6rem;
+}
+.setup-game-bar-home { fill: var(--setup-accent); stroke: none; }
+.setup-game-bar-toggle { fill: currentColor; }
+.setup-game-bar .setup-extra-actions { display: grid; justify-items: center; gap: .65rem; }
+.setup-game-bar .setup-extra-saved { justify-content: center; }
+.setup-game-bar-status { min-height: 1.5rem; display: grid; justify-items: center; }

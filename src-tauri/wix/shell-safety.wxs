@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Uninstalling Aster while it is this account's Windows shell (shell_mode.rs) would leave the
+     next sign-in without a desktop: the uninstall gives the PC back to Windows' own shell first.
+     Only a shell that points to aster.exe is removed; updates keep the registration. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <ComponentGroup Id="AsterShellSafety" />
+    <CustomAction Id="AsterRestoreWindowsShell" Directory="INSTALLDIR" Execute="immediate" Return="ignore"
+      ExeCommand='cmd.exe /d /c reg query "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell | find /i "aster.exe" &amp;&amp; reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell /f' />
+    <InstallExecuteSequence>
+      <Custom Action="AsterRestoreWindowsShell" After="InstallInitialize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

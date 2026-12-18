@@ -1,0 +1,43 @@
+{
+  "name": "aster",
+  "private": true,
+  "version": "1.0.0",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "setup:package": "pwsh -NoProfile -File src-tauri/setup/Build.ps1",
+    "build:win": "tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --no-bundle"
+  },
+  "dependencies": {
+    "@fontsource-variable/google-sans": "^5.3.2",
+    "@fontsource-variable/google-sans-flex": "^5.3.2",
+    "@tauri-apps/api": "^2.12.4",
+    "@tauri-apps/plugin-autostart": "^2.7.0",
+    "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
+    "marked": "^17.0.6",
+    "motion": "^14.7.1",
+    "qrcode-generator": "2.0.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "simple-icons": "^16.36.0",
+    "tauri-plugin-libmpv-api": "^0.3.2",
+    "three": "0.158.0",
+    "zustand": "^5.0.16"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.4",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "0.158.3",
+    "@vitejs/plugin-react": "^6.1.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5"
+  }
+}

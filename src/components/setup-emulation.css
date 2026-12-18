@@ -1,0 +1,501 @@
+.setup .setup-step.is-emulation {
+  display: flex;
+  align-items: stretch;
+  padding-block: calc(var(--ui-topbar-height) + var(--ui-space-4)) 6rem;
+  overflow: hidden;
+}
+
+.setup-emulation {
+  --setup-store-inset: 1.6rem;
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.setup-emulation-pages {
+  display: grid;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.setup-emulation-content {
+  grid-area: 1 / 1;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.setup-emulation-pages[hidden],
+.setup-emulation-content[hidden] { display: none; }
+
+/* Correct association and the artwork picker cover only this box: the focus glow of the card
+   underneath reaches past its edge and stayed lit beside them (Andrea, 8 Dec). The page fades out. */
+.setup-emulation-pages { transition: opacity var(--ui-dur-screen) var(--ease); }
+.setup-emulation:has(> .game-workspace) > .setup-emulation-pages { opacity: 0; }
+
+.setup-emulation-scan {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ui-space-4);
+}
+
+.setup-emulation-scan .setup-title { margin: 0; font-size: var(--ui-text-title-1); }
+.setup-emulation-scan-copy {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  inline-size: 100%;
+  gap: var(--ui-space-6);
+  text-align: center;
+}
+.setup-emulation-scan-status {
+  margin: 0;
+  max-inline-size: 32rem;
+  min-block-size: 2.5em;
+  color: var(--ink-2);
+  text-align: center;
+  text-wrap: balance;
+  line-height: 1.25;
+}
+.setup-emulation-settings { --accent: inherit; --glow: inherit; }
+.setup-emulation-scan .batch-dialog-bar {
+  inline-size: min(100%, 32rem);
+  background: color-mix(in srgb, var(--ink) 48%, transparent);
+}
+.setup-emulation-scan .batch-dialog-bar:not([aria-valuenow]) > span::before {
+  box-shadow: inset 0 0 0 1px var(--ink), 0 0 .45rem var(--accent);
+}
+.setup-emulation-scan-art {
+  position: relative;
+  flex: none;
+  inline-size: min(80%, 53vh, 31rem);
+}
+.setup-emulation-scan .setup-emulation-scene {
+  display: block;
+  inline-size: 100%;
+}
+/* Over the letter in the drawing, not over the discs: the bubble's tail points at Aster. */
+.setup-emulation-scan-art > .setup-guide-slot.is-scan {
+  --guide-eye: 0px;
+  /* The bubble sits over the middle of the whole drawing (the slot is its left 53%). */
+  --bubble-center: .9434;
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  inline-size: 53%;
+  block-size: 84%;
+}
+
+.setup-emulation-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-8);
+  min-height: calc(min(9.5rem, 14vh) * .78);
+  margin: .5rem 0 clamp(14px, 1.7rem, 28px);
+}
+
+.setup-emulation-content[data-emulation-screen="details"] .emulation-console-mark--wordmark {
+  block-size: clamp(2.64rem, 7.2vh, 5.2rem);
+}
+
+.setup-emulation-content[data-emulation-screen="consoles"] .setup-emulation-heading { align-items: flex-start; }
+
+.setup-emulation-heading .setup-title {
+  font-size: var(--ui-text-title-1);
+  text-wrap: balance;
+}
+
+.setup-emulation-empty-path { margin: .3rem 0 0; overflow-wrap: anywhere; }
+
+.setup-system-files {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .52fr);
+  align-items: center;
+  column-gap: var(--ui-space-8);
+  inline-size: min(100%, 74rem);
+  max-block-size: 100%;
+  min-block-size: 0;
+  margin-inline: auto;
+}
+.setup-system-files-copy {
+  display: grid;
+  align-content: center;
+  gap: var(--ui-space-4);
+  min-inline-size: 0;
+  min-block-size: 0;
+  max-block-size: 100%;
+}
+.setup-system-files-icon { display: grid; place-items: center; color: var(--ui-ink-1); }
+.setup-system-files-icon svg {
+  inline-size: clamp(5rem, 17vw, 14rem);
+  block-size: clamp(5rem, 17vw, 14rem);
+}
+.setup-system-files .setup-head {
+  display: grid;
+  justify-items: start;
+  gap: var(--ui-space-4);
+  inline-size: 100%;
+  max-inline-size: none;
+  min-block-size: 0;
+  margin: 0;
+  text-align: start;
+}
+.setup-system-files .setup-head .setup-title { font-size: var(--ui-text-title-1); text-align: start; }
+.setup-system-files-path {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .65rem .85rem;
+  border: 1px solid var(--ui-line);
+  border-radius: .65rem;
+  color: var(--ui-ink-1);
+  overflow-wrap: anywhere;
+}
+.setup-system-files-path svg { flex: 0 0 1.25rem; inline-size: 1.25rem; block-size: 1.25rem; }
+.setup-system-files-scroll { min-block-size: 0; max-block-size: min(32vh, 18rem); }
+.setup-system-files-list { display: grid; gap: .45rem; list-style: none; margin: 0; padding: 0; }
+.setup-system-files .setup-system-files-row {
+  display: grid;
+  gap: .25rem;
+  justify-content: stretch;
+  text-align: start;
+  cursor: default;
+}
+.setup-system-files-row > span { color: var(--ui-ink-2); overflow-wrap: anywhere; }
+.setup-system-files-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.2rem; }
+.setup-system-files-actions > :last-child { margin-inline-start: auto; }
+@media (max-width: 720px) {
+  .setup-system-files { grid-template-columns: minmax(0, 1fr) minmax(0, .28fr); column-gap: var(--ui-space-4); }
+  .setup-system-files-icon svg { inline-size: min(100%, 5rem); block-size: auto; }
+}
+.setup-emulation-guide {
+  flex: none;
+  inline-size: min(100%, 31rem);
+  padding-block-end: var(--ui-space-3);
+}
+.setup-emulation-guide .setup-guide-slot {
+  --guide-eye: clamp(2.6rem, 8vh, 3.75rem);
+  inline-size: 100%;
+}
+
+.setup:has(.setup-emulation) .setup-guide-bubble.is-right { max-width: min(26rem, 45vw); }
+.setup-emulation-progress { min-height: 1.5em; color: var(--ui-ink-2); font-size: var(--ui-text-label); }
+
+.setup-emulation-scroll {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.setup-emulation-scroll .setup-scroll-viewport {
+  --emulation-glow-room: var(--ui-space-5);
+  min-height: 0;
+  padding-block: var(--ui-space-5);
+  scroll-padding-block: var(--ui-space-5);
+  padding-inline: var(--emulation-glow-room);
+  margin-inline: calc(-1 * var(--emulation-glow-room));
+}
+
+.setup-emulation-scroll .setup-scroll-viewport:is(.has-before, .has-after) {
+  padding-inline-end: calc(var(--emulation-glow-room) + max(13px, 1.4rem));
+}
+
+.setup-emulation-scroll .setup-stores { display: grid; gap: var(--ui-space-2); margin: 0; }
+
+.setup-emulation-content > .setup-emulation-scroll { margin-block-start: calc(-1 * var(--ui-space-5)); }
+
+.setup-emulation-row { position: relative; min-width: 0; }
+
+.setup-emulation-row .setup-emulation-row-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--ui-space-6);
+  inline-size: 100%;
+  height: auto;
+  min-height: min(4.2rem, 6vh);
+  padding-block: var(--ui-space-2);
+}
+
+.setup-emulation-row .setup-emulation-row-control:has(> .setup-emulation-icon) {
+  grid-template-columns: 2rem minmax(0, 1fr) auto;
+}
+
+.setup-emulation-row .setup-emulation-row-control[data-emulation-console] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 9rem) auto;
+}
+
+.setup-emulation-row:has(.setup-emulation-review) .setup-emulation-row-control {
+  padding-inline-end: calc(var(--setup-store-inset) * 2 + 3rem);
+}
+
+.setup-emulation-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+}
+
+.setup-emulation-icon > svg { width: 100%; height: 100%; }
+.setup-emulation-row-control strong { overflow-wrap: anywhere; white-space: normal; }
+.setup-emulation-row-control .setup-note { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.setup-emulation-row-control .setup-store-count { font-variant-numeric: tabular-nums; }
+.setup-emulation-row-control .switch { grid-column: -2; justify-self: end; }
+
+.setup-emulation-review {
+  position: absolute;
+  inset-inline-end: var(--setup-store-inset);
+  inset-block-start: 50%;
+  translate: 0 -50%;
+}
+
+.setup-emulation-review:is(:hover, :focus-visible) { box-shadow: var(--ui-focus); }
+
+.setup-emulation-game-grid {
+  --review-cover-aspect: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
+  gap: var(--ui-space-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.setup-emulation-game-grid[data-cover-shape="portrait"] {
+  --review-cover-aspect: 2 / 3;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr));
+}
+
+.setup-emulation-game-grid li { min-inline-size: 0; }
+.setup-emulation-game-card {
+  display: grid;
+  grid-template-rows: auto auto;
+  gap: var(--ui-space-2);
+  width: 100%;
+  border: 0;
+  border-radius: var(--ui-radius-md);
+  padding: 0 0 var(--ui-space-2);
+  text-align: start;
+  background: var(--ui-surface-1);
+  color: var(--ink);
+  overflow: hidden;
+}
+.setup-emulation-game-card.is-focused { box-shadow: var(--ui-focus); }
+.setup-emulation-card-title {
+  display: block;
+  min-inline-size: 0;
+  block-size: 2lh;
+  font-size: .9rem;
+  line-height: 1.22;
+  padding-inline: var(--ui-space-3);
+  overflow: hidden;
+}
+.setup-emulation-card-title strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.setup-emulation-disc-issue {
+  padding-inline: var(--ui-space-3);
+  color: var(--ink-dim, var(--ink));
+  font-size: .75rem;
+}
+.setup-emulation-game-cover { position: relative; aspect-ratio: var(--review-cover-aspect); overflow: hidden; }
+.setup-emulation-game-cover .cover-placeholder { width: 100%; height: 100%; }
+.setup-emulation-game-cover .cover-placeholder > span { display: none; }
+.setup-emulation-game-cover .cover-placeholder::before {
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: clamp(2.6rem, 5vw, 6rem);
+  color: color-mix(in srgb, var(--ui-ink-1) 28%, transparent);
+}
+.setup-emulation-game-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+}
+.setup-emulation-game-cover img.is-loaded { opacity: 1; }
+.setup-emulation-game-cover .setup-check {
+  position: absolute;
+  inset-block-start: var(--ui-space-3);
+  inset-inline-start: var(--ui-space-3);
+  background: var(--ui-surface-1);
+}
+
+.setup-emulation-game-properties { display: grid; gap: var(--ui-space-4); margin: 0; }
+.setup-emulation-game-properties > div { display: grid; gap: var(--ui-space-2); }
+.setup-emulation-game-properties dt { color: var(--ui-ink-2); }
+.setup-emulation-game-properties dd { margin: 0; overflow-wrap: anywhere; }
+.setup-emulation-property-scroll > .setup-scroll-viewport {
+  padding-block: .6rem max(1.25rem, var(--ui-space-4));
+  padding-inline-start: .4rem;
+}
+.setup-emulation-property-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  align-items: start;
+  gap: var(--ui-space-8);
+}
+.setup-emulation-property-info { display: grid; min-width: 0; gap: var(--ui-space-6); }
+.setup-emulation-property-actions { display: grid; justify-items: start; gap: var(--ui-space-3); }
+.setup-emulation-property-art {
+  --review-cover-edge: min(10vw, 12.5rem);
+  --review-media-edge: min(7vw, 9.5rem);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--ui-space-4);
+  min-width: 0;
+}
+.setup-emulation-artwork {
+  display: grid;
+  grid-template-rows: var(--review-slot-height, calc(var(--review-cover-edge) * 1.2)) auto;
+  justify-items: center;
+  align-items: center;
+  min-width: 0;
+  gap: var(--ui-space-2);
+  margin: 0;
+  padding: var(--ui-space-3);
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface-1);
+}
+.setup-emulation-artwork-preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  inline-size: min(100%, var(--review-art-width, var(--review-cover-edge)));
+  aspect-ratio: 1;
+  border-radius: var(--ui-radius-md);
+  overflow: hidden;
+  background: var(--ui-surface-2);
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+}
+.setup-emulation-artwork-preview:is(.is-focused, :hover, :focus-visible) { box-shadow: var(--focus); }
+[data-review-artwork="portrait"] .setup-emulation-artwork-preview {
+  max-block-size: var(--review-cover-edge);
+}
+.setup-emulation-artwork:is([data-review-artwork="landscape"], [data-review-artwork="logo"]) {
+  --review-slot-height: var(--review-media-edge);
+  --review-art-width: calc(var(--review-media-edge) * 16 / 9);
+}
+[data-review-artwork="landscape"] .setup-emulation-artwork-preview { aspect-ratio: 16 / 9; }
+[data-review-artwork="logo"] .setup-emulation-artwork-preview { aspect-ratio: 3 / 1; }
+.setup-emulation-artwork-preview img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: var(--ui-space-2);
+  object-fit: contain;
+  opacity: 0;
+}
+.setup-emulation-artwork-preview img.is-loaded { opacity: 1; }
+[data-review-artwork="logo"] img {
+  padding: var(--ui-space-4);
+}
+.setup-emulation-artwork figcaption,
+.setup-emulation-artwork-preview > span {
+  color: var(--ink-2);
+  font-size: var(--ui-text-caption);
+  text-wrap: balance;
+}
+.setup-emulation-artwork figcaption { align-self: start; text-align: center; overflow-wrap: anywhere; }
+.setup-emulation-artwork-preview > span { padding: var(--ui-space-2); text-align: center; }
+
+.setup-emulation-actions {
+  position: static;
+  flex: none;
+  justify-content: flex-end;
+  gap: var(--ui-space-8);
+  margin-block-start: var(--ui-space-4);
+  padding-inline-end: var(--setup-store-inset);
+}
+
+:is(.setup-emulation-actions, .setup-emulation-intro-actions, .setup-emulation-property-actions) .setup-action:not(:disabled) { color: var(--ui-ink-1); }
+:is(.setup-emulation-actions, .setup-emulation-intro-actions) .setup-action:disabled { opacity: .55; }
+
+.setup-emulation-issue {
+  flex: none;
+  margin: var(--ui-space-2) 0 0;
+  color: var(--ui-warn);
+  font-size: var(--ui-text-label);
+  overflow-wrap: anywhere;
+}
+
+.setup-emulation-games .setup-emulation-row-control { grid-template-columns: 2rem minmax(0, 1fr) minmax(0, 22rem) auto; }
+.setup-emulation-games .setup-emulation-row:not(:has(.is-focused, :focus-visible, :hover)) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 4.2rem;
+}
+
+.setup-emulation-graphics {
+  display: grid;
+  grid-template-columns: minmax(0, .82fr) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--ui-space-12);
+  min-height: 0;
+}
+
+.setup-emulation-preview-slot {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  min-width: 0;
+}
+
+.setup-emulation-preview-slot .emulation-graphics-preview { width: 100%; }
+
+/* In onboarding the preview and the six settings form a single row. */
+.setup-emulation-content[data-emulation-screen="graphics"] {
+  .setup-emulation-heading { min-height: 0; margin-block: 2.65rem var(--ui-space-4); }
+  .setup-emulation-graphics {
+    grid-template-columns: minmax(0, min(60%, calc(var(--graphics-list-height, 16rem) * 16 / 9))) minmax(0, 1fr);
+  }
+  .setup-picture-options { display: contents; }
+  .setup-emulation-actions { padding-inline-end: 0; margin-block-start: 0; align-items: center; }
+  .setup-emulation-issue { flex: 1 1 auto; min-width: 0; margin: 0; }
+  .setup-action[aria-busy="true"] {
+    opacity: 1;
+    color: var(--ui-ink-1);
+    background-color: var(--ui-surface-2);
+    cursor: progress;
+  }
+  .setup-action[aria-busy="true"] .aster-loader { animation: none; line-height: inherit; }
+}
+
+@media (max-width: 800px) {
+  .setup-emulation-heading { gap: var(--ui-space-4); }
+  .setup-emulation-row .setup-emulation-row-control { column-gap: var(--ui-space-3); }
+  .setup-emulation-graphics { gap: var(--ui-space-6); }
+}
+body:has([data-review-artwork-picker]) .folder-picker-dialog {
+  z-index: 53;
+}
+
+/* Enhancements step: the same rows as the introduction, with the switch of the Settings rows at
+   the end; the drawing sits on the right, as on the introduction. */
+.setup-emulation-intro.setup-emulation-enhancements .setup-emulation-intro-choice.setup-emulation-enhancement { grid-template-columns: auto minmax(0, 1fr) auto; }
+.setup-emulation-scene.is-magic { aspect-ratio: 1; inline-size: min(84%, 22rem); }
+.setup-emulation-enhancement-note { color: var(--ink-2); font-size: var(--ui-text-caption); }
+/* One square frame: Aster in big blocks, then sharp. */

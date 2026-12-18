@@ -1,0 +1,5 @@
+/* The window that shows Aster's notices above a game: nothing but the notice is painted. */
+.aster-notice-window,
+.aster-notice-window body,
+.aster-notice-window .aster-notice-overlay { background: transparent; }
+.aster-notice-window .aster-notice-overlay { pointer-events: none; }

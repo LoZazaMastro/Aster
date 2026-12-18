@@ -1,0 +1,61 @@
+.aster-external-keyboard-window,
+.aster-external-keyboard-window body,
+.aster-external-keyboard-window .aster-external-keyboard { background: transparent; }
+
+.aster-external-keyboard-window {
+  font-size: clamp(10px, .8333vw, 23px);
+}
+
+.aster-external-keyboard-panel {
+  --external-fade-direction: to bottom;
+  --external-fade-color: #07080d;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: end;
+  gap: max(7px, .8rem);
+  min-width: 0;
+  height: 100%;
+  padding: clamp(9px, 4vh, 21px) min(4vw, 6rem);
+  background: linear-gradient(var(--external-fade-direction), transparent, var(--external-fade-color) 28%);
+}
+
+.aster-external-keyboard[data-edge="top"] .aster-external-keyboard-panel {
+  --external-fade-direction: to top;
+  align-content: start;
+}
+
+.aster-light .aster-external-keyboard-panel {
+  --external-fade-color: #e9eef9;
+}
+
+.aster-external-keyboard-panel .osk.aster-osk {
+  --osk-key-height: clamp(18px, 12.7vh, 60px);
+  --osk-gap: clamp(3px, .5rem, 9px);
+  width: min(100%, 67rem, 1180px);
+  margin-block: 0;
+}
+
+.aster-external-keyboard-panel .osk-row:first-child .osk-variants {
+  inset-block: calc(100% + .65rem) auto;
+}
+
+.aster-external-keyboard-panel .hintbar {
+  position: static;
+  justify-content: flex-end;
+  max-width: none;
+  animation: none;
+}
+
+.aster-external-keyboard-panel .hintbar[data-fit][data-has-start] {
+  position: relative;
+  inset: auto;
+}
+
+@media (max-width: 700px) {
+  .aster-external-keyboard-panel .hintbar { gap: .55rem 1rem; justify-content: center; }
+}
+
+@media (max-height: 300px) {
+  .aster-external-keyboard-panel { gap: 6px; padding-block: 8px; }
+  .aster-external-keyboard-panel .osk.aster-osk { --osk-key-height: max(17px, 11.7vh); --osk-gap: 4px; }
+}

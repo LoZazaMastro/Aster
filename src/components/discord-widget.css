@@ -1,0 +1,94 @@
+/* Discord, expanded in the Control Center: the same frame, scroller and card language as the Weather
+   board (weather-widget.css), three columns of cards that fill the frame's height. */
+
+.cc-workspace:has(.cc-dx-page) { display: flex; flex-direction: column; overflow: clip; }
+.cc-widget-page.cc-dx-page {
+  --dc-panel: var(--ui-surface-1);
+  --dx-gap: max(10px, 1.1rem);
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.cc-dx-scroll-frame { flex: 1 1 auto; min-height: 0; }
+.cc-dx-page .cc-dx-scroll { display: flex; flex-direction: column; padding: max(8px, .7rem) max(8px, .75rem) max(14px, 1.4rem); scroll-padding-block: max(12px, 1.4rem); }
+
+.cc-dx-board {
+  flex: 1 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--dx-gap);
+  min-width: 0;
+}
+.cc-dx-column { display: flex; flex-direction: column; gap: var(--dx-gap); min-width: 0; }
+.cc-dx-column > .cc-dx-card:last-child { flex: 1 0 auto; }
+.cc-dx-card.ui-panel { min-width: 0; gap: var(--ui-space-3); padding: max(14px, 1.4rem) max(16px, 1.6rem); }
+.cc-dx-page .ui-eyebrow { font-size: max(11px, 1rem); gap: var(--ui-space-2); }
+.cc-dx-page .ui-eyebrow .dc-icon { width: 1.25em; height: 1.25em; flex: none; }
+.cc-dx-page .ui-panel-header { align-items: center; }
+.cc-dx-count { color: var(--ui-ink-2); font-size: var(--ui-text-caption); font-weight: 620; }
+
+/* ---- Rows: avatar, name, a line under it ---- */
+.cc-dx-list { list-style: none; margin: 0; padding: 0; display: grid; gap: max(2px, .2rem); }
+.cc-dx-row.ui-row { justify-content: flex-start; gap: max(10px, .9rem); min-height: max(40px, 3.9rem); padding: .35rem max(10px, .9rem); }
+.cc-dx-row-copy { flex: 1; display: grid; gap: .12rem; min-width: 0; }
+.cc-dx-row-copy > strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--ui-text-label); font-weight: var(--ui-w-label); }
+.cc-dx-row-copy > small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ui-ink-2); font-size: var(--ui-text-caption); font-weight: 520; }
+.cc-dx-row-copy > small.is-activity { color: var(--ui-good); }
+.cc-dx-row.is-unread .cc-dx-row-copy > strong { color: var(--ui-ink-1); font-weight: 720; }
+.cc-dx-row + .cc-dx-row, .cc-dx-list > li + li > .cc-dx-row { box-shadow: 0 -1px 0 var(--ui-line); }
+.cc-dx-list > li:has(> .cc-dx-row.is-focused) + li > .cc-dx-row { box-shadow: none; }
+.cc-dx-list > li > .cc-dx-row.ui-row.is-focused { box-shadow: var(--ui-focus); }
+.cc-dx-pin { flex: none; width: max(14px, 1.15rem); height: max(14px, 1.15rem); color: var(--ui-ink-3); }
+.cc-dx-stack { flex: none; display: flex; }
+.cc-dx-stack > .dc-avatar + .dc-avatar { margin-left: -.35rem; }
+.cc-dx-stack .dc-avatar-face { box-shadow: 0 0 0 max(2px, .16rem) var(--dc-panel); }
+.cc-dx-row.is-bone { pointer-events: none; }
+.cc-dx-bone-avatar { flex: none; width: max(30px, 2.6rem); height: max(30px, 2.6rem); }
+.cc-dx-bone-line { display: block; height: .8rem; border-radius: var(--ui-radius-pill); }
+.cc-dx-bone-line.is-thin { height: .6rem; opacity: .7; }
+
+/* ---- The call ---- */
+.cc-dx-live { display: inline-flex; align-items: center; gap: var(--ui-space-2); color: var(--ui-good); }
+.cc-dx-clock { color: var(--ui-ink-2); font-size: var(--ui-text-label); font-weight: 600; font-variant-numeric: tabular-nums; }
+.cc-dx-call-title { display: grid; gap: .15rem; min-width: 0; }
+.cc-dx-call-title > strong { display: flex; align-items: center; gap: .5rem; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: var(--ui-text-title-3); font-weight: var(--ui-w-title-3); letter-spacing: var(--ui-track-title-3, -.01em); line-height: 1.15; }
+.cc-dx-call-title > strong > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cc-dx-call-title > strong > .dc-icon { flex: none; width: .9em; height: .9em; color: var(--ui-ink-2); }
+.cc-dx-call-title > small { color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: 520; }
+.cc-dx-people { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: max(6px, .5rem) max(10px, .9rem); }
+.cc-dx-people > li { display: flex; align-items: center; gap: max(8px, .7rem); min-width: 0; padding: .2rem 0; color: var(--ui-ink-2); }
+.cc-dx-people > li .cc-dx-row-copy > strong { font-weight: 600; }
+.cc-dx-people .dc-avatar-face { transition: box-shadow var(--ui-dur-base) var(--ui-ease-out); }
+/* Talking: Discord's green ring, only when Discord shows it. */
+.cc-dx-people > li.is-speaking { color: var(--ui-ink-1); }
+.cc-dx-people > li.is-speaking .dc-avatar-face { box-shadow: 0 0 0 max(2px, .16rem) var(--dc-panel), 0 0 0 max(4px, .32rem) var(--ui-good); }
+.cc-dx-people > li.is-speaking small { color: var(--ui-good); }
+.cc-dx-more { color: var(--ui-ink-3); font-size: var(--ui-text-caption); }
+.cc-dx-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: max(6px, .55rem); margin-top: auto; }
+.cc-dx-voice {
+  display: flex; align-items: center; justify-content: center; gap: .55rem;
+  min-height: max(40px, 3.6rem); padding: 0 .6rem;
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: var(--ui-veil-1); color: var(--ui-ink-1);
+  font-size: var(--ui-text-label); font-weight: 620;
+  transition: background-color var(--ui-dur-fast), color var(--ui-dur-fast), box-shadow var(--ui-dur-base) var(--ui-ease-out);
+}
+.cc-dx-voice > .dc-icon { flex: none; width: max(18px, 1.45rem); height: max(18px, 1.45rem); }
+.cc-dx-voice > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 1280px) {
+  .cc-dx-voice { flex-direction: column; padding: 5px 2px; gap: 3px; font-size: max(11px, 1rem); line-height: 1.15; }
+  .cc-dx-voice > span { max-width: 100%; }
+}
+.cc-dx-voice.is-off { color: var(--ui-bad); background: color-mix(in srgb, var(--ui-bad) 14%, transparent); }
+.cc-dx-voice.is-leave > .dc-icon { color: var(--ui-bad); }
+.cc-dx-voice:is(.is-focused, :focus-visible) { outline: none; box-shadow: var(--ui-focus); background: var(--ui-veil-2); }
+html[data-pointer-navigation] .cc-dx-voice:hover { background: var(--ui-veil-2); }
+
+/* ---- Signed out ---- */
+.cc-dx-signin { flex: 1; display: grid; place-items: center; }
+.cc-dx-card.is-signin { width: min(100%, 34rem); align-items: center; text-align: center; }
+.cc-dx-action.ui-row { justify-content: center; background: var(--ui-veil-1); }
+.cc-dx-action .cc-dx-row-copy { flex: none; }

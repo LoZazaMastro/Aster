@@ -1,0 +1,60 @@
+{
+  "version": "2.6",
+  "source_commit": "a6fb0a48eb437a8a41c13b782ac8ae0433bf8f98",
+  "vcpkg_commit": "a4275b7eee79fb24ec2e135481ef5fce8b41c339",
+  "official_archive_sha256": "a6bcc2bc42a362d10213819948f3152fae7d47f70067f25939b51d3ddcfb0896",
+  "official_exe_sha256": "d35da74021799ebffa762b6c29ba0de5d9c1914c9539610b994bfd6499cf3c0d",
+  "candidate": {
+    "filename": "Cemu-Aster-FrameReady-2.6.exe",
+    "size": 24850432,
+    "sha256": "093fd1a9c3acf1802b7d21d3a5f27d95b9ba9bbb8c8cc202f2abd19f5937de1f"
+  },
+  "license": {
+    "filename": "LICENSE.txt",
+    "size": 17098,
+    "sha256": "2684de17300e0a434686f1ec7f8af6045207a4b457a3fe04b2b9ce655e7c5d50"
+  },
+  "patch": {
+    "filename": "cemu-2.6-guest-tv-frame.patch",
+    "size": 11275,
+    "sha256": "52accce85102e17073b6cddc592e5cae41c8a2671a4d3eb68364b12ffaaa8a96"
+  },
+  "vendored_notices": [
+    {
+      "component": "cubeb",
+      "file": "cubeb/LICENSE",
+      "size": 745,
+      "sha256": "b1529df858340912c016baf08b54806fb0029fffd8ff73885676b0e235dfba15"
+    },
+    {
+      "component": "discord-rpc",
+      "file": "discord-rpc/LICENSE",
+      "size": 1072,
+      "sha256": "cc981e3b2afd06ab5a1cdab7ced3cbb8a69145b5e2388485b806f6634313ff4f"
+    },
+    {
+      "component": "ih264d",
+      "file": "ih264d/NOTICE",
+      "size": 955,
+      "sha256": "2337a565b120931e79ec88427ea70ee96a0bbb9a77f764587af1e1e972146abc"
+    },
+    {
+      "component": "imgui",
+      "file": "imgui/LICENSE.txt",
+      "size": 1104,
+      "sha256": "29f44af2b6551afda01b8b9ad568fcf650439b2d8cd3b67142b99f4255e1235d"
+    },
+    {
+      "component": "Vulkan-Headers",
+      "file": "Vulkan-Headers/LICENSE.txt",
+      "size": 11560,
+      "sha256": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"
+    },
+    {
+      "component": "ZArchive",
+      "file": "ZArchive/LICENSE",
+      "size": 914,
+      "sha256": "3759e00ddc73056383487574796df8ec109441335342163f22cb4d4f61af54fd"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+.topbar-weather {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  color: var(--ink);
+  font-weight: 600;
+}
+.topbar-weather .cc-weather-mark { width: 1.1em; height: 1.1em; color: inherit; }
+.topbar-clock, .shell-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: .65rem;
+  font-size: var(--shell-clock-font-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+.topbar-clock {
+  flex: none;
+  min-width: 0;
+  max-width: 56vw;
+  font-weight: 450;
+}
+.shell-clock { min-width: 0; }
+.topbar-clock > :not(.shell-clock), .shell-clock .clock { flex: none; }
+.shell-clock .clock { font-size: inherit; font-weight: 600; }
+.shell-date { color: var(--ink-2); font-weight: 450; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 800px) {
+  .topbar-clock > .battery, .topbar-clock .shell-date { display: none; }
+}

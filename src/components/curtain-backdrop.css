@@ -1,0 +1,79 @@
+.curtain-backdrop-overlay {
+  position: absolute;
+  z-index: 48;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 4vh 5vw 8vh;
+  background: #02030680;
+  backdrop-filter: blur(7px);
+}
+/* In the light theme the veil is the light dialog scrim, so the hint bar's dark ink stays readable over it. */
+.aster-light .curtain-backdrop-overlay { background: var(--ui-scrim); }
+.curtain-backdrop-popin {
+  display: flex;
+  flex-direction: column;
+  gap: max(10px, .95rem);
+  width: min(100%, 72rem);
+  max-height: min(76vh, 52rem);
+  min-height: min(56vh, 22rem);
+  min-width: 0;
+  padding: clamp(14px, 2vw, 32px);
+  border: 1px solid var(--stroke);
+  border-radius: clamp(14px, 1.35rem, 29px);
+  background: color-mix(in srgb, var(--glass) 26%, var(--bg));
+  box-shadow: 0 1.6rem 5rem #0008;
+}
+/* Only the popup's own title: a list inside the card keeps its section titles (h2) at their size. */
+.curtain-backdrop-popin > h2, .curtain-backdrop-popin > header h2 { margin: 0; font-size: clamp(20px, 2.6rem, 50px); line-height: 1.1; letter-spacing: -.04em; }
+.curtain-backdrop-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: max(9px,.8rem); }
+.curtain-backdrop-source { display: flex; align-items: center; min-width: 0; padding: .35rem .7rem; border-radius: .55rem; text-align: start; color: var(--ink); }
+.curtain-backdrop-source::after { content: none; }
+.curtain-backdrop-source:is(.is-focused, :focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.curtain-backdrop-status-line { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1rem; }
+.curtain-backdrop-credentials { position: absolute; inset: 0; z-index: 49; }
+.curtain-backdrop-status { margin: 0; color: var(--ink-2); font-size: max(12px,1.1rem); overflow-wrap: anywhere; }
+.curtain-backdrop-popin .is-panel-list { min-height: 0; }
+/* Andrea, 11 Dec: with many packs the list ran past the card. Its page takes the card's remaining height,
+   so the list inside scrolls (with the pad and the wheel) instead of growing. */
+.texture-manager-rows { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.texture-manager-rows > * { flex: 1 1 auto; min-height: 0; }
+.curtain-backdrop-grid { display: grid; align-content: start; grid-template-columns: repeat(3,minmax(0,1fr)); gap: max(8px,.85rem); padding: .35rem .55rem .8rem; }
+.curtain-backdrop-tile {
+  position: relative; display: grid; place-items: center;
+  width: 100%; aspect-ratio: 16 / 9; min-width: 0; padding: 0;
+  color: var(--ink); background: var(--glass); border: 1px solid var(--stroke);
+}
+.curtain-backdrop-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.curtain-backdrop-tile svg { width: max(21px,2.6rem); height: max(21px,2.6rem); }
+.curtain-backdrop-tile span { z-index: 1; position: absolute; inset: auto 0 0; padding: .7rem;
+  border-radius: inherit; font-size: max(11px,1rem); color: #fff; background: linear-gradient(transparent,#080a0dee); }
+.curtain-backdrop-provider-list { display: grid; gap: .55rem; overflow: auto; padding: .2rem .4rem .6rem; }
+@media (max-width: 680px) {
+  .curtain-backdrop-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .curtain-backdrop-search { grid-template-columns: minmax(0,1fr) minmax(0,auto); }
+}
+
+/* Request 136: the game's square cover leads each game row of «Manage texture packs». */
+/* The row of the download in progress holds three lines (name, state, bar): it is as tall as they need, with
+   room above and below, and the list never squeezes it. */
+.texture-manager-popin .aster-row:has(.texture-manager-job) { flex: none; height: auto; padding-block: 1.15rem; }
+/* Andrea, 14 Dec: «Cerca nuovi Texture Pack» lay over the row of the download in progress. The list is a grid
+   that scrolls: with more rows than fit, each row's track fell back to the shared minimum row height, and a
+   taller row spilled under the next one. Every track is now as tall as its own row. */
+.texture-manager-popin .aster-list { grid-auto-rows: max-content; }
+.texture-manager-job { display: grid; gap: .5rem; min-width: 0; }
+.texture-manager-job > .aster-row-meter { flex: none; width: min(100%, 24rem); }
+.texture-manager-cover {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: max(26px, 2.6rem);
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: var(--ui-radius-sm);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-2);
+}
+.texture-manager-cover img { width: 100%; height: 100%; object-fit: cover; }
+.texture-manager-cover > svg, .texture-manager-cover > .aster-icon { width: 55%; height: auto; color: var(--ink-2); }

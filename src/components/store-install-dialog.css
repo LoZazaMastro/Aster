@@ -1,0 +1,136 @@
+.store-install-dialog {
+  overflow: clip;
+}
+
+.store-install-dialog .store-install-scrim {
+  background: color-mix(in srgb, #08090d 63%, transparent);
+  backdrop-filter: none;
+}
+
+.store-install-dialog .store-install-card {
+  display: grid;
+  gap: clamp(.8rem, 2.4vh, 1.65rem);
+  width: min(calc(100vw - 2rem), max(420px, 44rem));
+  padding: clamp(16px, 2.55vw, 2.5rem);
+  overflow: visible;
+}
+
+.store-install-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 1.3rem;
+}
+
+.store-install-heading .keyflow-title {
+  margin: 0 0 .45rem;
+  text-wrap: wrap;
+}
+
+.store-install-heading .keyflow-intro {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.store-install-art {
+  display: grid;
+  place-items: center;
+  width: max(42px, 4.5rem);
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border-radius: var(--ui-radius-sm);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-2);
+}
+
+.store-install-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.store-install-art img.preserve-cover { object-fit: contain; }
+.store-install-art img.store-install-logo {
+  width: 80%;
+  height: 80%;
+  object-fit: contain;
+}
+
+.store-install-art > svg {
+  width: 48%;
+  height: auto;
+  color: var(--ink-2);
+}
+
+.store-install-dialog .aster-list {
+  padding: 0;
+  overflow: visible;
+}
+
+.store-install-dialog .setting {
+  width: 100%;
+  min-height: max(43px, 3.8rem);
+  padding: .62rem 1rem;
+}
+
+.store-install-dialog .setting:focus-visible {
+  box-shadow: var(--ui-focus);
+}
+
+.store-install-dialog .aster-row-content > svg {
+  flex: none;
+  width: max(16px, 1.35rem);
+  height: max(16px, 1.35rem);
+}
+
+.store-install-dialog .aster-row-content > span {
+  min-width: 0;
+}
+
+.store-install-dialog .aster-row-value {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: .45rem;
+  flex: none;
+  min-width: 0;
+  max-width: 42%;
+  text-align: end;
+}
+
+.store-install-dialog .aster-panel-choice-chevron {
+  flex: none;
+  width: max(12px, 1rem);
+}
+
+.store-install-dialog button.aster-row[data-guide-target="row-install-start"] {
+  min-height: max(43px, 3.8rem);
+  margin-top: .18rem;
+  background: var(--ui-ink-1);
+  color: var(--ui-on-ink);
+}
+
+.store-install-dialog [data-guide-target="row-install-start"] .aster-row-value {
+  color: currentColor;
+}
+
+.store-install-dialog .keyflow-error {
+  margin: 0;
+}
+
+.store-install-dialog .store-install-waiting {
+  min-height: max(52px, 5rem);
+}
+
+.store-install-dialog .action-confirm-layer:has(.folder-picker-dialog) .hintbar {
+  z-index: 59;
+}
+
+@media (max-height: 430px) {
+  .store-install-dialog .store-install-card {
+    max-height: calc(100dvh - 2.4rem);
+    gap: .65rem;
+    padding: .9rem 1.05rem;
+    overflow: auto;
+  }
+}

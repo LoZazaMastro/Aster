@@ -1,0 +1,30 @@
+Marchi degli emulatori
+======================
+
+Le immagini identificano i rispettivi progetti. I nomi e i marchi appartengono ai loro titolari.
+
+RetroArch — asset Ozone dal pacchetto ufficiale RetroArch 1.22.2 per Windows.
+Asset RetroArch, CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
+Riferimento: https://github.com/libretro/retroarch-assets
+Dolphin — dolphin_logo@2x.png dal pacchetto ufficiale Dolphin 2609b.
+Riferimento: https://github.com/dolphin-emu/dolphin
+Cemu — icona Windows dal pacchetto Cemu 2.6. https://github.com/cemu-project/Cemu/releases/tag/v2.6
+Azahar — icona Windows dal pacchetto Azahar 2127.1. https://github.com/azahar-emu/azahar
+Eden — icona Windows dal pacchetto Eden v0.2.1. https://stable.eden-emu.dev/v0.2.1/Eden-Windows-v0.2.1-amd64-msvc-standard.zip
+Vita3K — icona Windows dal pacchetto ufficiale 4509, commit c4db4171. https://github.com/Vita3K/Vita3K
+Mednafen — immagine del manuale inclusa in Mednafen 1.32.1. https://mednafen.github.io/releases/
+PCSX2 — AppIconLarge.png dal pacchetto PCSX2 2.8.2. https://github.com/PCSX2/pcsx2/releases/tag/v2.8.2
+RPCS3 — SVG del progetto già attribuito in CREDITS.md.
+PPSSPP — assets/ui_images/icon.png dal pacchetto PPSSPP 1.20.4. https://github.com/hrydgard/ppsspp/releases/tag/v1.20.4
+mGBA — res/mgba-256.png, tag ufficiale 0.10.5. https://github.com/mgba-emu/mgba/blob/0.10.5/res/mgba-256.png
+Mesen — icona applicazione, tag ufficiale 2.1.1. https://github.com/SourMesen/Mesen2/blob/2.1.1/Linux/appimage/Mesen.48x48.png
+Snes9x — icona del progetto, tag ufficiale 1.63. https://github.com/snes9xgit/snes9x/blob/1.63/gtk/data/snes9x_256x256.png
+Mupen64Plus — logo del team, copyright Tillin9 2008, CC BY-SA 3.0. Immagine originale.
+https://github.com/mupen64plus/mupen64plus-ui-python/blob/7e2d14c70212695f579417964e80516395fa795b/LICENSES
+https://creativecommons.org/licenses/by-sa/3.0/
+melonDS — icona del progetto, tag ufficiale 1.1. https://github.com/melonDS-emu/melonDS/blob/1.1/res/icon/melon_256x256.png
+DuckStation — resources/images/duck.png dal pacchetto ufficiale v0.1-12777. https://github.com/stenzek/duckstation
+Flycast — icona Windows dal pacchetto Flycast 2.7. https://github.com/flyinghead/flycast/releases/tag/v2.7
+xemu — icona Windows dal pacchetto xemu 0.8.139. https://github.com/xemu-project/xemu/releases/tag/v0.8.139
+Xenia Canary — icona Windows dal pacchetto xenia_canary_windows.7z. https://github.com/xenia-canary/xenia-canary
+MAME — risorsa icona Windows nel pacchetto MAME 0.289. https://www.mamedev.org/release.html

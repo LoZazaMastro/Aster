@@ -1,0 +1,40 @@
+.music-source-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, clamp(6rem, 15vw, 15rem)));
+  gap: clamp(.85rem, 2vw, 2rem);
+  align-items: start;
+  padding-block: .85rem 1.5rem;
+}
+
+.music-source-card {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+}
+
+.music-source-card .app-tile-frame {
+  color: #fff;
+  background: linear-gradient(145deg, var(--source-top), var(--source-bottom));
+}
+
+.music-source-card .app-tile-frame svg {
+  width: 39%;
+  height: 39%;
+}
+
+.music-source-card .app-tile-name {
+  display: block;
+  font-size: max(13px, 1.15rem);
+  white-space: normal;
+}
+
+.music-source-local { --source-top: #3c587a; --source-bottom: #202c47; }
+.music-source-spotify { --source-top: #207745; --source-bottom: #103929; }
+.music-source-youtubeMusic { --source-top: #a64249; --source-bottom: #512333; }
+
+.aster-light .music-source-card.is-focused .app-tile-frame {
+  box-shadow: 0 0 0 .18rem var(--aster-focus-ink);
+}

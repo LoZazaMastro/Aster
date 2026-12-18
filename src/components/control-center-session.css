@@ -1,0 +1,30 @@
+.cc-widget-activity { isolation: isolate; }
+.cc-widget-activity .cc-card-heading { position: relative; z-index: 1; }
+.cc-widget-activity .cc-widget-controls { flex: 1; display: flex; flex-direction: column; }
+.cc-session-preview { flex: 1; display: grid; align-content: end; gap: .45rem; }
+.cc-session-preview > b, .cc-session-caption > b { font-size: clamp(calc(14 * var(--shell-px)), 1.5rem, 25px); line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Recent games turn like the News widget: the captions of two pages share one cell while they cross. */
+.cc-session-captions { display: grid; min-width: 0; }
+.cc-session-caption { grid-area: 1 / 1; display: grid; gap: .45rem; min-width: 0; }
+/* The picture follows the widget's own corner: same shape (squircle where supported), radius minus the 1px border. */
+.cc-session-backdrop { position: absolute; inset: 0; z-index: -1; overflow: hidden; border-radius: calc(var(--cc-widget-radius) - 1px); corner-shape: var(--ui-corner); pointer-events: none; }
+.cc-session-backdrop img { width: 100%; height: 100%; object-fit: cover; }
+/* A turning picture is a few pixels taller than the card: its rise never uncovers an edge. */
+.cc-session-backdrop .cc-carousel-picture { position: absolute; inset: calc(-1 * var(--cc-carousel-shift, 8px)) 0; display: block; }
+.cc-session-backdrop .cc-carousel-picture img { display: block; opacity: 0; transition: opacity .18s ease; }
+.cc-session-backdrop .cc-carousel-picture img.is-loaded { opacity: 1; }
+.cc-session-backdrop::after { content: ""; position: absolute; inset: 0; z-index: 2; background: linear-gradient(160deg, color-mix(in srgb, var(--bg) 82%, transparent), color-mix(in srgb, var(--bg) 38%, transparent) 55%, var(--bg)); }
+.cc-session-summary, .cc-session-time, .cc-session-unlocked { display: flex; align-items: center; gap: .45em; font-variant-numeric: tabular-nums; }
+.cc-session-summary { gap: 1em; }
+.cc-session-unlocked svg { width: 1.15em; height: 1.15em; }
+
+
+.cc-session-page { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: max(10px, 1.2rem); }
+.cc-workspace:has(.cc-session-page) { scrollbar-width: none; }
+.cc-session-page > h2 { margin: 0; color: var(--ink); font-size: clamp(27px, 4vw, 55px); line-height: 1.07; letter-spacing: -.048em; }
+.cc-session-empty > p { margin: .1rem 0; color: var(--ink-2); font-size: max(14px, 1.45rem); }
+
+
+@media (prefers-reduced-motion: reduce) {
+  .cc-session-backdrop .cc-carousel-picture img { transition: none; }
+}

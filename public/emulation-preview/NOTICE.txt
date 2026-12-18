@@ -1,0 +1,8 @@
+Aster graphics preview screenshot
+
+Warzone 2100 1.10 (warzone-2100.jpg)
+Screenshot supplied by Bayo. Game by Pumpkin Studios and Pivotal Games, published by Eidos Interactive.
+The screenshot is available under GNU General Public License, version 2 or later.
+Screenshot, full attribution and license: https://commons.wikimedia.org/wiki/File:Warzone_2100_-_base.jpg
+Game source and art release: https://github.com/Warzone2100/warzone2100/blob/master/COPYING.ORIGRELEASE
+The downloaded file is unmodified. The display effects are illustrative.

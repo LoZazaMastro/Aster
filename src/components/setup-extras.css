@@ -1,0 +1,468 @@
+.setup-step:is(.is-music, .is-streaming, .is-discord, .is-weather, .is-artwork, .is-iidb, .is-retroAchievements) {
+  display: grid;
+  place-items: center;
+  padding: clamp(70px, 10rem, 180px) max(20px, var(--pad-x)) max(54px, 6.7rem);
+  overflow: auto;
+}
+.setup-extra {
+  --extra-surface: #1d2230;
+  --extra-line: #525a6b;
+  --extra-status: #8ce1a5;
+  width: min(100%, 88rem);
+  display: grid;
+  gap: clamp(12px, 1.4rem, 28px);
+}
+.setup-extra-heading { display: grid; gap: .65rem; }
+.setup-extra-heading h1 {
+  margin: 0;
+  font-size: clamp(29px, 5rem, 86px);
+  font-weight: 650;
+  line-height: 1.04;
+  letter-spacing: -.052em;
+}
+.setup-extra-heading p {
+  margin: 0;
+  line-height: 1.45;
+  color: var(--ink-2);
+  font-size: clamp(13px, 1.35rem, 23px);
+}
+.setup-extra-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 30rem);
+  gap: clamp(8px, 1.05rem, 18px);
+}
+.setup-extra-music .setup-extra-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.setup-extra-saved {
+  display: flex;
+  gap: .4rem;
+  align-items: center;
+  color: var(--extra-status);
+  font-size: max(10px, .98rem);
+  font-weight: 620;
+}
+.setup-extra-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem 1.15rem; }
+.setup-extra-status { margin: 0; font-size: max(12px, 1.08rem); color: var(--ink-2); }
+.setup-extra-status.is-error { color: var(--bad); }
+.setup-extra-artwork .setup-extra-heading p { max-width: 58rem; min-height: 2lh; }
+.setup-artwork-form .setup-extra-saved:empty { visibility: hidden; }
+.setup-artwork-form .setup-extra-saved { min-height: 1lh; }
+/* Same frame as the Stremio mark (setup-streaming.css): the two steps follow each other. The Discord
+   glyph is wider than tall, so it takes the full width and centres in the square. */
+.setup-extra .setup-discord-mark { display: grid; place-items: center; color: var(--ink); }
+.setup-extra .setup-discord-mark .aster-icon { width: 100%; height: 100%; }
+/* Both logos in the same frame: same width, same height, centred in it, so title and text start
+   at the same place on the two steps. */
+.setup-extra-artwork .setup-extra-heading > .setup-artwork-logo {
+  --artwork-mark-width: clamp(150px, 19rem, 248px);
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  width: var(--artwork-mark-width);
+  height: calc(var(--artwork-mark-width) / 2.1);
+  margin-bottom: .6rem;
+}
+.setup-artwork-logo > :is(.setup-artwork-illustration, .iidb-logo, .setup-retro-logo) {
+  width: 100%; height: 100%; max-width: none; aspect-ratio: auto;
+}
+.setup-artwork-illustration {
+  background: currentColor;
+  mask: url("../assets/steamgriddb.svg") center / contain no-repeat;
+}
+.setup-retro-logo {
+  background: currentColor;
+  mask: url("../assets/retroachievements-gray.webp") center / 86% auto no-repeat;
+}
+.setup-input-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  width: min(100%, 50rem);
+  gap: .65rem 1.55rem;
+  margin-block: .55rem .65rem;
+}
+.setup-input-label { font-size: max(13px, 1.22rem); font-weight: 650; color: var(--ink-2); }
+.setup-input-field { min-width: 0; position: relative; }
+.setup-input-icon {
+  position: absolute;
+  inset-inline-start: 1.15rem;
+  top: 50%;
+  width: max(14px, 1.6rem);
+  aspect-ratio: 1;
+  transform: translateY(-50%);
+  color: var(--ink-2);
+  pointer-events: none;
+}
+.setup-artwork-key-icon { background: currentColor; mask: url("../assets/shortcuts/key.svg") center / contain no-repeat; }
+.setup-input-row .setup-input { width: 100%; min-width: 0; padding-inline-start: max(36px, 3.6rem); caret-color: var(--ink); }
+.setup-input-row .setup-input::placeholder { color: var(--ink-3); }
+.setup-input-row .setup-input:not(.setup-news-select):is(.is-focused, :focus),
+html:not([data-pointer-navigation]) .setup-news-region-row .setup-news-select.is-focused,
+html[data-pointer-navigation] .setup-news-region-row .setup-news-select:not([aria-expanded="true"]):hover {
+  outline: none;
+  box-shadow: 0 0 0 .18rem var(--accent), var(--aster-focus-halo);
+}
+.setup-input-row .setup-input.setup-news-select:focus { outline: none; }
+/* With the mouse, only the select under the pointer is lit: a picker that just closed keeps DOM focus
+   (so the pad can carry on from it) but must not keep the ring once the pointer has left it. */
+html[data-pointer-navigation] .setup-input-row .setup-input.setup-news-select:focus:not(:hover) {
+  border-color: var(--stroke);
+  box-shadow: none;
+}
+.aster-light [data-preference-picker] .setup-input.setup-news-select:focus:not(.is-focused):not(:hover) { border-color: #8999b5; }
+.setup-artwork-form.setup-input-row { grid-template-columns: minmax(0, clamp(15rem, 29vw, 33rem)) auto; width: min(100%, 82rem); }
+.setup-artwork-form .setup-input-label { grid-column: 1 / -1; }
+.setup-artwork-commands { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1.9rem; translate: 0 .2rem; }
+.setup-artwork-form .setup-extra-saved { grid-column: 1 / -1; margin: 0; }
+.setup-extra-artwork .setup-extra-actions { justify-content: flex-start; width: min(100%, 82rem); }
+.aster-modal.aster-artwork-settings {
+  display: grid;
+  place-items: center;
+  padding: clamp(70px, 10rem, 180px) max(20px, var(--pad-x)) max(54px, 6.7rem);
+  overflow: auto;
+}
+@media (max-width: 700px) {
+  .setup-artwork-form.setup-input-row { grid-template-columns: minmax(0, 1fr); }
+}
+.aster-light .setup.has-extra { background: #e9eef7; }
+.aster-light .setup.has-extra .setup-shade {
+  background: linear-gradient(90deg, #e9eef7f2, #e9eef7df 64%, #e9eef7b3);
+}
+.aster-light .setup-extra {
+  --extra-surface: #f9fbff;
+  --extra-line: #9caac0;
+  --extra-status: #21643e;
+}
+@media (max-width: 920px) {
+  .setup.has-extra .setup-steps { gap: max(8px, 1.05rem); }
+}
+@media (max-width: 630px) {
+  .setup.has-extra .setup-steps li { display: none; }
+  .setup.has-extra .setup-steps li.is-current { display: list-item; font-size: 12px; }
+  .setup-extra-music .setup-extra-cards { grid-template-columns: 1fr; }
+}
+
+@property --setup-fade-accent { syntax: "<color>"; inherits: true; initial-value: #FFCF12; }
+@property --setup-fade-base { syntax: "<color>"; inherits: true; initial-value: #05060a; }
+@property --setup-fade-ink { syntax: "<color>"; inherits: true; initial-value: #fff; }
+@property --setup-fade-secondary { syntax: "<color>"; inherits: true; initial-value: rgb(255 255 255 / .74); }
+@property --setup-fade-muted { syntax: "<color>"; inherits: true; initial-value: rgb(255 255 255 / .60); }
+@property --setup-ambient { syntax: "<percentage>"; inherits: true; initial-value: 33%; }
+
+.app .setup {
+  --setup-fade-time: .34s;
+  --setup-fade-curve: cubic-bezier(.22, .61, .36, 1);
+  --setup-fade-accent: var(--setup-accent, #FFCF12);
+  --accent: var(--setup-fade-accent);
+  --glow: color-mix(in srgb, var(--setup-fade-accent) 70%, transparent);
+  --aster-focus-halo: 0 0 1.1rem color-mix(in srgb, var(--accent) 43%, transparent);
+  transition:
+    --setup-fade-accent var(--setup-fade-time) var(--setup-fade-curve),
+    --setup-fade-base var(--setup-fade-time) var(--setup-fade-curve),
+    --setup-fade-ink var(--setup-fade-time) var(--setup-fade-curve),
+    --setup-fade-secondary var(--setup-fade-time) var(--setup-fade-curve),
+    --setup-fade-muted var(--setup-fade-time) var(--setup-fade-curve),
+    --setup-ambient var(--setup-fade-time) var(--setup-fade-curve);
+}
+
+.setup-step.is-appearance {
+  display: grid;
+  place-items: center;
+  padding: clamp(60px, 9rem, 170px) max(20px, var(--pad-x)) max(54px, 6.7rem);
+  overflow: auto;
+}
+
+.setup .setup-bg { isolation: isolate; }
+.setup .setup-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 61% 60% at 98% -4%,
+    color-mix(in srgb, var(--setup-fade-accent) var(--setup-ambient), transparent), transparent 72%);
+  pointer-events: none;
+}
+.aster-light .setup, .setup.setup-preview-light { --setup-ambient: 38%; }
+.setup.setup-preview-dark { --setup-ambient: 33%; }
+
+.setup.is-appearance {
+  --bg: var(--setup-fade-base);
+  --ink: var(--setup-fade-ink);
+  --ink-2: var(--setup-fade-secondary);
+  --ink-3: var(--setup-fade-muted);
+  background: var(--bg);
+  color: var(--ink);
+}
+.setup.setup-preview-light {
+  --setup-fade-base: #e9eef7;
+  --setup-fade-ink: #172034;
+  --setup-fade-secondary: #38475f;
+  --setup-fade-muted: #4c5b74;
+}
+.setup.is-appearance .setup-shade {
+  background:
+    linear-gradient(90deg,
+      color-mix(in srgb, var(--bg) 94%, transparent),
+      color-mix(in srgb, var(--bg) 60%, transparent) 45%,
+      color-mix(in srgb, var(--bg) 25%, transparent)),
+    linear-gradient(0deg, var(--bg),
+      color-mix(in srgb, var(--bg) 85%, transparent) 28%, transparent 58%);
+}
+
+.app.aster-light:has(.setup.setup-preview-dark):has(> .hintbar)::after { content: none; }
+
+.setup-appearance {
+  --appearance-surface: #182130;
+  --appearance-line: #52617b;
+  --appearance-selected: #b7c6de;
+  width: min(100%, 68rem);
+  display: grid;
+  gap: clamp(12px, 1.65rem, 27px);
+  margin-inline: auto;
+}
+.setup-preview-light .setup-appearance {
+  --appearance-surface: #f7f9fd;
+  --appearance-line: #8e9db7;
+  --appearance-selected: #344769;
+}
+.setup-appearance-heading { display: grid; gap: .45rem; }
+.setup-appearance-heading h1 {
+  margin: 0;
+  color: var(--ink);
+  font-size: clamp(29px, 4.75rem, 81px);
+  font-weight: 650;
+  line-height: 1.05;
+  letter-spacing: -.05em;
+}
+.setup-appearance-heading p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: clamp(13px, 1.32rem, 21px);
+  line-height: 1.42;
+}
+
+.setup-theme-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(8px, 1.1rem, 20px);
+  margin-top: clamp(7px, 1.15rem, 20px);
+}
+.setup-theme-option {
+  display: grid;
+  min-width: 0;
+  gap: .6rem;
+  padding: clamp(7px, .85rem, 15px);
+  border: 1px solid var(--appearance-line);
+  border-radius: clamp(10px, 1.15rem, 19px);
+  color: var(--ink);
+  background: var(--appearance-surface);
+  text-align: start;
+  font-size: max(13px, 1.15rem);
+  font-weight: 620;
+}
+.setup-theme-option[aria-pressed="true"] { border-color: var(--appearance-selected); }
+.setup-theme-preview {
+  --preview-base: #111827;
+  --preview-surface: #273249;
+  --preview-ink: #cfd9ed;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: clamp(3px, .5rem, 8px);
+  height: clamp(60px, 13vh, 132px);
+  min-width: 0;
+  padding: clamp(6px, .8rem, 14px);
+  border: 1px solid color-mix(in srgb, var(--preview-ink) 26%, transparent);
+  border-radius: .65rem;
+  background: var(--preview-base);
+  overflow: hidden;
+}
+.setup-theme-option[data-theme="light"] .setup-theme-preview {
+  --preview-base: #e9eef7;
+  --preview-surface: #d1dcee;
+  --preview-ink: #33445f;
+}
+.setup-theme-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: max(3px, .48rem);
+}
+.setup-theme-preview-bar i {
+  width: 9%;
+  height: max(3px, .4rem);
+  border-radius: .16rem;
+  background: color-mix(in srgb, var(--preview-ink) 47%, transparent);
+}
+.setup-theme-preview-bar i:first-child { width: 15%; background: var(--setup-fade-accent); }
+.setup-theme-preview-hero {
+  display: block;
+  border-radius: .38rem;
+  background: radial-gradient(ellipse at 86% 8%,
+    color-mix(in srgb, var(--setup-fade-accent) 52%, var(--preview-surface)), var(--preview-surface) 74%);
+}
+.setup-theme-preview-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: max(3px, .36rem); }
+.setup-theme-preview-row i { display: block; height: max(5px, .73rem); border-radius: .2rem; background: var(--preview-surface); }
+
+.setup-accent-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: clamp(15px, 1.8rem, 28px) clamp(8px, 1.15rem, 18px);
+  margin-top: calc(clamp(10px, 1.4rem, 23px) + max(8px, .8rem));
+}
+.setup-appearance-accent-label {
+  flex-basis: 100%;
+  color: var(--ink);
+  font-size: max(16px, 1.85rem);
+  font-weight: 620;
+}
+.setup-accent-option {
+  width: clamp(40px, 4.8vw, 64px);
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--setup-swatch, #FFCF12);
+}
+.setup-accent-option[aria-pressed="true"] {
+  outline: 2px solid var(--setup-fade-accent);
+  outline-offset: 3px;
+}
+.setup-accent-option.is-automatic {
+  background: conic-gradient(from -32deg, #f35783, #a46ff1 17%, #4f84fe 32%, #21cbbc 48%, #78d354 65%, #ffd347 82%, #f35783);
+}
+.setup-auto-accent { position: relative; display: inline-flex; min-width: 0; }
+.setup-accent-tooltip {
+  position: absolute;
+  z-index: 2;
+  inset-block-end: calc(100% + max(20px, 1.4rem));
+  inset-inline-start: 0;
+  width: max-content;
+  max-width: min(18.5rem, 44vw);
+  padding: .75rem .98rem;
+  border: 1px solid var(--appearance-line);
+  border-radius: .55rem;
+  background: var(--appearance-surface);
+  color: var(--ink);
+  box-shadow: 0 .3rem 1rem #0003;
+  font-size: max(11px, .9rem);
+  line-height: 1.4;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .14s ease;
+}
+.setup-auto-accent:has(.setup-accent-option:is(:hover, .is-focused, :focus-visible)) .setup-accent-tooltip { opacity: 1; }
+.setup-appearance-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .65rem;
+  margin-top: clamp(18px, 2.1rem, 35px);
+}
+.setup-action.setup-text-action {
+  font-size: max(16px, 2.5rem);
+  font-weight: 600;
+  letter-spacing: -.02em;
+}
+.setup-appearance :is(.setup-theme-option, .setup-accent-option) {
+  transition: background-color var(--setup-fade-time), border-color var(--setup-fade-time), box-shadow var(--setup-fade-time);
+}
+.setup-appearance :is(.setup-theme-option, .setup-accent-option):is(:hover, .is-focused, :focus-visible) {
+  outline: 2px solid var(--setup-fade-accent);
+  outline-offset: -1px;
+  box-shadow: var(--aster-focus-halo);
+}
+.setup-appearance .setup-accent-option:is(:hover, .is-focused, :focus-visible) {
+  outline-width: 3px;
+  outline-offset: 3px;
+}
+@media (max-height: 520px), (max-width: 660px) {
+  .setup-appearance { gap: .8rem; }
+  .setup-accent-options { margin-top: 16px; }
+  .setup-theme-preview { height: clamp(52px, 12vh, 72px); }
+}
+@media (max-width: 500px) {
+  .setup-accent-options {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    justify-items: start;
+  }
+  .setup-appearance-accent-label { grid-column: 1 / -1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app .setup { --setup-fade-time: 0s; }
+  .setup-accent-tooltip { transition: none; }
+}
+
+
+/* SteamGridDB and iiDB: their own logo instead of Aster, on the same centred column as the other
+   steps (Stremio, Discord, the guided ones): logo, title, line, the key field across the column
+   with its label over it and its two helpers under it, Continue. */
+.setup-step:is(.is-artwork, .is-iidb, .is-retroAchievements) .setup-extra-artwork {
+  width: min(100%, 46rem);
+  justify-items: center;
+  text-align: center;
+  gap: var(--ui-space-8);
+}
+.setup-step:is(.is-artwork, .is-iidb, .is-retroAchievements) .setup-extra-artwork .setup-extra-heading { justify-items: center; }
+.setup-step:is(.is-artwork, .is-iidb, .is-retroAchievements) .setup-extra-artwork .setup-extra-heading p { max-width: 40rem; min-height: 2lh; text-wrap: pretty; }
+.setup-step:is(.is-artwork, .is-iidb, .is-retroAchievements) .setup-artwork-form.setup-input-row {
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  margin: 0;
+  text-align: start;
+}
+.setup-step:is(.is-artwork, .is-iidb, .is-retroAchievements) .setup-artwork-commands { justify-self: center; translate: none; gap: var(--ui-space-2) var(--ui-space-8); }
+.setup .setup-artwork-form .setup-artwork-commands.setup-credential-commands {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  justify-items: center;
+  gap: var(--ui-space-1) var(--ui-space-3);
+}
+.setup-credential-commands > .setup-action {
+  max-width: 100%;
+  justify-content: center;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.setup-credential-commands > [data-extra-action="disconnect"] { grid-column: 1 / -1; }
+.setup-step:is(.is-artwork, .is-iidb, .is-retroAchievements) .setup-artwork-form .setup-extra-saved { justify-self: center; }
+.setup-step:is(.is-artwork, .is-iidb, .is-retroAchievements) .setup-extra-artwork .setup-extra-actions { justify-content: center; width: auto; }
+
+.setup-retro-fields {
+  display: grid;
+  gap: var(--ui-space-2);
+}
+.setup-retro-fields .setup-input-row {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--ui-space-1);
+  margin: 0;
+  width: 100%;
+}
+.setup-retro-fields .setup-input-label { align-self: end; overflow-wrap: anywhere; }
+.setup-extra-retro .setup-retro-fields .setup-input { padding-block: .7rem; }
+.setup-extra-retro .setup-cover-note { max-inline-size: 100%; margin: 0; }
+.setup .setup-extra-retro .setup-artwork-commands.setup-credential-commands {
+  grid-template-columns: repeat(2, minmax(0, max-content));
+  justify-content: center;
+  column-gap: var(--ui-space-3);
+}
+.setup-step.is-retroAchievements .setup-extra-retro { gap: var(--ui-space-5); }
+.setup-step.is-retroAchievements { padding-block: var(--ui-topbar-height) var(--ui-hintbar-height); }
+.setup-step:is(.is-retroAchievements, .is-streaming, .is-discord) { align-items: safe center; }
+@media (max-width: 580px) {
+  .setup-step.is-retroAchievements {
+    scroll-padding-block: var(--ui-topbar-height) var(--ui-hintbar-height);
+  }
+  .setup-step.is-retroAchievements .setup-extra-retro { width: min(100%, 330px); }
+  .setup-step.is-retroAchievements .setup-extra-retro .setup-extra-heading p { max-width: 100%; }
+  .setup-step.is-retroAchievements .setup-extra-heading > .setup-artwork-logo { --artwork-mark-width: clamp(112px, 16rem, 180px); }
+  .setup-extra-retro .setup-retro-fields .setup-input {
+    min-block-size: 36px;
+    font-size: max(14px, 1.5rem);
+  }
+  .setup-extra-retro .setup-artwork-commands .setup-action {
+    min-block-size: 32px;
+    font-size: max(12px, 1.5rem);
+  }
+  .setup-extra-retro .setup-cover-note { font-size: max(12px, 1rem); }
+}

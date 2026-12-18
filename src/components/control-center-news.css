@@ -1,0 +1,222 @@
+.cc-fullscreen .cc.cc-news-expanded {
+  padding: clamp(18px, 2.4rem, 40px) max(22px, 4.5rem) max(15px, 2.15rem);
+  gap: .85rem;
+}
+.cc-news-workspace:has(.cc-news-screen) {
+  display: flex;
+  padding: 0;
+  overflow: visible;
+}
+.cc-news-screen {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: .75rem;
+}
+.news-tab-view .cc-news-screen { grid-template-rows: minmax(0, 1fr); gap: 0; }
+.cc-news-head {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(12px, 1.8rem, 30px);
+  padding-inline: 3px;
+}
+.cc-news-head .filter-rail { min-width: 0; width: 100%; }
+.cc-news-scroll-frame {
+  --news-focus-inline: 5.25rem;
+  --news-focus-top: 5.25rem;
+  /* Give the focus animation room outside the grid without moving the cards. */
+  margin-inline: calc(-1 * var(--news-focus-inline));
+  margin-block-start: calc(-1 * var(--news-focus-top));
+}
+.news-tab-view .cc-news-scroll-frame { --news-focus-top: 1.25rem; }
+/* The button stays in the grid, so moving the stick never changes the scroll
+   target or hit area. Only its artwork and halo can rise above the ribbon.
+   Scope each anchor to its button during overlapping returns. */
+@supports (anchor-scope: --news-card) {
+  .view.is-active:has(> .news-tab-view .cc-news-tile[data-lean-glow]) {
+    z-index: 25;
+    pointer-events: none;
+    & .cc-news-scroll { mask-image: none; pointer-events: auto; }
+    & .cc-news-tile[data-lean-glow] {
+      anchor-name: --news-card;
+      anchor-scope: --news-card;
+      z-index: 2;
+    }
+    & .cc-news-tile.is-focused { z-index: 3; }
+    & .cc-news-tile[data-lean-glow]::before,
+    & .cc-news-card-frame[data-lean] {
+      position: fixed;
+      position-anchor: --news-card;
+      position-visibility: anchors-visible;
+      inset: anchor(top) auto auto anchor(left);
+      width: anchor-size(width);
+      height: anchor-size(height);
+      pointer-events: none;
+    }
+    /* A mask on the viewport would also hide the fixed artwork. Keep the
+       edge fades above the other stories and below the one being tilted. */
+    & .cc-news-scroll-frame:has(> .has-before)::before,
+    & .cc-news-scroll-frame:has(> .has-after)::after {
+      content: "";
+      position: absolute;
+      z-index: 1;
+      inset-inline: 0;
+      pointer-events: none;
+    }
+    & .cc-news-scroll-frame::before {
+      top: 0;
+      height: calc(var(--news-focus-top) + .95rem);
+      background: linear-gradient(var(--ui-canvas) var(--news-focus-top), transparent);
+    }
+    & .cc-news-scroll-frame::after {
+      bottom: 0;
+      height: .95rem;
+      background: linear-gradient(transparent, var(--ui-canvas));
+    }
+  }
+}
+.cc-news-scroll-frame > .setup-scroll-track { display: none; }
+.cc-news-scroll-frame > .cc-news-scroll {
+  min-height: 0;
+  overscroll-behavior: contain;
+  scroll-padding: 5px;
+  padding: 5px 5px max(.65rem, 8vh);
+  padding-block-start: calc(5px + var(--news-focus-top));
+  padding-inline: calc(5px + var(--news-focus-inline));
+  overflow-x: hidden;
+}
+.cc-news-scroll-frame.is-panel-list > .cc-news-scroll:is(.has-before, .has-after) {
+  padding-inline-end: calc(max(18px, 1.65rem) + var(--news-focus-inline));
+}
+.cc-news-scroll-frame > .cc-news-scroll.has-before {
+  mask-image: linear-gradient(to bottom, transparent var(--news-focus-top),
+    #000 calc(var(--news-focus-top) + .95rem),
+    #000 calc(100% - .95rem), var(--setup-scroll-after, #000));
+}
+.cc-news-wall {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-flow: row dense;
+  grid-auto-rows: clamp(104px, 21vh, 240px);
+  gap: clamp(7px, .95vw, 16px);
+}
+.cc-news-tile {
+  isolation: isolate;
+  position: relative;
+  display: block;
+  min-width: 0;
+  grid-column: span var(--news-columns);
+  grid-row: span var(--news-rows);
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  text-align: start;
+  color: var(--ui-ink-1);
+}
+.cc-news-tile::before { inset: 0; aspect-ratio: auto; border-radius: inherit; }
+.cc-news-card-frame.cover-frame {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  isolation: isolate;
+  aspect-ratio: auto;
+  border-radius: inherit;
+  corner-shape: var(--ui-corner);
+  border: 1px solid var(--ui-line);
+  background: var(--ui-surface-1);
+}
+.cc-news-tile:is(.is-focused, :focus-visible) { z-index: 2; }
+.cc-news-tile:is(.is-focused, :focus-visible) .cc-news-card-frame { box-shadow: var(--ui-focus), var(--ui-elev-2); }
+.cc-news-card-frame > :is(.cover-gloss, .cover-shine) { z-index: 1; }
+.cc-news-tile:has(.cc-news-tile-image.is-loaded) { color: #f4f4f1; }
+.cc-news-card-frame:has(.cc-news-tile-image.is-loaded)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(0deg, rgb(11 11 12 / .96), rgb(11 11 12 / .79) 26%, rgb(11 11 12 / .25) 66%, rgb(11 11 12 / .06));
+  pointer-events: none;
+  z-index: -1;
+}
+.cc-news-tile-image {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 25%;
+  /* Pictures found later (article pages read in the background) fade in over the card, never pop. */
+  transition: opacity .45s ease-out;
+  opacity: 0;
+}
+.cc-news-tile-image.is-loaded { opacity: 1; }
+.cc-news-story {
+  display: grid;
+  gap: .32rem;
+  padding: clamp(8px, 1.05rem, 19px);
+  width: 100%;
+}
+.cc-news-tile:has(.cc-news-tile-image.is-loaded) .cc-news-story { text-shadow: 0 1px 5px #000c; }
+.cc-news-tile.is-lead .cc-news-story { padding: clamp(14px, 1.75rem, 32px); }
+.cc-news-story strong {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: clamp(13px, 1.48rem, 25px);
+  font-weight: 650;
+  line-height: 1.2;
+}
+.cc-news-tile.is-lead .cc-news-story strong {
+  -webkit-line-clamp: 3;
+  font-size: clamp(18px, 2.6rem, 42px);
+  line-height: 1.12;
+}
+/* No picture to keep clear of: the headline takes the room instead of ending in dots. */
+.cc-news-tile.is-plain .cc-news-story strong { -webkit-line-clamp: 4; }
+.cc-news-tile.is-plain.is-lead .cc-news-story strong { -webkit-line-clamp: 5; }
+.cc-news-story > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-size: clamp(10px, 1.02rem, 18px);
+}
+.cc-news-tile:has(.cc-news-tile-image.is-loaded) .cc-news-story > span { color: rgb(244 244 241 / .78); }
+.cc-news-wall[data-count="1"] .cc-news-tile { grid-column: 1 / -1; }
+.cc-news-wall[data-count="2"] .cc-news-tile { grid-column: span 6; grid-row: span 2; }
+.cc-news-wall[data-count="3"] .cc-news-tile:not(:first-child),
+.cc-news-wall[data-count="4"] .cc-news-tile:last-child { grid-column: span 6; }
+.cc-news-workspace .cc-news-reader .cc-news-photo { height: clamp(120px, 32vh, 21rem); }
+.cc-news-workspace .cc-news-reader > p { max-width: 78ch; }
+.cc-news-board-status {
+  margin: 0;
+  min-height: 40%;
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+  font-size: max(14px, 1.45rem);
+}
+/* Waiting with nothing saved yet: Aster in the middle of the free space, not a line of text. */
+.cc-news-board-status.is-page { min-height: calc(100vh - 22rem); }
+.cc-news-board-status.is-waiting .aster-loader { color: var(--ui-ink-1); }
+@media (prefers-reduced-motion: reduce) {
+  .cc-news-tile-image, .cc-news-card-frame, .cc-news-card-frame .cover-gloss { transition: none; }
+  .cc-news-tile .cc-news-card-frame, .cc-news-tile .cc-news-card-frame .cover-shine { animation: none !important; }
+}
+html[data-fast-navigation] .cc-news-tile .cc-news-card-frame,
+html[data-fast-navigation] .cc-news-tile .cc-news-card-frame .cover-shine { animation: none !important; }
+@media (max-width: 680px) {
+  .cc-news-wall {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: clamp(96px, 24vh, 170px);
+  }
+  .cc-news-wall .cc-news-tile { grid-column: span 1; grid-row: span 1; }
+  .cc-news-wall .cc-news-tile.is-lead { grid-column: 1 / -1; grid-row: span 2; }
+  .cc-news-wall[data-count] .cc-news-tile:not(.is-lead) { grid-column: span 1; grid-row: span 1; }
+}

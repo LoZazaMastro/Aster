@@ -1,0 +1,769 @@
+/* Discord tab: Discord's columns in Aster's materials. Tints are drawn from the ink, so the same
+   rules read on the dark and the light theme; the accent marks focus and the selected server only. */
+.aster-tab-page.discord-tab {
+  --dc-tint-1: color-mix(in srgb, var(--ui-ink-1) 5%, transparent);
+  --dc-tint-2: color-mix(in srgb, var(--ui-ink-1) 9%, transparent);
+  --dc-tint-3: color-mix(in srgb, var(--ui-ink-1) 14%, transparent);
+  --dc-panel: var(--ui-surface-1);
+  --dc-gap: max(10px, 1rem);
+  --dc-pad: max(10px, 1rem);
+  gap: max(12px, 1.25rem);
+}
+.aster-tab-page.discord-tab:not(.is-embedded):not(:has(.is-login)) { inset-block-start: calc(var(--ui-topbar-height) + .65rem); }
+.discord-tab > .filter-rail { flex: none; }
+:where(.discord-tab) :where(button) { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; text-align: start; cursor: pointer; }
+:where(.discord-tab) :where(h1, h2, h3, p) { margin: 0; }
+
+/* ---- Stage: the columns of each page ---- */
+.dc-stage { flex: 1 1 auto; min-height: 0; display: grid; gap: var(--dc-gap); grid-template-rows: minmax(0, 1fr) auto; row-gap: max(8px, .75rem); }
+.dc-stage.is-dms { grid-template-columns: clamp(250px, 23rem, 30%) minmax(0, 1fr); grid-template-areas: "list chat" "voice chat"; }
+.dc-stage.is-friends { grid-template-columns: minmax(0, 1fr) clamp(250px, 26rem, 34%); grid-template-areas: "list active" "voice active"; }
+.dc-stage.is-servers { grid-template-columns: max(56px, 5.75rem) clamp(220px, 21rem, 26%) minmax(0, 1fr); grid-template-areas: "guilds channels chat" "guilds voice chat"; }
+.dc-stage.is-settings { grid-template-columns: clamp(250px, 23rem, 26%) minmax(0, 1fr) clamp(200px, 22rem, 24%); grid-template-areas: "nav pane help" "voice pane help"; }
+.dc-list-col, .dc-friends-col { grid-area: list; }
+.dc-chat { grid-area: chat; }
+.dc-active-col { grid-area: active; }
+.dc-guilds { grid-area: guilds; }
+.dc-channels { grid-area: channels; }
+.dc-settings-nav { grid-area: nav; }
+.dc-settings-pane { grid-area: pane; }
+.dc-dock { grid-area: voice; display: grid; gap: max(8px, .75rem); min-width: 0; }
+
+.dc-col {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--dc-panel);
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+  animation: dc-enter var(--ui-dur-screen) var(--ui-ease-out) backwards;
+}
+.dc-col + .dc-col, .dc-voice + .dc-col { animation-delay: 40ms; }
+@keyframes dc-enter { from { opacity: 0; translate: 0 .6rem; } }
+@media (prefers-reduced-motion: reduce) { .dc-col { animation: none; } }
+
+.dc-col-label {
+  flex: none;
+  padding: var(--dc-pad) calc(var(--dc-pad) + .5rem) max(6px, .5rem);
+  color: var(--ui-ink-3);
+  font-size: var(--ui-text-eyebrow);
+  font-weight: var(--ui-w-eyebrow);
+  letter-spacing: var(--ui-track-eyebrow);
+  line-height: var(--ui-lh-eyebrow);
+  text-transform: uppercase;
+}
+.dc-col-title {
+  flex: none;
+  padding: var(--dc-pad) calc(var(--dc-pad) + .5rem) max(6px, .6rem);
+  font-size: var(--ui-text-title-3);
+  font-weight: var(--ui-w-title-3);
+  letter-spacing: var(--ui-track-title-3);
+  line-height: var(--ui-lh-title-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Lists scroll inside their column; the padding keeps focus rings clear of the edges and fades. */
+.dc-scroll-frame { flex: 1 1 auto; min-height: 0; }
+.dc-scroll-frame > .dc-scroll { padding: max(4px, .35rem) max(8px, .65rem) max(10px, .9rem); display: flex; flex-direction: column; gap: max(2px, .2rem); }
+.dc-scroll-frame > .dc-scroll:is(.has-before, .has-after) { padding-inline-end: max(14px, 1.4rem); }
+.dc-scroll-frame > :is(.dc-guild-scroll, .dc-settings-list) {
+  --dc-focus-gutter: max(19px, 1.6rem);
+}
+.dc-scroll-frame > .dc-settings-list {
+  /* The scroll viewport expands into the gutter while the rows keep their original position. */
+  margin-inline-start: calc(max(8px, .65rem) - var(--dc-focus-gutter));
+  padding-inline-start: var(--dc-focus-gutter);
+}
+
+/* ---- Rows: direct messages, friends, settings tabs ---- */
+.dc-row {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: max(10px, .9rem);
+  min-height: var(--ui-row-min);
+  padding: max(6px, .55rem) max(8px, .75rem);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  color: var(--ui-ink-2);
+  transition: background-color var(--ui-dur-fast), box-shadow var(--ui-dur-base) var(--ui-ease-out), color var(--ui-dur-fast);
+}
+.dc-row-copy { display: grid; min-width: 0; flex: 1 1 auto; gap: max(1px, .1rem); }
+.dc-row-copy > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui-text-label); font-weight: var(--ui-w-label); letter-spacing: var(--ui-track-label); line-height: var(--ui-lh-label); }
+.dc-row-copy > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: var(--ui-w-caption); line-height: var(--ui-lh-caption); }
+.dc-row[aria-current="true"] { background: var(--dc-tint-2); color: var(--ui-ink-1); }
+.dc-row.is-unread { color: var(--ui-ink-1); }
+.dc-row-mark { flex: none; width: max(14px, 1.1rem); height: max(14px, 1.1rem); color: var(--ui-ink-3); }
+
+/* Focus everywhere in the tab: the accent ring with its halo, on a lifted tint. */
+.discord-tab :is(.dc-row, .dc-channel, .dc-card, .dc-msg, .dc-setting-row, .dc-compose):is(:focus-visible, :focus),
+html[data-pointer-navigation] .discord-tab :is(.dc-row, .dc-channel, .dc-card, .dc-setting-row):not(.is-bone):hover {
+  outline: none;
+  background: var(--dc-tint-3);
+  color: var(--ui-ink-1);
+}
+.discord-tab :is(.dc-row, .dc-channel, .dc-card, .dc-msg, .dc-setting-row, .dc-compose):is(:focus-visible, :focus) { box-shadow: var(--ui-focus); }
+.dc-row.is-bone { pointer-events: none; }
+
+/* Friends: Discord's hairlines between rows and the round message key on the right. */
+.dc-friend { border-radius: var(--ui-radius-md); }
+.dc-friend + .dc-friend::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * max(1px, .1rem)) max(8px, .75rem) auto;
+  height: 1px;
+  background: var(--ui-line);
+  transition: opacity var(--ui-dur-fast);
+}
+.dc-friend:is(:focus, :hover)::before, .dc-friend:is(:focus, :hover) + .dc-friend::before { opacity: 0; }
+.dc-round {
+  flex: none;
+  width: max(34px, 2.75rem);
+  height: max(34px, 2.75rem);
+  padding: max(8px, .72rem);
+  border-radius: 50%;
+  background: var(--ui-surface-3);
+  color: var(--ui-ink-2);
+  display: grid;
+  place-items: center;
+  transition: background-color var(--ui-dur-instant), color var(--ui-dur-instant), scale var(--ui-dur-move) var(--ui-ease-pop);
+}
+.dc-round .aster-loader { height: 100%; }
+.dc-friend:is(:focus-visible, :focus) .dc-round { background: var(--ui-ink-1); color: var(--ui-on-ink); scale: 1.06; }
+
+/* Active now: one card per activity, Discord's right column. */
+.dc-active-col { --dc-panel: var(--ui-surface-1); }
+.dc-cards { display: flex; flex-direction: column; gap: max(8px, .7rem); }
+.dc-card {
+  display: grid;
+  gap: max(8px, .7rem);
+  padding: max(10px, .95rem);
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  background: var(--dc-tint-1);
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+  color: var(--ui-ink-1);
+  transition: background-color var(--ui-dur-fast), box-shadow var(--ui-dur-base) var(--ui-ease-out);
+}
+.dc-card-who { display: flex; align-items: center; gap: max(10px, .9rem); min-width: 0; }
+.dc-card-activity {
+  display: flex;
+  align-items: center;
+  gap: max(8px, .7rem);
+  padding: max(8px, .65rem);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  background: var(--dc-tint-1);
+  color: var(--ui-ink-2);
+  font-size: var(--ui-text-caption);
+  font-weight: 560;
+  min-width: 0;
+}
+.dc-card-activity > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-card-art {
+  flex: none;
+  width: max(30px, 2.5rem);
+  height: max(30px, 2.5rem);
+  padding: max(6px, .5rem);
+  border-radius: var(--ui-radius-sm);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-3);
+  color: var(--ui-ink-2);
+}
+.dc-quiet { display: grid; place-items: center; min-height: 100%; padding-block: 2rem; }
+.dc-quiet .ui-state { max-width: 22rem; text-align: center; }
+
+/* ---- Servers ---- */
+.dc-guilds { background: none; box-shadow: none; }
+.dc-scroll-frame > .dc-guild-scroll {
+  align-items: center;
+  gap: max(8px, .7rem) !important;
+  padding-inline: 0 !important;
+  margin-block-start: calc(max(6px, .5rem) - var(--dc-focus-gutter));
+  padding-block-start: var(--dc-focus-gutter);
+  scroll-padding-block-start: var(--dc-focus-gutter);
+}
+.dc-guild { position: relative; flex: none; width: max(44px, 3.75rem); height: max(44px, 3.75rem); display: grid; place-items: center; border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner); }
+.dc-guild .dc-avatar { --size: 100%; width: 100%; height: 100%; }
+.dc-guild .dc-avatar-initials { font-size: max(12px, 1rem); }
+.dc-guild .dc-avatar-face { transition: border-radius var(--ui-dur-move) var(--ui-ease-out), box-shadow var(--ui-dur-base) var(--ui-ease-out); }
+.dc-guild .dc-badge { --dc-panel: var(--ui-canvas); top: auto; bottom: -8%; right: -10%; }
+/* A server with something unread: a short bar at the left edge, as Discord's white one. */
+.dc-guild-pill {
+  position: absolute;
+  left: calc(-1 * max(8px, .9rem));
+  top: 50%;
+  width: max(4px, .32rem);
+  height: 0;
+  border-radius: 0 var(--ui-radius-pill) var(--ui-radius-pill) 0;
+  background: var(--ui-accent);
+  box-shadow: 0 0 .8rem var(--ui-accent-glow);
+  translate: 0 -50%;
+  transition: height var(--ui-dur-move) var(--ui-ease-out);
+}
+/* The open server needs no bar: its outline already says so. The bar stays for unread servers only. */
+/* The servers' scroll bar sits halfway between the icons and the panel on their right. */
+.dc-guilds { overflow: visible; }
+.dc-guilds .setup-scroll-track { inset-inline-end: calc(.155rem - var(--dc-gap) / 2); }
+.dc-guild:is(:focus, :focus-visible) { outline: none; }
+.dc-guild:is(:focus, :focus-visible) .dc-avatar-face,
+html[data-pointer-navigation] .dc-guild:hover .dc-avatar-face { box-shadow: var(--ui-focus); }
+.dc-guild:not([aria-current="true"]) .dc-avatar-face { filter: saturate(.85); }
+.dc-guild-bone.spotify-bone { flex: none; width: max(44px, 3.75rem); height: max(44px, 3.75rem); border-radius: var(--ui-radius-md); }
+
+.dc-server-name { border-bottom: 1px solid var(--ui-line); padding-bottom: max(10px, .9rem); margin-bottom: max(4px, .3rem); }
+.dc-group { display: flex; flex-direction: column; gap: max(2px, .15rem); }
+.dc-group + .dc-group { margin-top: max(12px, 1.1rem); }
+.dc-group-label {
+  padding: max(6px, .5rem) max(8px, .75rem) max(4px, .3rem);
+  color: var(--ui-ink-3);
+  font-size: var(--ui-text-eyebrow);
+  font-weight: var(--ui-w-eyebrow);
+  letter-spacing: var(--ui-track-eyebrow);
+  text-transform: uppercase;
+}
+.dc-channel {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: max(8px, .65rem);
+  width: 100%;
+  min-height: max(36px, 3rem);
+  padding: 0 max(8px, .75rem);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  color: var(--ui-ink-3);
+  font-size: var(--ui-text-label);
+  font-weight: 560;
+  transition: background-color var(--ui-dur-fast), box-shadow var(--ui-dur-base) var(--ui-ease-out), color var(--ui-dur-fast);
+}
+.dc-channel[aria-current="true"] { background: var(--dc-tint-2); color: var(--ui-ink-1); }
+.dc-channel-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-hash { flex: none; width: max(16px, 1.35rem); text-align: center; color: var(--ui-ink-3); font-size: 1.3em; font-weight: 500; line-height: 1; }
+.dc-channel-icon { flex: none; width: max(16px, 1.35rem); height: max(16px, 1.35rem); }
+.dc-here { flex: none; color: var(--ui-good); font-size: var(--ui-text-caption); font-weight: 600; }
+.dc-voice-channel.is-here .dc-channel-icon { color: var(--ui-good); }
+.dc-unread-dot { flex: none; width: max(7px, .5rem); height: max(7px, .5rem); border-radius: 50%; background: var(--ui-ink-1); }
+.dc-voice-users { list-style: none; margin: 0; padding: max(2px, .2rem) 0 max(4px, .4rem) calc(max(8px, .75rem) + max(16px, 1.35rem) + max(8px, .65rem)); display: grid; gap: max(4px, .35rem); }
+.dc-voice-users > li { display: flex; align-items: center; gap: max(8px, .6rem); min-width: 0; color: var(--ui-ink-2); font-size: var(--ui-text-caption); font-weight: 520; }
+.dc-voice-users > li > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-voice-users-more { padding-left: .25rem; color: var(--ui-ink-3); }
+
+.dc-server-welcome { gap: max(10px, .9rem); text-align: center; }
+.dc-server-welcome h2 { font-size: var(--ui-text-title-2); font-weight: var(--ui-w-title-2); letter-spacing: var(--ui-track-title-2); line-height: var(--ui-lh-title-2); text-wrap: balance; }
+.dc-server-welcome p { max-width: 30rem; color: var(--ui-ink-2); font-size: var(--ui-text-body); line-height: var(--ui-lh-body); text-wrap: pretty; }
+.dc-server-welcome .dc-welcome-live { display: inline-flex; align-items: center; gap: .5rem; color: var(--ui-ink-1); font-weight: 560; }
+.dc-live-dot { display: inline-block; flex: none; width: max(8px, .6rem); height: max(8px, .6rem); border-radius: 50%; background: var(--ui-good); box-shadow: 0 0 .7rem color-mix(in srgb, var(--ui-good) 60%, transparent); }
+
+/* ---- Chat ---- */
+.dc-chat { overflow: hidden; }
+.dc-chat-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: max(10px, .9rem);
+  min-height: max(56px, 5rem);
+  padding: max(8px, .75rem) var(--dc-pad) max(8px, .75rem) calc(var(--dc-pad) + .25rem);
+  border-bottom: 1px solid var(--ui-line);
+}
+.dc-chat-title { display: grid; min-width: 0; flex: 1 1 auto; }
+.dc-chat-title > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui-text-title-3); font-weight: var(--ui-w-title-3); letter-spacing: var(--ui-track-title-3); line-height: var(--ui-lh-title-3); }
+.dc-chat-title > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: var(--ui-w-caption); }
+.dc-hash.is-title { width: auto; font-size: var(--ui-text-title-2); padding-inline: .2rem; }
+.dc-chat-tools { flex: none; display: flex; gap: max(6px, .55rem); }
+.dc-tool {
+  width: max(40px, 3.25rem);
+  height: max(40px, 3.25rem);
+  padding: max(10px, .85rem);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  background: var(--dc-tint-1);
+  color: var(--ui-ink-2);
+  transition: background-color var(--ui-dur-instant), color var(--ui-dur-instant), box-shadow var(--ui-dur-base) var(--ui-ease-out), scale var(--ui-dur-move) var(--ui-ease-pop);
+}
+.dc-tool.is-on { color: var(--ui-ink-1); background: var(--dc-tint-3); }
+.dc-tool:is(:focus, :focus-visible), html[data-pointer-navigation] .dc-tool:hover { outline: none; background: var(--ui-ink-1); color: var(--ui-on-ink); box-shadow: var(--ui-focus-halo); scale: 1.06; }
+.dc-tool[aria-disabled="true"] { opacity: .5; }
+
+.dc-messages-frame { flex: 1 1 auto; min-height: 0; }
+.dc-messages-frame > .dc-messages { padding: max(8px, .75rem) max(10px, .9rem) max(8px, .75rem) max(8px, .65rem); }
+.dc-log { display: flex; flex-direction: column; justify-content: flex-end; min-height: 100%; }
+.dc-log-entry { display: contents; }
+.dc-msg {
+  position: relative;
+  display: grid;
+  grid-template-columns: max(34px, 2.75rem) minmax(0, 1fr);
+  column-gap: max(10px, .95rem);
+  padding: max(2px, .18rem) max(8px, .7rem);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  transition: background-color var(--ui-dur-fast), box-shadow var(--ui-dur-base) var(--ui-ease-out);
+}
+.dc-msg.is-head { margin-top: max(12px, 1.05rem); padding-top: max(4px, .35rem); }
+.dc-log-entry:first-child > .dc-msg.is-head { margin-top: 0; }
+.dc-msg.is-pending { opacity: .55; }
+.dc-msg-gutter { display: flex; justify-content: center; align-items: flex-start; }
+.dc-msg-gutter > time { visibility: hidden; padding-top: .3em; color: var(--ui-ink-3); font-size: max(9px, .72rem); font-weight: 560; font-variant-numeric: tabular-nums; }
+.dc-msg:is(:focus, :hover) .dc-msg-gutter > time { visibility: visible; }
+.dc-msg-body { display: grid; gap: max(2px, .2rem); min-width: 0; }
+.dc-msg-meta { display: flex; align-items: baseline; gap: max(8px, .6rem); min-width: 0; }
+.dc-msg-meta > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-ink-1); font-size: var(--ui-text-label); font-weight: var(--ui-w-label); letter-spacing: var(--ui-track-label); }
+.dc-msg-meta > time { flex: none; color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: var(--ui-w-caption); }
+.dc-msg-text { color: var(--ui-ink-1); font-size: var(--ui-text-body); font-weight: var(--ui-w-body); line-height: var(--ui-lh-body); white-space: pre-wrap; overflow-wrap: anywhere; opacity: .92; }
+.dc-msg-images { display: flex; flex-wrap: wrap; gap: max(6px, .5rem); padding-block: max(4px, .3rem); }
+.dc-shot {
+  position: relative;
+  display: block;
+  width: min(100%, max(180px, 17rem));
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-3);
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+}
+.dc-shot-missing { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ui-ink-3); }
+.dc-shot-missing > .dc-icon { width: 2rem; height: 2rem; }
+.dc-msg button:is(.dc-shot, .dc-embed-image, .dc-embed-thumb) { cursor: zoom-in; }
+.dc-picture-viewer {
+  position: fixed; inset: 0; z-index: 50; cursor: zoom-out; outline: none;
+  background: color-mix(in srgb, var(--ui-canvas) 62%, var(--ui-scrim));
+}
+.dc-picture-frame { position: absolute; inset: var(--ui-space-12) var(--ui-space-12) var(--ui-hintbar-height); }
+.dc-picture-frame .spotify-picture > img { object-fit: contain; }
+.dc-picture-count {
+  position: absolute; inset-inline: 0; bottom: var(--ui-space-8);
+  text-align: center; font-size: var(--ui-text-label); font-weight: var(--ui-w-label);
+  color: var(--ui-ink-2); font-variant-numeric: tabular-nums;
+}
+.dc-day { display: flex; align-items: center; gap: max(8px, .75rem); margin: max(14px, 1.25rem) max(8px, .7rem) 0; color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: 600; }
+.dc-day::before, .dc-day::after { content: ""; flex: 1 1 auto; height: 1px; background: var(--ui-line); }
+.dc-day > span::first-letter { text-transform: uppercase; }
+
+.dc-chat-state { flex: 1 1 auto; min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem; }
+.dc-chat-welcome { display: grid; justify-items: start; gap: max(8px, .7rem); align-self: stretch; margin-top: auto; padding: 0 max(8px, .7rem) max(8px, .7rem); }
+.dc-chat-welcome h2 { font-size: var(--ui-text-title-1); font-weight: var(--ui-w-title-1); letter-spacing: var(--ui-track-title-1); line-height: var(--ui-lh-title-1); }
+.dc-chat-welcome p { color: var(--ui-ink-2); font-size: var(--ui-text-body); }
+.dc-hash.is-welcome { width: max(64px, 5.5rem); height: max(64px, 5.5rem); display: grid; place-items: center; border-radius: 50%; background: var(--ui-surface-3); color: var(--ui-ink-1); font-size: max(36px, 3rem); }
+
+.dc-compose-bar { flex: none; display: grid; gap: max(8px, .7rem); padding: max(8px, .7rem) var(--dc-pad) var(--dc-pad); }
+.dc-compose {
+  display: flex;
+  align-items: center;
+  gap: max(10px, .85rem);
+  min-height: max(44px, 3.6rem);
+  padding: 0 max(12px, 1.1rem);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  background: var(--dc-tint-2);
+  color: var(--ui-ink-3);
+  font-size: var(--ui-text-body);
+  font-weight: 480;
+  transition: background-color var(--ui-dur-fast), box-shadow var(--ui-dur-base) var(--ui-ease-out), color var(--ui-dur-fast);
+}
+.dc-compose-icon { flex: none; width: max(18px, 1.4rem); height: max(18px, 1.4rem); color: var(--ui-ink-3); }
+.dc-compose-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-compose:is(:focus, :focus-visible) .dc-compose-icon { color: var(--ui-accent); }
+.dc-compose[aria-disabled="true"] { opacity: .6; }
+.dc-chips { display: flex; flex-wrap: wrap; gap: max(6px, .55rem); }
+.dc-chip {
+  min-height: max(32px, 2.6rem);
+  padding: 0 max(10px, .95rem);
+  border-radius: var(--ui-radius-sm);
+  corner-shape: var(--ui-corner);
+  background: var(--dc-tint-1);
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+  color: var(--ui-ink-2);
+  font-size: var(--ui-text-caption);
+  font-weight: 580;
+  white-space: nowrap;
+  transition: background-color var(--ui-dur-instant), color var(--ui-dur-instant), box-shadow var(--ui-dur-base) var(--ui-ease-out), scale var(--ui-dur-move) var(--ui-ease-pop);
+}
+.dc-chip:is(:focus, :focus-visible), html[data-pointer-navigation] .dc-chip:hover { outline: none; background: var(--ui-ink-1); color: var(--ui-on-ink); box-shadow: var(--ui-focus-halo); scale: 1.04; }
+.dc-chip[aria-disabled="true"] { opacity: .5; }
+
+/* ---- Voice panel: Discord's «Voice connected», at the foot of the first column ---- */
+.dc-voice {
+  position: relative;
+  display: grid;
+  gap: max(8px, .7rem);
+  padding: max(10px, .9rem) var(--dc-pad);
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-1);
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+  animation: dc-enter var(--ui-dur-screen) var(--ui-ease-out) backwards;
+}
+.dc-voice-head { display: flex; align-items: center; gap: max(8px, .7rem); min-width: 0; }
+.dc-voice-signal { flex: none; width: max(18px, 1.4rem); height: max(18px, 1.4rem); color: var(--ui-good); }
+.dc-voice-copy { display: grid; min-width: 0; flex: 1 1 auto; }
+.dc-voice-copy > strong { color: var(--ui-good); font-size: var(--ui-text-label); font-weight: 650; line-height: 1.2; }
+.dc-voice-copy > small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: 520; }
+.dc-voice-people { flex: none; display: flex; align-items: center; }
+.dc-voice-people > .dc-avatar + .dc-avatar { margin-left: -.45rem; }
+.dc-voice-people .dc-avatar-face { box-shadow: 0 0 0 max(2px, .15rem) var(--ui-surface-1); }
+.dc-voice-more { margin-left: .35rem; color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: 600; }
+.dc-voice-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: max(6px, .55rem); }
+.dc-voice-button {
+  height: max(36px, 3rem);
+  padding: max(8px, .72rem);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  background: var(--dc-tint-2);
+  color: var(--ui-ink-1);
+  display: grid;
+  place-items: center;
+  transition: background-color var(--ui-dur-instant), color var(--ui-dur-instant), box-shadow var(--ui-dur-base) var(--ui-ease-out), scale var(--ui-dur-move) var(--ui-ease-pop);
+}
+.dc-voice-button > .dc-icon { width: auto; height: 100%; aspect-ratio: 1; }
+.dc-voice-button.is-off { color: var(--ui-bad); background: color-mix(in srgb, var(--ui-bad) 14%, transparent); }
+.dc-voice-button.is-leave { color: var(--ui-bad); }
+.dc-voice-button:is(:focus, :focus-visible), html[data-pointer-navigation] .dc-voice-button:hover { outline: none; background: var(--ui-ink-1); color: var(--ui-on-ink); box-shadow: var(--ui-focus-halo); scale: 1.05; }
+.dc-voice-button.is-leave:is(:focus, :focus-visible), html[data-pointer-navigation] .dc-voice-button.is-leave:hover { background: var(--ui-bad); color: #fff; box-shadow: 0 0 1.1rem color-mix(in srgb, var(--ui-bad) 45%, transparent); }
+.dc-voice-button.is-off:is(:focus, :focus-visible) { color: var(--ui-bad); }
+
+/* ---- User settings ---- */
+.dc-settings-list { gap: max(2px, .2rem) !important; }
+.dc-setting-icon { flex: none; width: max(34px, 2.75rem); height: max(34px, 2.75rem); padding: max(8px, .7rem); border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner); background: var(--dc-tint-2); color: var(--ui-ink-1); }
+.dc-setting-icon.is-off { color: var(--ui-bad); background: color-mix(in srgb, var(--ui-bad) 14%, transparent); }
+/* The page's title sits above its scroller, with room under it; every row spans the whole pane and
+   has the height of Aster's own settings rows, whatever it holds (a switch, a level, a choice). */
+.dc-pane-title { flex: none; padding: calc(var(--dc-pad) + .35rem) calc(var(--dc-pad) + .75rem) max(12px, 1.1rem);
+  font-size: var(--ui-text-title-2); font-weight: var(--ui-w-title-2); letter-spacing: var(--ui-track-title-2); line-height: var(--ui-lh-title-2); }
+.dc-scroll-frame > .dc-pane-scroll { padding: max(4px, .35rem) calc(var(--dc-pad) + .25rem) max(16px, 1.4rem); }
+.dc-pane-scroll > *, .dc-pane-scroll .preference-custom, .dc-pane-scroll .preference-custom > .setup-input-field { width: 100%; max-width: none; }
+.dc-pane-scroll .preference-custom { display: block; }
+/* The same row as Aster's own settings (aster-settings.css): no card at rest, a plain glyph, the same
+   height, padding, type sizes and gap; focus is the tab's lifted tint with the accent ring. */
+.discord-tab :is(.dc-settings-pane, .dc-settings-nav) {
+  --settings-row-min: max(39px, 4.2rem);
+  --settings-row-block: max(7px, .85rem);
+  --settings-row-inline: max(8px, 1.15rem);
+  --settings-row-title: clamp(13px, 1.24rem, 23px);
+  --settings-row-value: clamp(11px, 1.07rem, 20px);
+}
+.dc-scroll-frame > .dc-pane-scroll, .dc-settings-list { gap: max(2px, .3rem) !important; }
+.discord-tab :is(.dc-setting-row, .dc-setting-tab) { width: 100%; min-height: var(--settings-row-min); padding: var(--settings-row-block) var(--settings-row-inline);
+  background: transparent; box-shadow: none; }
+.discord-tab :is(.dc-setting-row, .dc-setting-tab) .aster-row-content { gap: max(8px, 1.05rem); }
+.discord-tab :is(.dc-setting-row, .dc-setting-tab) .aster-row-content strong { color: var(--ui-ink-1); font-size: var(--settings-row-title); font-weight: 700; }
+.discord-tab .dc-setting-row .aster-row-value { color: var(--ui-ink-2); font-size: var(--settings-row-value); }
+.discord-tab :is(.dc-setting-row, .dc-setting-tab) .dc-setting-icon { width: max(22px, 2.35rem); height: max(22px, 2.35rem); padding: max(2px, .2rem); border-radius: 0; background: none; color: var(--ui-ink-1); }
+.discord-tab :is(.dc-setting-row, .dc-setting-tab) .dc-setting-icon.is-off { background: none; }
+.discord-tab .dc-setting-tab[aria-current="true"]:not(:focus) { background: var(--ui-veil-1); }
+.dc-pane-note { display: inline-flex; align-items: center; gap: .6rem; color: var(--ui-ink-2); font-size: var(--ui-text-body); font-weight: 520; }
+.dc-profile { position: relative; flex: none; overflow: hidden; border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner); background: var(--ui-surface-2); box-shadow: inset 0 0 0 1px var(--ui-line); margin-bottom: max(4px, .35rem); }
+.dc-profile-banner { display: block; height: max(64px, 6.5rem); background: radial-gradient(120% 140% at 15% 0%, color-mix(in oklab, var(--ui-accent) 85%, #fff 10%), color-mix(in oklab, var(--ui-accent) 55%, var(--ui-surface-2)) 60%, var(--ui-surface-3)); }
+.dc-profile-who { display: flex; align-items: flex-end; gap: max(12px, 1.1rem); padding: 0 max(14px, 1.4rem) max(14px, 1.3rem); margin-top: calc(-1 * max(30px, 2.6rem)); }
+.dc-profile-who .dc-avatar-face { box-shadow: 0 0 0 max(4px, .4rem) var(--ui-surface-2); }
+.dc-profile-who .dc-presence { box-shadow: 0 0 0 max(3px, .3rem) var(--ui-surface-2); width: 26%; height: 26%; right: 3%; bottom: 3%; }
+.dc-profile-copy { display: grid; min-width: 0; padding-bottom: max(4px, .35rem); }
+.dc-profile-copy > strong { font-size: var(--ui-text-title-2); font-weight: var(--ui-w-title-2); letter-spacing: var(--ui-track-title-2); line-height: var(--ui-lh-title-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-profile-copy > small { color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: var(--ui-w-caption); }
+/* Settings use Aster's panel rows (PanelRowButton); focus is the shared ring on the raised surface. */
+.discord-tab .aster-row:is(:focus, :focus-visible) { outline: none; background: var(--ui-surface-2); box-shadow: var(--ui-focus); }
+.discord-tab .aster-row[aria-current="true"] { background: var(--dc-tint-2); }
+.dc-settings-list .aster-row { background: transparent; box-shadow: none; }
+.dc-settings-list .aster-row:is(:focus, :focus-visible) { background: var(--ui-surface-2); box-shadow: var(--ui-focus); }
+.dc-settings-list .aster-row[aria-current="true"]:not(:focus) { background: var(--dc-tint-2); }
+.dc-setting-row.is-danger, .dc-setting-row.is-danger strong { color: var(--ui-bad); }
+.dc-setting-row.is-danger .dc-setting-icon, .discord-tab .dc-setting-row.is-danger .aster-row-content strong { color: var(--ui-bad); }
+.dc-setting-icon.is-brand { background: #5865f2; color: #fff; }
+
+/* ---- Sign-in and expired session ---- */
+.dc-page-header { flex: none; }
+.dc-page-header > h1 { font-size: clamp(26px, 3.15rem, 86px); line-height: 1.1; letter-spacing: -.05em; }
+.dc-stage.is-login { display: grid; place-items: center; grid-template-rows: auto; }
+.dc-login {
+  display: grid;
+  justify-items: center;
+  gap: max(12px, 1.1rem);
+  max-width: 36rem;
+  padding: max(24px, 2.75rem) max(24px, 3rem);
+  border-radius: var(--ui-radius-xl);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-1);
+  box-shadow: inset 0 0 0 1px var(--ui-line), var(--ui-elev-2);
+  text-align: center;
+  animation: dc-enter var(--ui-dur-screen) var(--ui-ease-out) backwards;
+}
+.dc-login-mark { width: max(64px, 5.5rem); height: max(64px, 5.5rem); padding: max(14px, 1.2rem); border-radius: 50%; background: #5865f2; color: #fff; }
+.dc-login h2 { font-size: var(--ui-text-title-2); font-weight: var(--ui-w-title-2); letter-spacing: var(--ui-track-title-2); }
+.dc-login p { color: var(--ui-ink-2); font-size: var(--ui-text-body); line-height: var(--ui-lh-body); text-wrap: balance; }
+.dc-login-button { margin-top: max(6px, .5rem); display: inline-flex; align-items: center; gap: .5em; }
+.dc-login-button .aster-loader { height: 1em; }
+
+/* ---- Skeleton ---- */
+.dc-bone-avatar.spotify-bone { flex: none; width: max(34px, 2.75rem); height: max(34px, 2.75rem); }
+.dc-bone-avatar.spotify-bone.is-square { border-radius: var(--ui-radius-sm); }
+.dc-channels .dc-bone-avatar.spotify-bone.is-square { width: max(16px, 1.35rem); height: max(16px, 1.35rem); }
+.dc-channels .dc-row.is-bone { min-height: max(36px, 3rem); }
+.dc-bone-avatar.spotify-bone.is-lg { width: max(40px, 3.25rem); height: max(40px, 3.25rem); }
+.dc-bone-avatar.spotify-bone.is-xl { width: max(72px, 6.5rem); height: max(72px, 6.5rem); }
+.dc-bone-lines { display: grid; gap: max(6px, .5rem); flex: 1 1 auto; min-width: 0; }
+.dc-bone-line.spotify-bone { height: max(10px, .85rem); border-radius: var(--ui-radius-xs); }
+.dc-bone-line.spotify-bone.is-thin { height: max(8px, .65rem); opacity: .75; }
+.dc-bone-line.spotify-bone.is-name { height: max(11px, .9rem); }
+.dc-bone-line.spotify-bone.is-title { width: min(40%, 14rem); height: max(14px, 1.2rem); display: inline-block; }
+.dc-bone-line.spotify-bone.is-group { width: 45%; height: max(8px, .6rem); margin: max(10px, .9rem) max(8px, .75rem) max(4px, .3rem); }
+.dc-chat-bones { flex: 1 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; gap: max(18px, 1.6rem); padding: max(8px, .7rem) max(16px, 1.5rem) max(16px, 1.5rem);
+  mask-image: linear-gradient(to bottom, transparent, #000 30%); }
+.dc-messages .dc-chat-bones { min-height: 100%; mask-image: none; padding-inline: max(8px, .7rem); }
+.dc-msg-bone { flex: none; }
+.dc-msg-bone { display: flex; align-items: flex-start; gap: max(10px, .95rem); }
+
+/* ---- Friends: one list, those online first, then a divider and everybody else ---- */
+.dc-friend-group { display: flex; flex-direction: column; gap: max(2px, .2rem); }
+.dc-friend-group > .dc-group-label { padding-top: max(8px, .7rem); }
+.dc-friend-divider { flex: none; height: 1px; margin: max(14px, 1.25rem) max(8px, .75rem) max(2px, .2rem); background: var(--ui-line); }
+.dc-friend.is-offline :is(.dc-avatar-face, .dc-row-copy) { opacity: .62; transition: opacity var(--ui-dur-fast); }
+.dc-friend.is-offline:is(:focus, :focus-visible) :is(.dc-avatar-face, .dc-row-copy) { opacity: 1; }
+.dc-friend-none { padding: max(6px, .5rem) max(8px, .75rem); color: var(--ui-ink-3); font-size: var(--ui-text-caption); }
+
+/* ---- Servers: folders, unread and mentions ---- */
+.dc-guild-folder { display: flex; flex-direction: column; align-items: center; gap: max(8px, .7rem); padding: max(6px, .5rem) 0; border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  background: var(--dc-tint-1); box-shadow: inset 0 0 0 1px var(--ui-line); }
+.dc-guild-folder-mark { width: max(18px, 1.5rem); height: max(18px, 1.5rem); color: var(--ui-ink-3); }
+/* Unread: Discord's small pill in ink; the selected server keeps the tall accent one. */
+.dc-guild.is-unread:not([aria-current="true"]) .dc-guild-pill { height: 22%; background: var(--ui-ink-1); box-shadow: none; }
+.dc-channel.is-unread { color: var(--ui-ink-1); font-weight: 680; }
+.dc-channel.is-unread::before { content: ""; position: absolute; left: calc(-1 * max(6px, .55rem)); top: 50%; width: max(4px, .3rem); height: max(8px, .6rem);
+  border-radius: 0 var(--ui-radius-pill) var(--ui-radius-pill) 0; background: var(--ui-ink-1); translate: 0 -50%; }
+.dc-mention { flex: none; min-width: max(18px, 1.4rem); height: max(18px, 1.4rem); padding: 0 .35rem; display: grid; place-items: center; border-radius: var(--ui-radius-pill);
+  background: var(--ui-bad); color: #fff; font-size: max(10px, .8rem); font-weight: 750; font-variant-numeric: tabular-nums; }
+
+/* ---- Chat: reactions, replies, previews, files, pins, menu, typing ---- */
+.dc-msg-reply { grid-column: 1 / -1; display: flex; align-items: center; gap: .45rem; min-width: 0; padding-left: calc(max(34px, 2.75rem) / 2); color: var(--ui-ink-3); font-size: var(--ui-text-caption); }
+.dc-msg-reply > .dc-icon { flex: none; width: 1em; height: 1em; }
+.dc-reply-spine { flex: none; width: max(18px, 1.5rem); height: .7em; margin-top: .5em; border: 2px solid var(--ui-line-strong); border-right: 0; border-bottom: 0; border-top-left-radius: 6px; }
+.dc-msg-reply > strong { flex: none; color: var(--ui-ink-2); font-weight: 650; }
+.dc-msg-reply > span:last-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dc-reactions { display: flex; flex-wrap: wrap; gap: max(4px, .35rem); padding: max(2px, .2rem) 0 max(2px, .2rem) calc(max(8px, .7rem) + max(34px, 2.75rem) + max(10px, .95rem)); }
+.dc-reaction { display: inline-flex; align-items: center; gap: .35rem; min-height: max(28px, 2.2rem); padding: 0 .6rem; border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: var(--dc-tint-1); box-shadow: inset 0 0 0 1px var(--ui-line); color: var(--ui-ink-2); font-weight: 650; font-variant-numeric: tabular-nums;
+  transition: background-color var(--ui-dur-fast), box-shadow var(--ui-dur-base) var(--ui-ease-out); }
+.dc-reaction.is-mine { background: var(--ui-accent-soft); box-shadow: inset 0 0 0 1px var(--ui-accent); color: var(--ui-ink-1); }
+.dc-reaction:is(:focus, :focus-visible) { outline: none; box-shadow: var(--ui-focus); background: var(--dc-tint-3); color: var(--ui-ink-1); }
+.dc-reaction-emoji { font-size: 1.15em; line-height: 1; }
+.dc-reaction-image { position: relative; width: 1.2em; height: 1.2em; }
+.dc-embed { display: flex; gap: max(10px, .9rem); max-width: min(100%, 34rem); margin-block: max(4px, .3rem); padding: max(10px, .9rem); border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: var(--dc-tint-1); box-shadow: inset max(3px, .25rem) 0 0 var(--ui-line-strong), inset 0 0 0 1px var(--ui-line); }
+.dc-embed-copy { display: grid; gap: .2rem; min-width: 0; flex: 1; }
+.dc-embed-copy > small { color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: 560; }
+.dc-embed-copy > strong { color: var(--ui-ink-1); font-size: var(--ui-text-label); font-weight: 650; }
+.dc-embed-copy > span { color: var(--ui-ink-2); font-size: var(--ui-text-caption); line-height: 1.4; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.dc-embed-thumb { position: relative; flex: none; width: max(72px, 6.5rem); aspect-ratio: 1; border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner); overflow: hidden; background: var(--ui-surface-3); }
+.dc-file { display: inline-flex; align-items: center; gap: .6rem; max-width: min(100%, 28rem); margin-block: max(4px, .3rem); padding: max(8px, .7rem) max(12px, 1rem);
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner); background: var(--dc-tint-1); box-shadow: inset 0 0 0 1px var(--ui-line); color: var(--ui-ink-1); font-weight: 560; }
+.dc-file-icon { flex: none; width: max(20px, 1.6rem); height: max(20px, 1.6rem); color: var(--ui-ink-2); }
+.dc-file > span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dc-msg.is-menu { background: var(--dc-tint-2); }
+.dc-tool.is-small { width: max(28px, 2.3rem); height: max(28px, 2.3rem); padding: max(7px, .6rem); }
+.dc-pins-title { display: flex; align-items: center; gap: .6rem; margin: 0 0 max(8px, .7rem); padding: 0 max(8px, .7rem); font-size: var(--ui-text-title-3); font-weight: var(--ui-w-title-3); }
+.dc-pins-icon { width: 1.1em; height: 1.1em; color: var(--ui-ink-2); }
+.dc-pin { display: grid; gap: .25rem; margin-bottom: max(6px, .5rem); padding: max(10px, .9rem); border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: var(--dc-tint-1); box-shadow: inset 0 0 0 1px var(--ui-line); transition: background-color var(--ui-dur-fast), box-shadow var(--ui-dur-base) var(--ui-ease-out); }
+.dc-pin:is(:focus, :focus-visible) { outline: none; background: var(--dc-tint-3); box-shadow: var(--ui-focus); }
+.dc-replying { display: flex; align-items: center; gap: .6rem; padding: 0 max(4px, .3rem); color: var(--ui-ink-2); font-size: var(--ui-text-caption); font-weight: 560; }
+.dc-replying > .dc-icon { flex: none; width: 1.1em; height: 1.1em; }
+.dc-replying > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dc-typing { display: flex; align-items: center; gap: .5rem; min-height: 1.3em; margin: 0; padding-left: max(4px, .3rem); color: var(--ui-ink-2); font-size: var(--ui-text-caption); font-weight: 520; }
+.dc-typing-dots { display: inline-flex; gap: 3px; }
+.dc-typing-dots > i { width: 5px; height: 5px; border-radius: 50%; background: var(--ui-ink-2); animation: dc-typing 1.2s ease-in-out infinite; }
+.dc-typing-dots > i:nth-child(2) { animation-delay: .15s; }
+.dc-typing-dots > i:nth-child(3) { animation-delay: .3s; }
+@keyframes dc-typing { 0%, 60%, 100% { opacity: .35; translate: 0 0; } 30% { opacity: 1; translate: 0 -2px; } }
+@media (prefers-reduced-motion: reduce) { .dc-typing-dots > i { animation: none; } }
+/* The menu of a message: it takes the composer's place, like a console's context menu. */
+.dc-msg-menu { flex: none; display: grid; gap: max(8px, .7rem); margin: 0 var(--dc-pad) var(--dc-pad); padding: max(12px, 1.1rem); border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  background: var(--ui-surface-2); box-shadow: inset 0 0 0 1px var(--ui-line), var(--ui-elev-2); animation: dc-enter var(--ui-dur-base) var(--ui-ease-out) backwards; }
+.dc-msg-menu-quote { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ui-ink-2); font-size: var(--ui-text-caption); }
+.dc-msg-menu-quote > strong { color: var(--ui-ink-1); }
+.dc-msg-menu-emoji { display: flex; flex-wrap: wrap; gap: max(6px, .5rem); }
+.dc-emoji-key.setup-action { width: max(42px, 3.6rem); height: max(42px, 3.6rem); padding: 0; display: grid; place-items: center; border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: var(--dc-tint-1); font-size: max(20px, 1.6rem); line-height: 1; }
+.dc-emoji-key.setup-action:is(:focus, :focus-visible) { outline: none; background: var(--dc-tint-3); box-shadow: var(--ui-focus); scale: 1.08; }
+.dc-msg-menu-rows { display: grid; align-content: start; gap: max(4px, .35rem); padding: max(3px, .25rem); }
+
+/* ---- Settings: choices, the explanation column, waiting ---- */
+.dc-settings-help { grid-area: help; min-width: 0; min-height: 0; display: grid; align-content: center; padding: var(--dc-pad); }
+.dc-settings-help .aster-settings-context { display: block; }
+.dc-settings-pane .dc-setting-row { flex-shrink: 0; }
+.dc-settings-pane .setup-news-region-row.dc-setting-row { padding-block: 0; }
+.dc-settings-pane .settings-label-with-icon { display: flex; align-items: center; gap: max(8px, 1.05rem); }
+.dc-settings-pane .dc-setting-row .preference-custom { min-width: 0; }
+.dc-settings-pane .dc-setting-row .setup-news-select:focus,
+.dc-settings-pane .aster-settings-volume:focus-within { border-radius: var(--ui-radius-sm); box-shadow: var(--ui-focus); background: var(--ui-surface-2); }
+.discord-tab .dc-settings-pane .aster-settings-volume .volume-slider:focus::-webkit-slider-thumb { opacity: 1; }
+.dc-settings-pane .dc-setting-row .dc-setting-icon { display: block; flex: none; }
+.dc-pane-note.is-quiet { color: var(--ui-ink-3); font-size: var(--ui-text-caption); }
+.dc-pane-note .aster-loader { height: 1em; }
+.dc-popups { position: fixed; inset: 0; pointer-events: none; z-index: 30; }
+.dc-popups > * { pointer-events: auto; }
+.dc-setting-row .aster-row-value { display: inline-flex; align-items: center; }
+.dc-setting-row .ui-toggle { display: inline-block; }
+
+/* ---- The player's own panel ---- */
+.dc-user { display: flex; align-items: center; gap: max(10px, .85rem); min-width: 0; padding: max(8px, .7rem) var(--dc-pad);
+  border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner); background: var(--ui-surface-1); box-shadow: inset 0 0 0 1px var(--ui-line); --dc-panel: var(--ui-surface-1); }
+.dc-user-copy { display: grid; flex: 1; min-width: 0; }
+.dc-user-copy > strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--ui-text-label); font-weight: 650; }
+.dc-user-copy > small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ui-ink-3); font-size: var(--ui-text-caption); }
+.dc-user-keys { flex: none; display: flex; gap: max(4px, .35rem); }
+.dc-user-key { width: max(34px, 2.8rem); height: max(34px, 2.8rem); padding: max(8px, .7rem); border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: var(--dc-tint-1); color: var(--ui-ink-2); transition: background-color var(--ui-dur-instant), color var(--ui-dur-instant), box-shadow var(--ui-dur-base) var(--ui-ease-out), scale var(--ui-dur-move) var(--ui-ease-pop); }
+.dc-user-key.is-off { color: var(--ui-bad); background: color-mix(in srgb, var(--ui-bad) 14%, transparent); }
+.dc-user-key:is(:focus, :focus-visible) { outline: none; background: var(--ui-ink-1); color: var(--ui-on-ink); box-shadow: var(--ui-focus-halo); scale: 1.06; }
+.dc-user-key.is-off:is(:focus, :focus-visible) { color: var(--ui-bad); }
+/* ---- System messages, wave, adding a reaction, the composer row ---- */
+.dc-msg.is-system .dc-msg-gutter { align-items: center; }
+.dc-system-arrow { width: max(18px, 1.4rem); height: max(18px, 1.4rem); color: var(--ui-good); }
+.dc-system-line { color: var(--ui-ink-2); font-size: var(--ui-text-body); line-height: var(--ui-lh-body); }
+.dc-system-line > strong { color: var(--ui-ink-1); font-weight: 650; }
+.dc-system-line > time { color: var(--ui-ink-3); font-size: var(--ui-text-caption); }
+.dc-reactions.is-wave { padding-top: max(4px, .35rem); }
+.dc-wave.setup-action { display: inline-flex; align-items: center; gap: .5rem; min-height: max(34px, 2.8rem); padding: 0 max(14px, 1.1rem); border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: var(--dc-tint-2); color: var(--ui-ink-1); font-weight: 620; }
+.dc-wave.setup-action:is(:focus, :focus-visible) { outline: none; background: var(--ui-ink-1); color: var(--ui-on-ink); box-shadow: var(--ui-focus-halo); }
+.dc-reaction.is-add { padding: 0 .55rem; }
+.dc-reaction-plus { width: 1.2em; height: 1.2em; color: var(--ui-ink-3); }
+.dc-compose-row { display: flex; gap: max(8px, .7rem); align-items: center; }
+.dc-compose-row > .dc-compose { flex: 1; min-width: 0; }
+.dc-compose-row > .dc-tool { width: max(44px, 3.6rem); height: max(44px, 3.6rem); }
+.dc-pin.is-thread { display: flex; align-items: center; gap: .7rem; width: 100%; color: var(--ui-ink-1); font-weight: 600; }
+.dc-thread-icon { flex: none; width: max(18px, 1.4rem); height: max(18px, 1.4rem); color: var(--ui-ink-2); }
+.dc-msg-menu .aster-row.is-danger, .dc-msg-menu .aster-row.is-danger strong { color: var(--ui-bad); }
+.dc-msg-menu .aster-row.is-checked .aster-row-value { color: var(--ui-good); width: 1.3rem; height: 1.3rem; }
+.dc-msg-menu .aster-row:is(:focus, :focus-visible) { outline: none; background: var(--ui-surface-3); box-shadow: var(--ui-focus); }
+.dc-friends-col .dc-msg-menu { margin-top: auto; }
+.dc-channel-events .dc-channel-icon { color: var(--ui-ink-2); }
+.dc-mention.is-quiet { background: var(--dc-tint-3); color: var(--ui-ink-1); }
+.dc-hash.is-title > .dc-icon { width: 1em; height: 1em; }
+.dc-event { gap: .35rem; }
+.dc-event > strong { font-size: var(--ui-text-label); font-weight: 650; }
+.dc-event-time { display: inline-flex; align-items: center; gap: .45rem; color: var(--ui-good); font-size: var(--ui-text-caption); font-weight: 620; }
+.dc-event-time > .dc-icon { width: 1.1em; height: 1.1em; }
+
+/* ---- Inside the Control Center's expanded Discord widget ---- */
+.cc-discord-page { position: relative; flex: 1; min-height: 0; display: flex; }
+.aster-tab-page.discord-tab.is-embedded { position: relative; inset: auto; flex: 1; min-width: 0; min-height: 0; left: auto; }
+
+/* ---- Search results, a friend's profile, GIFs ---- */
+.dc-pin.is-result { display: flex; align-items: flex-start; gap: max(10px, .9rem); width: 100%; text-align: start; color: var(--ui-ink-1); }
+.dc-pin-copy { display: grid; gap: .2rem; flex: 1; min-width: 0; }
+.dc-pin-copy > .dc-msg-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.dc-profile-card { position: relative; display: grid; gap: max(10px, .9rem); overflow: hidden; padding-bottom: max(14px, 1.2rem); border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  background: var(--ui-surface-2); box-shadow: inset 0 0 0 1px var(--ui-line); animation: dc-enter var(--ui-dur-base) var(--ui-ease-out) backwards; }
+.dc-profile-card-banner { display: block; height: max(84px, 7rem); background: color-mix(in srgb, var(--ui-accent) 55%, var(--ui-surface-3)); transition: background-color var(--ui-dur-slow) var(--ui-ease-out); }
+.dc-profile-card-who { margin: calc(-1 * max(46px, 3.8rem)) 0 0 max(14px, 1.2rem); }
+.dc-profile-card-who .dc-avatar-face { box-shadow: 0 0 0 max(5px, .45rem) var(--ui-surface-2); }
+.dc-profile-card-names { display: grid; gap: .15rem; padding: 0 max(16px, 1.4rem); }
+.dc-profile-card-names > strong { font-size: var(--ui-text-title-3); font-weight: var(--ui-w-title-3); }
+.dc-profile-card-names > small { color: var(--ui-ink-2); font-size: var(--ui-text-caption); }
+.dc-profile-card-activity { display: flex; align-items: center; gap: .55rem; margin: 0 max(16px, 1.4rem); padding: max(8px, .7rem) max(10px, .9rem); border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner); background: var(--dc-tint-1); color: var(--ui-ink-1); font-size: var(--ui-text-caption); font-weight: 600; }
+.dc-profile-card-activity > .dc-icon { flex: none; width: 1.2em; height: 1.2em; color: var(--ui-good); }
+.dc-profile-card-section { display: grid; gap: .3rem; margin: 0 max(16px, 1.4rem); padding-top: max(10px, .85rem); box-shadow: inset 0 1px 0 var(--ui-line); }
+.dc-profile-card-section > .dc-group-label { margin: 0; }
+.dc-profile-card-section > p { margin: 0; color: var(--ui-ink-2); font-size: var(--ui-text-body); line-height: var(--ui-lh-body); }
+.dc-profile-card .dc-chat-state { min-height: 8rem; }
+.dc-sheet-frame { max-height: min(46vh, 26rem); }
+.dc-gif-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(96px, 8rem), 1fr)); align-content: start; gap: max(6px, .5rem); padding: max(4px, .3rem); }
+.dc-gif { position: relative; aspect-ratio: 4 / 3; padding: 0; overflow: hidden; border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner); background: var(--ui-surface-3);
+  transition: box-shadow var(--ui-dur-base) var(--ui-ease-out), scale var(--ui-dur-move) var(--ui-ease-pop); }
+.dc-gif img { width: 100%; height: 100%; object-fit: cover; }
+.dc-gif:is(:focus, :focus-visible) { outline: none; box-shadow: var(--ui-focus); scale: 1.04; z-index: 1; }
+.dc-gif-wait { grid-column: 1 / -1; display: grid; place-items: center; min-height: max(120px, 10rem); outline: none; }
+.dc-gif-grid > .aster-state { grid-column: 1 / -1; }
+/* Under the title of pins, threads or search, the empty state fills what is left without overflowing. */
+.dc-pins:has(> .dc-pins-title + .dc-chat-state) { display: flex; flex-direction: column; }
+.dc-pins > .dc-pins-title + .dc-chat-state { min-height: 0; }
+/* A note above the rows starts where their glyphs do. */
+.discord-tab .dc-pane-scroll > .dc-pane-note { padding: 0 var(--settings-row-inline) max(4px, .35rem); }
+
+/* ---- Message markup, previews, link buttons (Discord's own data) ---- */
+.dc-msg-text :is(.dc-md-heading, .dc-md-small, .dc-md-item, .dc-md-quote, .dc-md-block) { display: block; }
+.dc-md-heading { margin-block: .2em .1em; color: var(--ui-ink-1); font-weight: 700; line-height: 1.25; }
+.dc-md-heading.is-h1 { font-size: 1.35em; }
+.dc-md-heading.is-h2 { font-size: 1.2em; }
+.dc-md-heading.is-h3 { font-size: 1.08em; }
+.dc-md-small { color: var(--ui-ink-3); font-size: .82em; }
+.dc-md-item { position: relative; }
+.dc-md-item::before { content: "•"; position: absolute; translate: -1em 0; color: var(--ui-ink-3); }
+.dc-md-quote { padding-inline-start: .8em; box-shadow: inset max(3px, .22rem) 0 0 var(--ui-line-strong); }
+.dc-md-code, .dc-md-block { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: .88em; background: var(--dc-tint-2); border-radius: var(--ui-radius-sm); }
+.dc-md-code { padding: .05em .35em; }
+.dc-md-block { margin-block: .3em; padding: .6em .8em; white-space: pre-wrap; box-shadow: inset 0 0 0 1px var(--ui-line); }
+.dc-md-time { padding: 0 .3em; border-radius: var(--ui-radius-sm); background: var(--dc-tint-2); }
+.dc-spoiler { padding: 0 .25em; border-radius: var(--ui-radius-sm); background: var(--ui-ink-3); color: transparent; transition: color var(--ui-dur-fast), background var(--ui-dur-fast); }
+.dc-msg:is(:focus, :focus-visible, .is-menu) .dc-spoiler { background: var(--dc-tint-3); color: inherit; }
+.dc-ping { --dc-role: var(--ui-accent); padding: 0 .25em; border-radius: var(--ui-radius-sm); font-weight: 600;
+  color: color-mix(in srgb, var(--dc-role) 70%, var(--ui-ink-1)); background: color-mix(in srgb, var(--dc-role) 18%, transparent); }
+.dc-link { color: var(--ui-accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--ui-accent) 45%, transparent); text-underline-offset: .15em; }
+.dc-emoji-inline { display: inline-block; width: 1.35em; height: 1.35em; vertical-align: -.3em; object-fit: contain; }
+.dc-msg-edited { color: var(--ui-ink-3); font-size: .78em; }
+.dc-msg-forwarded { display: inline-flex; align-items: center; gap: .35rem; color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-style: italic; }
+.dc-msg-forwarded > .dc-icon { width: 1em; height: 1em; }
+.dc-msg-reply.is-deleted > span:last-child { font-style: italic; }
+.dc-bot-tag { flex: none; align-self: center; padding: .05rem .35rem; border-radius: var(--ui-radius-sm); background: var(--ui-accent); color: var(--ui-on-accent, #fff);
+  font-size: max(9px, .68rem); font-weight: 700; letter-spacing: .04em; line-height: 1.4; }
+.dc-row-copy .dc-bot-tag { margin-left: .4rem; vertical-align: .1em; }
+.dc-msg-images.is-grid > .dc-shot { width: min(48%, max(150px, 13rem)); }
+.dc-sticker { position: relative; display: block; width: max(96px, 8rem); aspect-ratio: 1; margin-block: max(4px, .3rem); }
+.dc-embed { box-shadow: inset max(3px, .25rem) 0 0 var(--dc-embed, var(--ui-line-strong)), inset 0 0 0 1px var(--ui-line); }
+.dc-embed-author { color: var(--ui-ink-1); font-size: var(--ui-text-caption); font-weight: 650; }
+.dc-embed-copy > .dc-embed-text { display: block; -webkit-line-clamp: unset; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5em), transparent); }
+.dc-embed-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: max(6px, .5rem) max(10px, .9rem); margin-top: .2rem; }
+.dc-embed-field { grid-column: 1 / -1; display: grid; gap: .1rem; min-width: 0; font-size: var(--ui-text-caption); }
+.dc-embed-field.is-inline { grid-column: auto; }
+.dc-embed-field > strong { color: var(--ui-ink-1); font-weight: 650; }
+.dc-embed-field > span { color: var(--ui-ink-2); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; }
+.dc-embed-image { position: relative; display: block; width: min(100%, 26rem); aspect-ratio: 16 / 9; margin-top: .3rem; border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  overflow: hidden; background: var(--ui-surface-3); }
+.dc-embed-footer { margin-top: .2rem; color: var(--ui-ink-3); font-size: max(10px, .74rem); }
+.dc-file-copy { display: grid; min-width: 0; }
+.dc-file-copy > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dc-file-copy > small { color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: 520; }
+.dc-msg-links { display: flex; flex-wrap: wrap; gap: max(6px, .5rem); padding-block: max(4px, .3rem); }
+.dc-msg-link { display: inline-flex; align-items: center; gap: .4rem; padding: .3rem .75rem; border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: var(--dc-tint-2); box-shadow: inset 0 0 0 1px var(--ui-line); color: var(--ui-ink-1); font-size: var(--ui-text-caption); font-weight: 600; }
+.dc-msg-link > .dc-icon { width: 1em; height: 1em; color: var(--ui-ink-3); }
+.dc-pin-copy .dc-msg-images > .dc-shot { width: max(110px, 9rem); }
+.dc-pins-count { margin-left: auto; color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: 560; }
+.dc-pin.is-thread .dc-pin-copy > small { color: var(--ui-ink-3); font-size: var(--ui-text-caption); font-weight: 520; }
+.dc-pin.is-thread.is-archived { color: var(--ui-ink-2); }
+.dc-context-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: .8rem; margin: 0 var(--dc-pad) max(6px, .5rem);
+  padding: max(6px, .5rem) max(10px, .8rem); border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner); background: var(--dc-tint-2);
+  color: var(--ui-ink-2); font-size: var(--ui-text-caption); font-weight: 560; animation: dc-fade var(--ui-dur-base) var(--ui-ease-out) backwards; }
+.dc-context-bar > span { display: inline-flex; align-items: center; gap: .45rem; }
+.dc-context-bar > span > .dc-icon { width: 1em; height: 1em; rotate: -90deg; }
+.dc-sheet-wait { display: grid; place-items: center; min-height: max(90px, 7rem); outline: none; }
+@keyframes dc-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .dc-context-bar { animation: none; } }
+
+/* ---- Voice channels: who is in, microphone and headphones, who talks ---- */
+.dc-voice-users > li { gap: max(6px, .5rem); }
+.dc-voice-users .dc-voice-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-voice-flags { flex: none; display: inline-flex; align-items: center; gap: .3rem; color: var(--ui-ink-3); }
+.dc-voice-flags .dc-icon { width: max(14px, 1.05rem); height: max(14px, 1.05rem); }
+.dc-voice-flags > span:has(> .dc-icon) { display: inline-flex; color: var(--ui-bad); }
+.dc-live { padding: 0 .35rem; border-radius: var(--ui-radius-sm); background: var(--ui-bad); color: #fff; font-size: max(9px, .66rem); font-weight: 700; letter-spacing: .04em; line-height: 1.5; }
+.dc-voice-face { flex: none; display: inline-flex; border-radius: 50%; transition: box-shadow var(--ui-dur-fast) var(--ui-ease-out); }
+:is(.dc-voice-users > li.is-speaking, .dc-voice-face.is-speaking) > .dc-voice-face, .dc-voice-face.is-speaking { box-shadow: 0 0 0 max(2px, .14rem) var(--ui-good); }
+.dc-voice-users > li.is-speaking > .dc-voice-name { color: var(--ui-ink-1); }
+.dc-voice-people > .dc-voice-face + .dc-voice-face { margin-left: -.45rem; }
+.dc-voice-limit { flex: none; padding: 0 .4rem; border-radius: var(--ui-radius-pill); background: var(--dc-tint-2); color: var(--ui-ink-2); font-size: var(--ui-text-caption); font-weight: 600; }
+.dc-voice-limit.is-full { color: var(--ui-bad); }
+.dc-channel-lock { flex: none; display: inline-flex; width: max(14px, 1.1rem); height: max(14px, 1.1rem); color: var(--ui-ink-3); }
+.dc-voice-channel.is-locked .dc-channel { color: var(--ui-ink-3); }
+.dc-guild-retry { display: grid; place-items: center; padding-block: .5rem; }
+.dc-embed-copy > .dc-embed-fields { display: grid; -webkit-line-clamp: unset; overflow: visible; color: inherit; }
+.dc-embed-copy > :is(.dc-embed-author, .dc-embed-image) { display: block; -webkit-line-clamp: unset; }
+.dc-embed-copy > .dc-embed-image { position: relative; }

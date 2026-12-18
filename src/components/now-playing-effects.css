@@ -1,0 +1,98 @@
+/* Now Playing 2.5.2 (MIT). */
+.np-original-glow {
+  position: absolute;
+  width: 58.8vw;
+  height: 58.8vw;
+  min-width: 588px;
+  min-height: 588px;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(185,119,0,0.36) 0%, rgba(185,119,0,0.16) 28%, rgba(185,119,0,0) 67%);
+  filter: blur(40px);
+  opacity: 0.94;
+  animation:
+    npFullscreenGlowDrift 18.5s ease-in-out infinite alternate,
+    npFullscreenGlowHueWarm 58s linear infinite alternate;
+  will-change: transform, filter;
+}
+
+.np-original-glow:nth-child(1) {
+  left: 7vw;
+  top: -4vh;
+}
+
+.np-original-glow:nth-child(2) {
+  right: 3vw;
+  top: 13vh;
+  width: 49vw;
+  height: 49vw;
+  background: radial-gradient(circle, rgba(25,119,202,0.36) 0%, rgba(25,119,202,0.16) 28%, rgba(25,119,202,0) 67%);
+  animation:
+    npFullscreenGlowDrift 23.8s ease-in-out infinite alternate-reverse,
+    npFullscreenGlowHueCool 64s linear infinite alternate;
+  opacity: 0.74;
+}
+
+.np-effect-glow, .np-effect-coverBlur {
+  opacity: calc(.88 + var(--np-live, 0) * .12);
+}
+
+.np-effect-ocean {
+  background: #000;
+}
+
+.np-original-ocean {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(42.5vw, 476px);
+  height: min(42.5vw, 476px);
+  transform: translate3d(10%, -50%, 0);
+}
+
+
+.np-original-cover-blur {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 126vmax;
+  height: 126vmax;
+  max-width: none;
+  object-fit: cover;
+  border-radius: 999px;
+  opacity: 0.78;
+  filter: blur(70px) saturate(1.68) brightness(0.72);
+  transform: translate3d(-50%, -50%, 0) rotate(0deg) scale(1.13);
+  animation: npCoverBlurSpin 118s linear infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+  transform-origin: 50% 50%;
+  -webkit-transform-style: preserve-3d;
+  -webkit-mask-image: radial-gradient(circle, black 0%, black 48%, rgba(0,0,0,0.74) 62%, transparent 78%);
+  mask-image: radial-gradient(circle, black 0%, black 48%, rgba(0,0,0,0.74) 62%, transparent 78%);
+}
+@keyframes npFullscreenGlowDrift {
+  from { transform: translate3d(-6vw, -3vh, 0) rotate(0deg) scale(0.92); }
+  to { transform: translate3d(7vw, 5vh, 0) rotate(22deg) scale(1.08); }
+}
+
+@keyframes npFullscreenGlowHueWarm {
+  from { filter: blur(40px) hue-rotate(0deg) saturate(1); }
+  50% { filter: blur(40px) hue-rotate(34deg) saturate(1.12); }
+  to { filter: blur(40px) hue-rotate(-18deg) saturate(1.08); }
+}
+
+@keyframes npFullscreenGlowHueCool {
+  from { filter: blur(40px) hue-rotate(0deg) saturate(1); }
+  50% { filter: blur(40px) hue-rotate(-58deg) saturate(1.18); }
+  to { filter: blur(40px) hue-rotate(38deg) saturate(1.1); }
+}
+
+@keyframes npCoverBlurSpin {
+  from { transform: translate3d(-50%, -50%, 0) rotate(0deg) scale(1.13); }
+  to { transform: translate3d(-50%, -50%, 0) rotate(360deg) scale(1.13); }
+}
+
+
+@media (prefers-reduced-motion: reduce) {
+  .np-original-glow, .np-original-cover-blur { animation: none; }
+}

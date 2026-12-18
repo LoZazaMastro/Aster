@@ -1,0 +1,22 @@
+.amazon-signin {
+  position: fixed;
+  inset: 0;
+  z-index: 9990;
+  background: var(--bg, #101117);
+  color: var(--text, white);
+}
+.amazon-signin header {
+  position: absolute;
+  inset: 0 4% auto;
+  height: 12%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.amazon-signin h2 { margin: 0; font-size: clamp(1rem, 3.3vh, 2.3rem); }
+.amazon-signin header button { font: inherit; color: inherit; background: #ffffff16; border: 0; border-radius: .7rem; padding: .55em 1.1em; }
+/* The page sits where the loader is (artwork_account.rs, amazon_signin.rs): no header, no Back
+   button, the hint bar of the app stays visible under it. */
+.amazon-signin { inset: 0; }
+.amazon-signin-loading { position: absolute; inset: 5% 4% 13%; display: grid; place-items: center; }
+.app:has(> .amazon-signin) > .hintbar { z-index: 9991; }

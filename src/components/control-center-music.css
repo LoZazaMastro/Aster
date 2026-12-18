@@ -1,0 +1,298 @@
+.cc-widget-music { display: flex; flex-direction: column; isolation: isolate; container-type: inline-size; }
+.cc-music-player {
+  --cc-transport-width: clamp(34px, 3.4rem, 65px);
+  --cc-transport-gap: clamp(8px, .9rem, 21px);
+  --cc-music-gap: clamp(5px, .55rem, 14px);
+  --cc-music-action: clamp(24px, 2.7rem, 49px);
+  --cc-music-color: color-mix(in srgb, var(--cc-album-tint, #414247) 52%, #19191d);
+  --cc-track-accent: var(--cc-album-tint, var(--cc-highlight));
+  --cc-track-label: var(--cc-track-accent);
+  --cc-track-halo: 0 0 1.2rem color-mix(in srgb, var(--cc-track-accent) 38%, transparent);
+  display: grid;
+  align-content: center;
+  gap: var(--cc-music-gap);
+}
+.aster-light .cc-music-player {
+  --cc-music-color: color-mix(in srgb, var(--cc-album-tint, #e0dedc) 24%, #f5f3f0);
+  --cc-track-label: color-mix(in srgb, var(--cc-track-accent) 48%, var(--ink));
+}
+.cc-fullscreen .cc-workspace .cc-widget-music.is-focused:not(:has([data-cc-widget-control]:focus)) {
+  outline-color: var(--cc-music-card-accent, var(--cc-highlight));
+}
+.cc-music-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: clip;
+  /* Same corner as the widget it fills: its shape, and its radius minus the 1px border. */
+  border-radius: calc(var(--cc-widget-radius, max(13px, 1.15rem)) - 1px);
+  corner-shape: var(--ui-corner);
+  background-color: var(--cc-music-color);
+  transition: background-color .22s ease;
+  pointer-events: none;
+}
+.cc-music-backdrop-art {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 62%;
+  mask-image: linear-gradient(90deg, #000 18%, #000 32%, #000a 58%, transparent 100%);
+}
+.cc-music-backdrop-art img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 40%;
+  opacity: 0;
+  transition: opacity .22s ease;
+}
+.cc-music-backdrop img.is-loaded { opacity: 1; }
+/* A new cover fades in over the previous one, which stays beneath it until it is covered. */
+.cc-music-backdrop img.is-previous { z-index: 0; }
+.cc-music-backdrop img.is-current { z-index: 1; animation: cc-music-art-in .32s ease-out both; }
+@keyframes cc-music-art-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .cc-music-backdrop img.is-current { animation-duration: .12s; } }
+.cc-music-backdrop::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 21%, color-mix(in srgb, var(--cc-music-color) 45%, transparent) 49%, var(--cc-music-color) 68%);
+}
+/* A loaded cover puts white text over the heading in both themes. Keep its whole height readable. */
+.cc-music-backdrop:has(img.is-loaded)::after {
+  --cc-music-title-shade: calc(var(--cc-widget-inset, 1rem) + 2.25rem);
+  background: linear-gradient(90deg, transparent 21%, color-mix(in srgb, var(--cc-music-color) 45%, transparent) 49%, var(--cc-music-color) 68%),
+    linear-gradient(180deg, #101015d9, #101015ba var(--cc-music-title-shade), transparent calc(var(--cc-music-title-shade) + 2.25rem));
+}
+.cc-music-backdrop > .aster-icon { position: absolute; width: clamp(43px, 8.4rem, 165px); height: auto; inset: 50% auto auto 13%; transform: translateY(-50%); opacity: .22; }
+.cc-music-backdrop:has(img.is-loaded) > .aster-icon { visibility: hidden; }
+.cc-widget.cc-widget-music .cc-music-preview {
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 58%);
+  margin: .5rem 0 0;
+  gap: var(--cc-music-gap) clamp(7px, .7rem, 18px);
+}
+.cc-music-player :is(.cc-music-now, .cc-music-volume, .cc-music-transport, .cc-music-secondary) { grid-column: 2; }
+.cc-music-player .cc-music-now { grid-row: 1; }
+.cc-music-player .cc-music-transport { grid-row: 2; }
+.cc-music-player .cc-music-secondary { grid-row: 3; }
+.cc-music-player .cc-music-volume { grid-row: 4; }
+.cc-music-player :is(.cc-music-sources, .cc-music-transport, .cc-music-secondary) { display: flex; align-items: center; gap: clamp(3px, .34rem, 9px); }
+.cc-music-player :is(.cc-music-transport, .cc-music-secondary) { justify-content: center; }
+.cc-music-player .cc-music-transport { gap: var(--cc-transport-gap); }
+.cc-music-player :is(.cc-music-choose, .cc-music-source, .cc-music-transport button, .cc-music-secondary button) {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--cc-music-action);
+  height: var(--cc-music-action);
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink-2);
+  transition: background-color .17s ease, color .17s ease;
+}
+.cc-music-player :is(.cc-music-source, .cc-music-transport button, .cc-music-secondary button, .cc-music-volume) svg { width: clamp(12px, 1.1rem, 20px); height: auto; }
+/* Balance the shared note's strokes while keeping its SVG box centered. */
+.cc-music-source[data-cc-widget-control="source-local"] svg path { transform: translate(-.9px, .5px); }
+.cc-music-player :is(.cc-music-choose, .cc-music-source, .cc-music-transport button, .cc-music-secondary button):hover:enabled { color: var(--ink); background: var(--glass-hi); }
+.cc-music-player :is(.cc-music-source, .cc-music-secondary button)[aria-pressed=true] {
+  color: var(--cc-track-label);
+  background: color-mix(in srgb, var(--cc-track-accent) 13%, var(--glass));
+}
+.cc-music-player button.cc-music-choose {
+  justify-self: center;
+  width: min(100%, calc(3 * var(--cc-transport-width) + 2 * var(--cc-transport-gap)));
+  height: clamp(34px, 3.5rem, 68px);
+  padding: 0 .45rem;
+  white-space: normal;
+  text-wrap: balance;
+  font-size: clamp(12px, 1.12rem, 23px);
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--ink);
+}
+.cc-music-player .cc-music-transport button { width: var(--cc-transport-width); height: clamp(29px, 2.5rem, 48px); }
+.cc-music-player .cc-music-transport .cc-music-play:enabled { color: var(--bg); background: var(--ink); }
+.cc-music-player[data-track-tinted=true] .cc-music-transport .cc-music-play:enabled { color: #111318; background: var(--cc-track-accent); }
+.cc-music-player[data-track-tinted=true] button[data-cc-widget-control]:is(:focus, :hover):enabled {
+  outline-color: var(--cc-track-accent);
+  box-shadow: var(--cc-track-halo);
+}
+.cc-music-player .cc-music-secondary button { background: transparent; height: clamp(24px, 1.9rem, 37px); }
+.cc-music-player :is(.cc-music-transport, .cc-music-secondary) button:disabled { opacity: .4; cursor: default; }
+.cc-music-player .cc-music-secondary button > small {
+  position: absolute;
+  inset: 58% 8% auto auto;
+  padding-inline: .21em;
+  border-radius: .25em;
+  color: var(--bg);
+  background: var(--cc-track-label);
+  font-size: max(8px, .63rem);
+  font-weight: 720;
+  line-height: 1.12;
+}
+.cc-music-now { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; gap: var(--cc-music-gap); min-width: 0; text-align: center; }
+.cc-music-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: clamp(40px, 5.7rem, 112px);
+  aspect-ratio: 1;
+  overflow: clip;
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: color-mix(in srgb, var(--cc-album-tint, var(--ink)) 21%, var(--glass));
+  color: var(--ink-2);
+}
+.cc-music-art svg { width: 44%; height: auto; }
+.cc-music-art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .24s ease; }
+.cc-music-art img.is-loaded { opacity: 1; }
+.cc-music-art:has(img.is-loaded) svg { visibility: hidden; }
+.cc-music-player .cc-track-name { gap: .15em; }
+.cc-music-player .cc-track-name strong { font-size: clamp(calc(13 * var(--shell-px)), 1.45rem, 31px); letter-spacing: -.024em; }
+.cc-music-player .cc-track-name span { font-size: clamp(calc(11 * var(--shell-px)), 1.02rem, 23px); color: var(--ink-2); }
+.cc-music-player .cc-track-name .cc-music-album { color: var(--ink-3); }
+.cc-music-preview .cc-music-now { padding-block-end: clamp(3px, .5rem, 12px); }
+.cc-music-volume {
+  display: grid;
+  grid-template-columns: minmax(0, 6.6ch) minmax(0, 1fr) minmax(0, 6.6ch);
+  align-items: center;
+  gap: clamp(5px, .48rem, 10px);
+  width: min(100%, 32rem);
+  justify-self: center;
+  color: var(--ink-2);
+  font-size: max(calc(10 * var(--shell-px)), .89rem);
+  font-variant-numeric: tabular-nums;
+}
+.cc-music-volume > * { grid-row: 1; }
+.cc-music-volume > svg { grid-column: 1; justify-self: end; }
+.cc-music-volume > input { grid-column: 2; }
+.cc-music-volume > output { grid-column: 3; justify-self: start; white-space: nowrap; }
+.cc-music-volume .volume-slider { min-width: 0; width: 100%; --volume-accent: var(--cc-track-accent); }
+.cc-widget-music .cc-music-volume .volume-slider { outline: none; }
+.cc-music-volume:is(:hover, :focus-within) .volume-slider:not(:disabled)::-webkit-slider-thumb { opacity: 1; }
+.cc-music-volume:is(:hover, :focus-within) .volume-slider:not(:disabled)::-moz-range-thumb { opacity: 1; }
+.cc-music-volume:is(:hover, :focus-within) output { color: var(--cc-track-label); }
+.cc-music-volume.is-editing output { font-weight: 650; }
+.cc-widget-music .cc-music-sources { position: absolute; z-index: 1; top: calc(var(--cc-widget-inset) - 2px); right: var(--cc-widget-inset); }
+.cc-widget-music .cc-music-source { --cc-music-action: clamp(20px, 2.05rem, 37px); }
+.cc-widget-music .cc-music-source svg { width: clamp(12px, 1.07rem, 19px); }
+.cc-widget-music .cc-card-heading { padding-right: clamp(75px, 7.8rem, 146px); }
+.cc-widget-music:has(.cc-music-backdrop img.is-loaded) .cc-card-heading h2,
+ .cc-widget-music:has(.cc-music-backdrop img.is-loaded) .cc-widget-heading h2 {
+  color: #f6f6f9;
+  text-shadow: 0 1px 5px #0007;
+}
+@media (max-width: 720px) {
+  .cc-music-player { --cc-transport-gap: 3px; }
+}
+@container (max-width: 210px) {
+  .cc-widget-music .cc-music-player { --cc-transport-gap: 2px; }
+  .cc-widget-music .cc-music-transport { grid-column: 1 / -1; justify-content: end; }
+  .cc-widget-music .cc-music-transport button { --cc-music-action: clamp(20px, 9.5cqi, 24px); }
+  .cc-widget-music .cc-music-volume { gap: 3px; }
+}
+.cc-music-queue-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 57;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: max(20px, 4.5dvh) max(16px, 4vw);
+  background: var(--ui-scrim);
+  backdrop-filter: blur(14px);
+}
+.cc-music-queue-card {
+  box-sizing: border-box;
+  width: min(100%, max(420px, 56rem));
+  max-height: min(100%, 77dvh);
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: max(12px, 1rem);
+  padding: max(18px, 1.45rem);
+  overflow: hidden;
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  background: color-mix(in srgb, var(--bg) 87%, var(--ink));
+  box-shadow: 0 1rem 4rem #0004;
+  outline: none;
+}
+.cc-music-queue-card > header h2 { margin: 0; font-size: clamp(22px, 2.4rem, 50px); }
+.cc-music-queue-card p { margin: .2em 0 0; color: var(--ink-2); font-size: max(13px, 1.12rem); }
+.cc-music-queue-card > .setup-scroll-frame { min-height: 0; }
+.cc-music-queue-list { display: grid; gap: max(7px, .55rem); align-content: start; padding: max(7px, .65rem); mask-image: none; }
+.cc-music-queue-entry { display: flex; gap: max(6px, .5rem); align-items: center; }
+.cc-music-queue-entry .aster-row { flex: 1; min-width: 0; }
+.cc-music-queue-entry .aster-row strong { font-size: max(13px, 1.21rem); }
+.cc-music-queue-entry .aster-row small { font-size: max(11px, .97rem); }
+.cc-music-queue-entry .cc-music-art { width: clamp(32px, 3.4rem, 70px); flex: none; }
+@media (prefers-reduced-motion: reduce) {
+  .cc-music-player :is(button, img, .cc-music-backdrop) { transition: none; }
+}
+
+/* ---- Expanded widget: the library in a window drawn like the play queue's ---------------- */
+.cc-workspace:has(> .cc-music-browser) { display: flex; flex-direction: column; overflow: clip; }
+/* Inset like the weather board, so the window lines up with the other expanded widgets. */
+.cc-music-browser { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: max(8px, .7rem) max(8px, .75rem); }
+.cc-music-queue-card.cc-music-browser-card {
+  --cc-track-accent: var(--cc-highlight);
+  --cc-track-label: var(--cc-track-accent);
+  flex: 1;
+  width: 100%;
+  max-height: none;
+  /* It sits in the page, not over it: the dialog's drop shadow would be cut by the workspace. */
+  box-shadow: none;
+}
+.aster-light .cc-music-browser-card { --cc-track-label: color-mix(in srgb, var(--cc-track-accent) 48%, var(--ink)); }
+.cc-music-browser-card > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: max(12px, 1rem);
+  min-width: 0;
+}
+/* The header is one line: the categories on the left, the sources on the right, on the same centre. */
+.cc-music-browser-card > header .filter-rail { grid-area: 1 / 1; min-width: 0; max-width: 100%; }
+.cc-music-browser-sources { grid-area: 1 / 2; display: flex; gap: max(6px, .55rem); padding: 3px; }
+.cc-music-browser-source {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: clamp(36px, 3.6rem, 72px);
+  aspect-ratio: 1;
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink-2);
+  outline: none;
+  transition: background-color .17s ease, color .17s ease, box-shadow var(--ui-dur-base) var(--ui-ease-out);
+}
+.cc-music-browser-source svg { width: clamp(15px, 1.45rem, 28px); height: auto; }
+.cc-music-browser-source[data-music-source-tab="local"] svg path { transform: translate(-.9px, .5px); }
+.cc-music-browser-source:hover { color: var(--ink); background: var(--glass-hi); }
+.cc-music-browser-source[aria-selected=true] {
+  color: var(--cc-track-label);
+  background: color-mix(in srgb, var(--cc-track-accent) 13%, var(--glass));
+}
+.cc-music-browser-source.is-focused { box-shadow: var(--ui-focus); }
+.cc-music-browser-body { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; }
+/* Each list is a layer: a new one crossfades over the one it replaces (ControlCenterMusicLibrary.tsx). */
+.cc-music-browser-layer { grid-area: 1 / 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; }
+.cc-music-browser-layer[inert] { pointer-events: none; }
+.cc-music-browser-layer > .setup-scroll-frame { min-height: 0; }
+.cc-music-browser-layer > :is(.aster-loader, .cc-music-queue-status) { place-self: center; margin: 0; }
+/* «Play all» and «Shuffle play»: their mark in the artwork tile. */
+.cc-music-art[data-music-kind=action] svg { width: 40%; }
+/* Inside an opened collection LB/RB do not change the category: their marks step aside. */
+.cc-music-browser-card > header .filter-rail > span { transition: opacity var(--ui-dur-base) var(--ui-ease-out); }
+.cc-music-browser-card[data-music-depth] > header .filter-rail > span { opacity: 0; }
+.cc-music-browser-more { display: grid; place-items: center; min-height: 1px; }
+@media (prefers-reduced-motion: reduce) { .cc-music-browser-source { transition: none; } }
+
+/* Andrea, 17 Dec: «Play all» and «Shuffle play» show a spinner left of the count while more tracks arrive. */
+.cc-track-count { position: relative; display: inline-flex; align-items: center; gap: .45em; }
+.cc-track-count-spin { display: inline-grid; place-items: center; flex: none; }

@@ -1,0 +1,206 @@
+@property --np-cover-visibility {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+.np-stage {
+  --ink: #fff;
+  --ink-2: #e1e1e1;
+  --ink-3: #bcbcbc;
+  --stroke: #ffffff38;
+  --np-accent: var(--np-album-tint, var(--accent, #ffcf12));
+  position: absolute;
+  inset: 0;
+  z-index: 62;
+  isolation: isolate;
+  overflow: hidden;
+  color: var(--ink);
+  background: #000;
+}
+.np-effect { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.np-effect-canvas { width: 100%; height: 100%; display: block; }
+
+.np-status {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: clamp(9px, 1.08vw, 40px);
+  inset: clamp(22px, 5.2vh, 110px) auto auto var(--pad-x);
+  color: var(--ink);
+  font-size: clamp(15px, 1.65vw, 62px);
+  font-weight: 560;
+  text-shadow: 0 2px 12px #000a;
+}
+.np-status time { font-weight: 700; font-variant-numeric: tabular-nums; }
+.np-weather { display: flex; align-items: center; gap: .46em; }
+.np-weather .cc-weather-mark { width: 1.06em; height: 1.06em; color: currentColor; }
+.np-weather b { font-weight: 550; }
+.np-status.is-centered {
+  inset: 0;
+  justify-content: center;
+  flex-direction: column;
+  gap: .3em;
+  pointer-events: none;
+}
+.np-status.is-centered time { font-size: clamp(60px, 14.5vw, 200px); letter-spacing: -.065em; line-height: 1; }
+
+.np-stage-player {
+  --np-cover-visibility: 1;
+  --np-cover-edge: calc(var(--np-art-size, clamp(50px, 9vw, 155px)) * var(--np-cover-visibility));
+  --np-cover-gap: calc(clamp(12px, 2.15vw, 74px) * var(--np-cover-visibility));
+  position: absolute;
+  inset: auto var(--pad-x) clamp(64px, 10vh, 235px);
+  display: grid;
+  grid-template-columns: var(--np-cover-edge) minmax(0, 1fr);
+  column-gap: var(--np-cover-gap);
+  align-items: start;
+  transition: --np-cover-visibility .5s ease;
+}
+.np-stage[data-artwork="false"] .np-stage-player { --np-cover-visibility: 0; }
+.np-stage-cover {
+  position: relative;
+  grid-area: 1 / 1;
+  width: var(--np-cover-edge);
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  overflow: hidden;
+  color: var(--ink-3);
+  background: #151515;
+  opacity: var(--np-cover-visibility);
+}
+.np-stage-cover svg { width: 70%; }
+.np-stage-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity .35s ease;
+}
+.np-stage-cover img.is-loaded { opacity: 1; }
+.np-stage-track {
+  grid-area: 1 / 2;
+  min-width: 0;
+}
+.np-stage-info {
+  min-width: 0;
+  display: grid;
+  gap: clamp(3px, .24vw, 9px);
+  text-shadow: 0 2px 18px #000a;
+}
+.np-stage-info h1 {
+  margin: 0 0 .2em;
+  color: var(--ink);
+  font-size: clamp(23px, 3.08vw, 132px);
+  line-height: 1.04;
+  font-weight: 700;
+  letter-spacing: -.026em;
+  overflow-wrap: anywhere;
+}
+.np-stage-info p { margin: 0; color: var(--ink-2); font-size: clamp(14px, 1.95vw, 76px); line-height: 1.09; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-stage-info .np-stage-album { color: var(--ink-3); font-size: clamp(13px, 1.66vw, 64px); }
+.np-stage-info :is(h1, p) { transition: font-size .5s ease; }
+.np-stage[data-cover="small"] .np-stage-info h1 { font-size: clamp(20px, 2.5vw, 108px); }
+.np-stage[data-cover="small"] .np-stage-info p { font-size: clamp(13px, 1.5vw, 58px); }
+.np-stage[data-cover="small"] .np-stage-info .np-stage-album { font-size: clamp(12px, 1.27vw, 49px); }
+
+.np-stage-controls {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition: grid-template-rows .5s ease, opacity .5s ease;
+}
+.np-stage-controls[data-shown="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+.np-stage-controls-clip { min-height: 0; overflow: hidden; }
+.np-stage-transport {
+  display: flex;
+  align-items: center;
+  padding-top: clamp(8px, 1.2vh, 24px);
+  gap: clamp(6px, .7rem, 17px);
+}
+:is(.np-stage-controls, .np-lyrics-transport) button {
+  display: grid;
+  place-items: center;
+  --np-transport-size: clamp(28px, 3.3vw, 125px);
+  inline-size: var(--np-transport-size);
+  block-size: var(--np-transport-size);
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid var(--stroke);
+  border-radius: 50%;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--np-accent) 18%, #161616d4);
+  transition: background .2s ease, box-shadow .2s ease, color .2s ease;
+}
+:is(.np-stage-controls, .np-lyrics-transport) button[data-transport="play"] { color: #111; background: var(--np-accent); }
+:is(.np-stage-controls, .np-lyrics-transport) button:not([data-transport="play"]):not(:disabled):hover { background: var(--glass-hi); }
+:is(.np-stage-controls, .np-lyrics-transport) button:disabled { opacity: .4; }
+:is(.np-stage-controls, .np-lyrics-transport) button:is(.is-focused, :focus-visible):not(:disabled) {
+  outline: 2px solid var(--np-accent);
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--np-accent) 24%, transparent);
+}
+:is(.np-stage-controls, .np-lyrics-transport) button[data-transport="play"]:is(.is-focused, :focus-visible):not(:disabled) {
+  outline-color: #171717;
+  outline-offset: -4px;
+}
+:is(.np-stage-controls, .np-lyrics-transport) svg { width: 50%; }
+.np-effect-label {
+  position: absolute;
+  inset: clamp(22px, 5.2vh, 110px) var(--pad-x) auto auto;
+  max-width: min(48vw, 36rem);
+  padding: .34em .72em;
+  border-radius: .55em;
+  border: 1px solid var(--stroke);
+  background: #151515b8;
+  font-size: clamp(12px, 1.4vw, 50px);
+  line-height: 1.25;
+  color: var(--ink);
+  text-align: end;
+}
+.app:has(.np-stage) > .hintbar, .app:has(.np-stage) .cc-fullscreen .hintbar { display: none; }
+.app:has(.np-stage) .cc-fullscreen, .app:has(.np-stage)::after { visibility: hidden; }
+@media (max-width: 650px), (max-height: 485px) {
+  .np-stage-player { --np-cover-gap: calc(clamp(10px, 2vw, 20px) * var(--np-cover-visibility)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .np-effect-glow { animation: none; }
+  .np-stage-cover img, .np-stage-controls, .np-stage-player, .np-stage-info :is(h1, p) { transition: none; }
+}
+
+/* Lyrics: time and weather at the top right (X shows or hides them). */
+/* On the lyrics page the clock sits on the title's line (its centre, measured in NowPlayingStage),
+   in the title's size and ink, without the shadow the other layouts need over pictures. */
+.np-status.is-lyrics {
+  z-index: 3;
+  inset: var(--np-title-y, calc(clamp(22px, 5.2vh, 110px) + clamp(44px, 3.9vw, 168px) / 2)) var(--pad-x) auto auto;
+  translate: 0 -50%;
+  font-size: clamp(15px, 1.36vw, 58px);
+  line-height: 1.15;
+  color: #fff;
+  text-shadow: none;
+}
+.aster-light .np-status.is-lyrics { color: #12151d; }
+
+/* Andrea, 14 Dec: the screen's buttons at the bottom, as over apps and web pages, with no dark band behind
+   them: the text carries its own soft shadow so it reads over any effect. */
+.np-stage-hints {
+  position: absolute;
+  inset: auto var(--pad-x) clamp(14px, 3.4vh, 72px);
+  z-index: 4;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+.np-stage-hints .hintbar { position: static; background: none; box-shadow: none; padding: 0; pointer-events: auto; }
+.np-stage-hints .hintbar::before, .np-stage-hints .hintbar::after { content: none; }
+.np-stage-hints .hint { color: #fff; text-shadow: 0 1px 3px #000000b3; }

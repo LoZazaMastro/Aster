@@ -1,0 +1,44 @@
+.account-card:has(.spotify-profile-details) {
+  background: var(--panel-solid, var(--bg));
+}
+.spotify-profile-mark {
+  display: block;
+  width: clamp(45px, 6rem, 110px);
+  color: #1ed760;
+}
+.spotify-profile-mark > svg { display: block; width: 100%; height: auto; }
+.spotify-profile-details:not(:empty) {
+  display: grid;
+  gap: max(10px, 1rem);
+  margin-top: max(14px, 1.25rem);
+}
+.spotify-profile-redirect {
+  padding: .55em .8em;
+  color: var(--ink);
+  background: var(--glass);
+  border-radius: .5em;
+  font-size: max(12px, 1.1rem);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.spotify-profile-field {
+  display: grid;
+  gap: .4rem;
+  color: var(--ink-2);
+  font-size: max(13px, 1.05rem);
+}
+.spotify-profile-field input {
+  min-width: 0;
+  width: 100%;
+  background: var(--glass);
+  font-size: max(14px, 1.18rem);
+}
+.spotify-profile-field input:focus {
+  outline: 2px solid var(--ui-focus-color);
+  outline-offset: 1px;
+}
+.account-card:has(.spotify-profile-field input:focus) .keyflow-step.is-focused {
+  background: var(--glass);
+  color: var(--ink);
+}
+.aster-light .account-card:has(.spotify-profile-details) .keyflow-error { color: #801b1b; }

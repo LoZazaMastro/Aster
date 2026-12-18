@@ -1,0 +1,97 @@
+.emulation-console-mark {
+  display: block;
+  min-inline-size: 0;
+  object-fit: contain;
+  filter: var(--console-mark-mask, ) brightness(0) invert(1);
+}
+
+.emulation-console-mark--wordmark[data-console-mark="switch"] {
+  --console-mark-mask: url("/emulation-console-marks/switch-mark.svg#alpha");
+}
+
+:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light))
+  .emulation-console-mark { filter: var(--console-mark-mask, ) brightness(0); }
+
+.emulation-console-mark--badge {
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+/* LaunchBox's icons keep their own colours, in both themes. */
+.emulation-console-mark.emulation-console-mark--badge,
+:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light))
+  .emulation-console-mark.emulation-console-mark--badge { filter: none; }
+
+.emulation-console-mark--wordmark {
+  inline-size: min(100%, 32rem);
+  block-size: clamp(3.3rem, 9vh, 6.5rem);
+  object-position: left center;
+}
+
+.aster-panel-heading > h1:has(> .emulator-profile-heading) {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.emulator-profile-heading {
+  --profile-mark-height: clamp(2.3rem, 6.5vh, 4.3rem);
+  --profile-mark-width: 20rem;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: baseline;
+  align-items: last baseline;
+  gap: var(--ui-space-4);
+}
+
+.emulator-profile-heading .emulation-console-mark--wordmark {
+  flex: none;
+  inline-size: auto;
+  max-inline-size: min(100%, var(--profile-mark-width));
+  block-size: var(--profile-mark-height);
+  object-position: left bottom;
+}
+
+/* The title baseline follows the drawn wordmark, including assets with a transparent lower margin. */
+.emulator-profile-heading:has([data-console-mark="snes"]) {
+  --profile-mark-bottom-inset: calc(var(--profile-mark-height) * .0875);
+}
+
+.emulator-profile-heading:has([data-console-mark="vita"]) {
+  --profile-mark-bottom-inset: calc(var(--profile-mark-height) * .05023);
+}
+
+.emulator-profile-heading:has([data-console-mark="nds"]) {
+  --profile-mark-bottom-inset: calc(min(var(--profile-mark-height), var(--profile-mark-width) / 6.48) * .06092);
+}
+
+.emulator-profile-heading:has([data-console-mark="master-system"]) {
+  --profile-mark-bottom-inset: calc(min(var(--profile-mark-height), var(--profile-mark-width) / 5.11) * .04191);
+}
+
+.emulator-profile-heading > span {
+  position: relative;
+  inset-block-end: var(--profile-mark-bottom-inset, 0px);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--ui-text-title-3);
+}
+
+/* Andrea, 10 Dec (E11): the Emulation library's tabs show the console's horizontal logo alone, drawn in
+   the tab's colour (current colour through a mask), at the same height for every console; the widest
+   logos are held to a width that keeps them readable and shrink in height instead. */
+.emulation-console-mark--extended {
+  display: inline-block;
+  flex: none;
+  /* Andrea, 10 Dec (E36): every console at one height, the height of the PC Library's store icons
+     (.source-icon, 1em in the same ribbon), with no width cap that would make the wide logos shorter. */
+  block-size: 1em;
+  aspect-ratio: var(--mark-ratio);
+  background-color: currentColor;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  vertical-align: middle;
+}

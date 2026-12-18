@@ -1,0 +1,204 @@
+import { flushSync } from "react-dom";
+import { invoke, restoreGuide } from "./asterApi";
+import { t } from "./i18n";
+import { bindPanelInput } from "./input";
+import { markControlCenterStep } from "./controlCenterTrace";
+import { toast, useStore } from "./store";
+
+type PanelWindow = { ticket: number; child: Window; target: HTMLElement; detach: () => void; dispose: () => void };
+type PanelExit = { restore: boolean; action?: () => void; showMain: boolean };
+let panel: PanelWindow | undefined;
+let exit: PanelExit | undefined;
+let deadline: number | undefined;
+// The panel whose close is being completed. A new panel may open while an older one is still
+// handing the game back: that older close must never hold the new panel's own close.
+let finishing: PanelWindow | undefined;
+const closingCurrent = () => finishing !== undefined && finishing === panel;
+let presenting: HTMLElement | undefined;
+// An exclusive title can give the monitor back at a different resolution and DPI.
+// Keep the content unmounted until the *child* has laid out the final viewport.
+export async function controlCenterPresented(target: HTMLElement, layout: boolean | {
+  width: number; height: number; opaque: boolean;
+}) {
+  const opening = panel;
+  if (!opening || opening.target !== target || presenting !== target) return;
+  const child = opening.child;
+  markControlCenterStep("native-ready");
+  if (typeof layout !== "boolean") {
+    target.toggleAttribute("data-opaque", layout.opaque);
+    const until = performance.now() + 1200;
+    // Rendering of the parent webview is throttled behind the popup. Use the child's
+    // animation clock, bounded in case focus moves away before its first frame.
+    const fitted = await new Promise<boolean>(resolve => {
+      let frame = 0;
+      const finish = (ok = false) => { window.clearTimeout(timeout); if (!child.closed) child.cancelAnimationFrame(frame); resolve(ok); };
+      const timeout = window.setTimeout(finish, 1250);
+      const ready = () => {
+        if (panel !== opening || child.closed || performance.now() >= until) return finish();
+        const scale = child.devicePixelRatio || 1;
+        if (Math.abs(child.innerWidth * scale - layout.width) <= scale &&
+            Math.abs(child.innerHeight * scale - layout.height) <= scale) return finish(true);
+        frame = child.requestAnimationFrame(ready);
+      };
+      frame = child.requestAnimationFrame(ready);
+    });
+    // Never reveal a partial screen, even if the driver never reports the new bounds.
+    if (!fitted && panel === opening && !child.closed) {
+      presenting = undefined;
+      requestControlCenterWindowClose(true);
+      completeControlCenterWindowClose();
+      return;
+    }
+  }
+  if (panel !== opening || presenting !== target) return;
+  presenting = undefined;
+  if (child.closed) { clearControlCenterWindow(); closePanelOverlay(); return; }
+  markControlCenterStep("fitted");
+  delete target.dataset.preparing;
+  target.dispatchEvent(new Event("aster-panel-ready"));
+}
+
+// Zustand notifies subscribers synchronously. An explicit exit already owns the
+// native restore, even when B is immediately followed by a fresh Win press.
+let handledExit = false;
+export function handlingPanelExit() { return handledExit; }
+
+// A second Home during the slide out reverses it in the same live popup.
+// Never let an old, closing child leave a menu mounted inside the main page.
+export function reversePanelExit() {
+  if (closingCurrent()) return true;
+  if (!exit || !panel) return false;
+  if (exit.restore && !exit.action && !exit.showMain && !panel.child.closed) {
+    window.clearTimeout(deadline);
+    exit = undefined;
+    useStore.setState({ overlay: "menu" });
+  }
+  return true;
+}
+export function closePanelOverlay(backgroundYoutube = false) {
+  if (useStore.getState().overlay !== "menu") return;
+  handledExit = true;
+  try {
+    useStore.setState(state => ({
+      overlay: null,
+      ...(backgroundYoutube && state.youtubeSiteOpen ? { youtubeSiteBackground: true } : {}),
+    }));
+  } finally { handledExit = false; }
+}
+
+export async function makeControlCenterWindow(ticket: number, onClosed: () => void) {
+  if (!await invoke<boolean>("guide_detached_requested", { requestId: ticket }).catch(() => false)) { markControlCenterStep("detached-refused"); return; }
+  const url = new URL("/control-center-window.html", window.location.href);
+  url.searchParams.set("ticket", String(ticket));
+  const child = window.open(url.href, "_blank", "popup");
+  markControlCenterStep(child ? "popup-opened" : "popup-denied");
+  if (!child) return;
+
+  const readyBy = Date.now() + 1800;
+  let target: HTMLElement | null = null;
+  while (!child.closed && Date.now() < readyBy) {
+    try { target = child.document.getElementById("aster-control-center-root"); }
+    catch { break; }
+    if (target) break;
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  if (!target || child.closed) { markControlCenterStep("popup-root-missing"); child.close(); return; }
+  markControlCenterStep("popup-root");
+  const page = target.ownerDocument;
+  const shell = document.documentElement;
+  page.documentElement.lang = shell.lang;
+  page.documentElement.setAttribute("style", shell.getAttribute("style") ?? "");
+  const app = document.querySelector<HTMLElement>(".app");
+  target.className = app?.className ?? "app";
+  target.setAttribute("style", app?.getAttribute("style") ?? "");
+  const sheets = [...document.querySelectorAll("link[rel=stylesheet], style")].map(sheet => {
+    const copy = page.importNode(sheet, true);
+    if (sheet.tagName !== "LINK") { page.head.append(copy); return Promise.resolve(); }
+    (copy as HTMLLinkElement).href = (sheet as HTMLLinkElement).href;
+    return new Promise<void>(resolve => {
+      copy.addEventListener("load", () => resolve(), { once: true });
+      copy.addEventListener("error", () => resolve(), { once: true });
+      page.head.append(copy);
+    });
+  });
+  await Promise.race([Promise.all(sheets), new Promise(resolve => setTimeout(resolve, 350))]);
+  markControlCenterStep("popup-styles");
+  if (child.closed) return;
+  const unbind = bindPanelInput(child, ticket);
+  target.dataset.preparing = "";
+  presenting = target;
+  const onPageHide = () => {
+    // A native refusal destroys the popup before the IPC returns. Keep the menu for the fallback.
+    if (panel?.child !== child || closingCurrent() || presenting === target) return;
+    clearControlCenterWindow();
+    if (useStore.getState().overlay === "menu") useStore.setState({ overlay: null });
+  };
+  child.addEventListener("pagehide", onPageHide);
+  let attached = true;
+  const detach = () => {
+    if (!attached) return;
+    attached = false;
+    onClosed();
+  };
+  panel = { ticket, child, target, detach, dispose() {
+    if (!child.closed) child.removeEventListener("pagehide", onPageHide);
+    unbind();
+    detach();
+    if (!child.closed) child.close();
+  } };
+  return target;
+}
+
+export function clearControlCenterWindow(ticket?: number) {
+  if (ticket != null && panel?.ticket !== ticket) return;
+  window.clearTimeout(deadline);
+  exit = undefined;
+  presenting = undefined;
+  const previous = panel;
+  panel = undefined;
+  previous?.dispose();
+}
+
+export function requestControlCenterWindowClose(restore: boolean, action?: () => void, showMain = false) {
+  if (!panel) return false;
+  if (exit || closingCurrent()) return true;
+  exit = { restore, action, showMain };
+  deadline = window.setTimeout(completeControlCenterWindowClose, 600);
+  useStore.setState(state => ({
+    ...(state.overlay === "menu" ? { overlay: null } : {}),
+    ...(action && state.youtubeSiteOpen ? { youtubeSiteBackground: true } : {}),
+  }));
+  return true;
+}
+
+export function completeControlCenterWindowClose() {
+  if (!panel || !exit || closingCurrent()) return;
+  const closing = panel;
+  const request = exit;
+  finishing = closing;
+  exit = undefined;
+  window.clearTimeout(deadline);
+  void (async () => {
+    try {
+      // The native restore destroys the child immediately. Unmount both portals
+      // while the document and its animation timeline are still available.
+      // Exit completion may be called from the middle of a React commit.
+      await Promise.resolve();
+      if (panel !== closing) return;
+      flushSync(() => {
+        closing.detach();
+        if (request.showMain) request.action?.();
+      });
+      if (!await restoreGuide(request.restore, closing.ticket).catch(() => false)) {
+        if (panel !== closing) return;
+        toast(t("Could not return to the game"), "warn");
+        await restoreGuide(false, closing.ticket).catch(() => false);
+      }
+    } finally {
+      if (panel === closing) clearControlCenterWindow();
+      if (finishing === closing) finishing = undefined;
+    }
+    if (request.showMain) await invoke("guide_show_main").catch(() => {});
+    else request.action?.();
+  })();
+}

@@ -1,0 +1,271 @@
+.cc-quick-screen { min-height: 0; height: 100%; }
+
+.cc-quick-settings {
+  display: flex;
+  width: min(100%, 94rem);
+  min-height: min(100%, 460px);
+  flex-direction: column;
+  gap: clamp(.6rem,2.7vh,2.2rem);
+  margin-inline: auto;
+  padding: .4rem .45rem .6rem;
+}
+.cc-quick-settings > .filter-rail { width: 100%; padding: 0; }
+.cc-quick-settings > .filter-rail .filter { font-size: clamp(16px,2vw,32px); }
+.cc-quick-settings > .filter-rail .filter.is-active { font-size: clamp(25px,3.35vw,58px); }
+/* Andrea, 14 Dec: no rectangle around the chosen category here; its size and colour already say which one it is. */
+.cc-quick-settings > .filter-rail:not([data-appearance="text"]) button.filter.is-active { background: none; box-shadow: none; }
+.cc-quick-settings-grid {
+  --cc-quick-tile-height: clamp(82px, 15vh, max(168px, 8rem));
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: var(--cc-quick-tile-height);
+  align-content: start;
+  gap: clamp(8px,1.35vw,22px);
+  padding: .5rem .25rem 1.2rem;
+}
+.cc-quick-settings-grid[data-quick-group="amd"] {
+  --cc-quick-tile-height: clamp(100px, 12vh, 8.7rem);
+}
+.cc-quick-settings-grid[data-quick-group="amd"] .cc-quick-control {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  gap: .38rem .6rem;
+  padding: .85rem 1rem;
+}
+.cc-quick-settings-grid[data-quick-group="amd"] .cc-quick-tile.is-level .cc-quick-control {
+  padding-block-end: max(25px, 2.45rem);
+}
+.cc-quick-settings-grid[data-quick-group="amd"] .cc-quick-control > strong { grid-area: 1 / 1; }
+.cc-quick-settings-grid[data-quick-group="amd"] .cc-quick-control > .aster-icon { grid-area: 1 / 2; }
+.cc-quick-settings-grid[data-quick-group="amd"] .cc-quick-control > :is(.switch, output) { grid-area: 2 / 1; }
+.cc-quick-settings-grid[data-quick-group="amd"] .cc-quick-pin-mark {
+  position: static;
+  grid-area: 2 / 2;
+  justify-self: end;
+}
+@media (max-width: 1099px) { .cc-quick-settings-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 680px) { .cc-quick-settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cc-quick-tile {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.cc-quick-control {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: var(--cc-quick-tile-height, 0px);
+  display: grid;
+  align-content: space-between;
+  justify-items: stretch;
+  gap: .8rem;
+  padding: clamp(11px,1.3vw,25px);
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  background: var(--glass);
+  color: var(--ink);
+  text-align: start;
+}
+.cc-quick-control:is(.is-focused,:focus-visible,:focus-within) {
+  outline: 2px solid var(--cc-highlight);
+  outline-offset: 1px;
+  box-shadow: var(--ui-focus-halo);
+  background: var(--glass-hi);
+}
+.cc-quick-control strong { font-size: max(13px,1.15rem); font-weight: 640; overflow-wrap: anywhere; }
+.cc-quick-control > span:not(.cc-quick-slider-track) { color: var(--ink-2); font-size: max(12px,1rem); }
+.cc-quick-detail { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-quick-settings-grid .preference-custom,
+.cc-pinned-settings .preference-custom,
+:is(.cc-quick-settings-grid,.cc-pinned-settings) .preference-custom > .setup-input-field { height: 100%; min-width: 0; }
+:is(.cc-quick-settings-grid,.cc-pinned-settings) .preference-custom > .setup-input-field { position: relative; }
+:is(.cc-quick-settings-grid,.cc-pinned-settings) .preference-custom:has(.setup-news-picker-popover),
+.cc-pinned-settings > div:has(.setup-news-picker-popover),
+.cc-widget:has(.cc-pinned-settings .setup-news-picker-popover) { position: relative; z-index: 3; }
+:is(.cc-quick-settings-grid,.cc-pinned-settings) .cc-quick-control > svg.cc-quick-choice-caret {
+  position: absolute;
+  inset: auto max(6px, .6rem) max(5px, .55rem) auto;
+  width: max(12px, 1.05rem);
+  height: auto;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.cc-quick-control .aster-icon { width: 1.55rem; height: 1.55rem; margin-inline-start: auto; color: var(--ink-2); }
+.cc-quick-glance {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .22rem;
+  min-width: 0;
+  min-height: 1em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cc-quick-glance > span { display: grid; justify-items: start; line-height: 1.05; }
+.cc-quick-glance b { font-weight: 630; color: var(--ink); }
+.cc-quick-control output { font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.cc-quick-control .switch { min-width: 0; }
+.cc-quick-tile.is-level .cc-quick-control { padding-block-end: max(22px, 2.25rem); }
+.cc-quick-pin-mark { position: absolute; inset-block-start: .55rem; inset-inline-start: .65rem; color: var(--ink-3); line-height: 0; }
+.cc-quick-pin-mark svg { width: max(14px, 1.35rem); }
+.cc-quick-tile.is-level .cc-quick-pin-mark { inset-inline-start: .5rem; }
+.cc-quick-pin-status { color: var(--ink-2); font-size: 1rem; margin: 0; }
+.cc-quick-pin-status:empty { display: none; }
+.cc-quick-slider-track.volume-slider {
+  --volume-accent: var(--ink-3);
+  position: absolute;
+  inset: auto max(10px, .92rem) max(4px, .37rem);
+  width: auto;
+  pointer-events: none;
+}
+.cc-quick-tile:is(.is-editing, :hover) .cc-quick-slider-track { --volume-accent: var(--cc-highlight); }
+.cc-quick-tile:is(.is-editing, [data-live-slider]) .cc-quick-slider-track { pointer-events: auto; }
+.cc-quick-tile.is-level > .cc-quick-control:is(.is-focused, :focus, :focus-visible) {
+  outline: 2px solid transparent;
+  box-shadow: none;
+}
+.cc-quick-tile:has(> .cc-quick-control:is(.is-focused, :focus)) .cc-quick-slider-track { --volume-accent: var(--cc-highlight); }
+.cc-quick-tile:is(:hover, :has(> .cc-quick-control:is(.is-focused, :focus))) .cc-quick-slider-track::-webkit-slider-thumb { opacity: 1; }
+.cc-quick-tile:is(:hover, :has(> .cc-quick-control:is(.is-focused, :focus))) .cc-quick-slider-track::-moz-range-thumb { opacity: 1; }
+.cc-pinned-settings {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  margin-block-start: .75rem;
+  padding: .3rem .32rem .4rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr)) auto;
+  gap: max(4px, .44rem);
+}
+.cc-pinned-settings .cc-quick-pending { pointer-events: none; }
+.cc-pinned-settings .cc-pin-fill {
+  position: absolute;
+  inset: auto max(5px, .53rem) calc(max(2px, .24rem) + max(3px,.32rem));
+  height: max(3px, .3rem);
+  border-radius: 99px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+}
+.cc-pinned-settings .cc-pin-fill i { display: block; height: 100%; background: var(--ink); transform-origin: left; }
+.cc-pinned-settings > div { min-height: 0; min-width: 0; }
+.cc-quick-show-all {
+  grid-area: 4 / 1 / 5 / -1;
+  min-height: max(calc(24 * var(--shell-px)), 2.2rem);
+  padding: .18rem .55rem;
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: var(--glass);
+  color: var(--ink);
+  font-size: max(calc(11 * var(--shell-px)), .9rem);
+  font-weight: 640;
+}
+.cc-quick-show-all:is(:hover, :focus-visible) {
+  outline: 2px solid var(--cc-highlight);
+  outline-offset: 1px;
+  box-shadow: var(--ui-focus-halo);
+  background: var(--glass-hi);
+}
+.cc-pinned-settings > .is-moving { z-index: 1; }
+.cc-pinned-settings .cc-quick-control {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: .06rem max(5px, .5rem);
+  align-items: center;
+  min-height: 0;
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  padding: max(3px, .33rem) max(6px, .6rem);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.cc-pinned-settings .cc-quick-control > strong {
+  grid-row: 1;
+  grid-column: 1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: max(calc(10 * var(--shell-px)), .93rem);
+  line-height: 1.1;
+}
+.cc-pinned-settings .cc-quick-control > svg { grid-column: 2; grid-row: 1 / span 2; width: max(12px, 1.15rem); }
+.cc-pinned-settings .cc-quick-control > span:not(.switch,.cc-quick-glance) { grid-row: 2; grid-column: 1; font-size: max(calc(9 * var(--shell-px)), .83rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-pinned-settings .cc-quick-control > .cc-quick-glance {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  width: 100%;
+  font-size: clamp(calc(8 * var(--shell-px)), .77rem, 17px);
+  overflow: visible;
+}
+.cc-pinned-settings .cc-quick-control[data-quick-option="system"] > svg { grid-row: 1; }
+.cc-pinned-settings .cc-quick-control .switch {
+  --mini-switch-height: max(10px, 1.15rem);
+  grid-row: 2;
+  grid-column: 1;
+  width: calc(var(--mini-switch-height) * 1.75);
+  height: var(--mini-switch-height);
+}
+/* The mini toggle overrides the Aster UI toggle's size: its knob moves with the same `translate`
+   property (never a second transform, which pushed the knob and its point outside the track). */
+.cc-pinned-settings .cc-quick-control .switch > span {
+  inset: calc(var(--mini-switch-height) * .14) auto auto calc(var(--mini-switch-height) * .14);
+  margin: 0;
+  width: calc(var(--mini-switch-height) * .72);
+  height: calc(var(--mini-switch-height) * .72);
+}
+.cc-pinned-settings .cc-quick-control .switch.on > span {
+  translate: calc(var(--mini-switch-height) * .75) 0;
+}
+.cc-pinned-settings .cc-quick-tile.is-level .cc-quick-control {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding-block: 0 max(calc(10 * var(--shell-px)), 1.2rem);
+}
+.cc-pinned-settings .cc-quick-tile.is-level .cc-quick-control > svg { display: none; }
+.cc-pinned-settings .cc-quick-control:is(:hover, :focus-visible, .is-focused) { background: var(--glass-hi); }
+.cc-pinned-settings .cc-quick-slider-track.volume-slider {
+  --volume-thumb: max(calc(8 * var(--shell-px)), .78rem);
+  inset: auto max(calc(5 * var(--shell-px)), .53rem) max(calc(2 * var(--shell-px)), .24rem);
+  height: max(calc(9 * var(--shell-px)), .94rem);
+}
+.cc-widgets:has(.cc-widget-audio) { --cc-grid-row-min: max(calc(166 * var(--shell-px)), 11rem); }
+.cc-widget-audio { container: cc-quick-card / size; }
+@container cc-quick-card (max-height: 210px) and ((max-height: 16.41rem) or (not style(--shell-dense: 1))) {
+  /* In shallow cards a two-line title cannot also fit a third row. */
+  .cc-pinned-settings .cc-quick-control:has(> :is(.switch,.cc-quick-detail)) > .aster-icon { display: none; }
+  .cc-pinned-settings .cc-quick-control:has(> .switch) > strong { grid-row: 1 / -1; }
+  .cc-pinned-settings .cc-quick-control > .switch { grid-area: 1 / 2 / -1; }
+  .cc-pinned-settings .cc-quick-control:has(> :is(.cc-quick-detail,.cc-quick-glance)) { padding-inline: max(3px,.32rem); }
+  .cc-pinned-settings .cc-quick-control:has(> .cc-quick-detail) { grid-template-columns: minmax(0, 1fr) max(12px,1.05rem); }
+  .cc-pinned-settings .cc-quick-control:has(> .cc-quick-detail) > strong { grid-column: 1 / -1; -webkit-line-clamp: 1; font-size: max(9px,.9rem); }
+  .cc-pinned-settings .cc-quick-glance { display: flex; justify-content: space-between; }
+  .cc-pinned-settings .cc-quick-glance > span { display: inline; }
+  .cc-pinned-settings .cc-quick-tile.is-level .cc-quick-control > strong { line-height: 1; }
+  .cc-pinned-settings .cc-quick-slider-track.volume-slider { inset-block-end: 1px; }
+}
+@container cc-quick-card (min-height: 225px) or ((min-height: 17.58rem) and style(--shell-dense: 1)) {
+  .cc-pinned-settings .cc-quick-control {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: .25rem;
+    padding: .42rem .5rem;
+    text-align: center;
+  }
+  .cc-pinned-settings .cc-quick-control > svg { width: max(calc(16 * var(--shell-px)), 1.67rem); margin: 0; }
+  .cc-pinned-settings .cc-quick-control > strong { flex-shrink: 0; }
+  .cc-pinned-settings .cc-quick-tile.is-level .cc-quick-control > svg { display: block; }
+  .cc-pinned-settings .cc-quick-glance > span { justify-items: center; }
+}
+@container cc-quick-card ((min-width: 390px) and (min-height: 225px)) or ((min-width: 30.47rem) and (min-height: 17.58rem) and style(--shell-dense: 1)) {
+  .cc-pinned-settings .cc-quick-glance { display: flex; justify-content: center; gap: .6rem; }
+  .cc-pinned-settings .cc-quick-glance > span { display: inline; }
+}
+.news-tab-view {
+  position: absolute;
+  inset: max(84px,8.5rem) var(--pad-x) max(55px,5.2rem);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.news-tab-view .cc-widget-page { min-height: 0; overflow-y: auto; }

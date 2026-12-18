@@ -1,0 +1,64 @@
+.aster-discord-call-slot { display: contents; }
+.aster-discord-caller-avatar { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.aster-notifications .aster-toast.aster-notification-call { height: auto; }
+.aster-notifications .toasts[class*="toast-bottom-"]:has(.aster-notification-call) {
+  bottom: max(34px, calc(var(--ui-hintbar-height) + 1rem));
+}
+.aster-notification-call .aster-toast-visual { position: relative; height: var(--h); }
+/* Only the ringing banner reserves the end of its own animated surface. */
+.aster-notification-call { --call-padding: 14px; --call-line: #ffffff23; }
+.aster-notification-call[data-theme="glass"] { --call-line: var(--ui-line); }
+.aster-notification-call[data-theme="xbox"] [data-part="art"] { border-radius: 50%; corner-shape: round; overflow: hidden; }
+.aster-notification-call[data-theme="xbox"] [data-part="art"] img.aster-discord-caller-avatar { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.aster-toast.aster-notification-call[data-theme] [data-part="surface"] {
+  display: grid; grid-template-columns: minmax(0, 1fr) max-content; grid-template-rows: 100%; overflow: hidden;
+}
+.aster-toast.aster-notification-call[data-theme] [data-part="copy"] { grid-area: 1 / 1 / 2 / 2; right: 12px; width: auto; }
+.aster-toast.aster-notification-call [data-part="title"] { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aster-toast.aster-notification-call [data-part="detail"] { line-height: 1.15; font-size: 13px; }
+.aster-discord-call-controls {
+  position: relative; z-index: 1; grid-area: 1 / 2; width: max-content;
+  border-left: 1px solid var(--call-line); color: inherit; pointer-events: auto;
+  animation: call-controls-in .18s ease-out both;
+}
+.aster-notification-call[data-theme="xbox"] .aster-discord-call-controls { animation-delay: .5s; }
+@keyframes call-controls-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .aster-notification-call .aster-discord-call-controls { animation: none; } }
+.aster-discord-call-actions { display: grid; height: 100%; grid-template-rows: 1fr 1fr; outline: none; }
+.aster-discord-call-actions > .aster-small-button {
+  display: flex; align-items: center; justify-content: flex-start; gap: 7px;
+  min-height: 0; padding: 0 calc(2 * var(--call-padding)) 0 var(--call-padding); white-space: nowrap; border: 0; border-radius: 0;
+  background: color-mix(in srgb, var(--call-tint) 15%, transparent); color: inherit;
+  font: inherit; font-size: 11.25px; font-weight: 600;
+  transition: background-color 140ms, opacity 140ms;
+}
+.aster-discord-call-actions > [data-call-accept] { --call-tint: #29dc83; }
+.aster-discord-call-actions > [data-call-decline] { --call-tint: #ff535e; box-shadow: inset 0 1px var(--call-line); }
+.aster-notification-call:is([data-theme="xbox"],[data-theme="epic"]) .aster-discord-call-actions { background: #10101599; }
+.aster-notification-call[data-theme="xbox"] .aster-discord-call-actions { background: #101015e6; }
+.aster-discord-call-actions > .aster-small-button:not(:disabled):hover,
+.aster-discord-call-actions > .aster-small-button[aria-busy="true"] { background: color-mix(in srgb, var(--call-tint) 29%, transparent); opacity: 1; }
+.aster-discord-call-actions > .aster-small-button:disabled:not([aria-busy="true"]) { opacity: .48; }
+.aster-discord-call-actions > .aster-small-button:focus-visible { outline: none; box-shadow: none; }
+/* The call banner uses fixed design pixels for all themes, including on a 4K screen. */
+.aster-discord-call-actions .glyph.compact-face { box-shadow: none; }
+.aster-discord-call-actions .compact-face svg { display: block; width: 100%; height: 100%; }
+.aster-discord-call-actions .glyph.face { width: 19.5px; height: 19.5px; font-size: 10.5px; }
+/* The platform banners keep their dark surfaces even in Aster’s light theme. */
+.aster-notification-call:not([data-theme="glass"]) .aster-discord-call-actions .glyph.face { color: white; }
+.aster-notification-call:not([data-theme="glass"]) .aster-discord-call-actions .glyph.face.a { color: #7fdc5a; }
+.aster-notification-call:not([data-theme="glass"]) .aster-discord-call-actions .glyph.face.b { color: #ff7976; }
+.aster-notification-call:is([data-theme="xbox"],[data-theme="epic"]) .aster-discord-call-actions .glyph.face { background: #101015; }
+.aster-discord-call-actions .glyph.pad-glyph { width: 21px; height: 21px; }
+.aster-discord-call-actions .glyph.key { height: 17.25px; min-width: 0; width: 39px; font-size: 8.25px; padding: 0 4.5px .75px; border-radius: 3.75px; }
+
+.aster-notice-overlay .aster-discord-call-controls { overflow: hidden; }
+.aster-notice-overlay .aster-call-home {
+  height: 100%; white-space: nowrap;
+  pointer-events: none; display: grid; align-content: center; justify-items: center; gap: 6px;
+  padding: 0 var(--call-padding); font-size: 12px; font-weight: 600;
+}
+.aster-call-home .glyph:not(.key) { width: 23px; height: 23px; }
+.aster-call-home .glyph.key { height: 20px; min-width: 24px; padding: 0 6px; font-size: 11px; }
+.aster-call-home .glyph.key svg { width: 14px; height: 14px; }
+.aster-notice-overlay .aster-notifications .toasts[class*="toast-bottom-"]:has(.aster-notification-call) { bottom: 34px; }

@@ -1,0 +1,87 @@
+.cinema-caption-settings > .aster-modal {
+  display: grid;
+  grid-template: auto minmax(0,1fr) / minmax(0,1fr) minmax(0,1.1fr);
+  align-items: start;
+  gap: max(16px, 2rem);
+  padding-block-start: max(82px, 7.8rem);
+}
+.cinema-caption-settings .aster-panel-heading { grid-column: 1 / -1; }
+.cinema-caption-settings .setup-scroll-frame { min-height: 0; max-height: 100%; }
+.cinema-caption-fields { padding: .35rem max(7px, .7rem) .65rem; }
+.cinema-caption-field-list { display: grid; gap: max(5px, .62rem); }
+.cinema-caption-field-list .setup-news-region-row { grid-template-columns: minmax(100px, 42%) minmax(0, 1fr); }
+.cinema-caption-field-list .setup-news-select { white-space: nowrap; }
+/* The playback engine rows made the list taller than the screen: the nested grid must stay in its
+   row (the modal aligns its items to the start) so the list scrolls and the side note stays in view. */
+.cinema-caption-settings .aster-settings-nested { align-self: stretch; min-height: 0; max-height: 100%; }
+.cinema-caption-field-list .setup-news-select { min-width: 0; }
+.cinema-caption-field-list .setup-news-select > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cinema-caption-preview {
+  display: grid;
+  align-items: end;
+  justify-items: center;
+  aspect-ratio: 16 / 9;
+  min-height: 90px;
+  padding: 11% 8%;
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  background: radial-gradient(ellipse at 74% 16%, #536373, transparent 47%), linear-gradient(157deg, #242c38 12%, #12161e 80%);
+}
+.cinema-caption-sample {
+  padding: .24em .52em;
+  border-radius: .14em;
+  color: var(--cinema-caption-color);
+  background: rgb(0 0 0 / var(--cinema-caption-background));
+  font-size: calc(clamp(16px,2.3rem,35px) * var(--cinema-caption-size));
+  font-weight: 600;
+  font-family: var(--cinema-caption-font, sans-serif);
+  line-height: 1.24;
+  text-align: center;
+  text-shadow: var(--cinema-caption-edge, none);
+  transition: color .17s ease, background-color .17s ease, font-size .17s ease, text-shadow .17s ease;
+}
+.aster-native-video::cue {
+  color: var(--cinema-caption-color, #fff);
+  background-color: rgb(0 0 0 / var(--cinema-caption-background, .75));
+  text-shadow: var(--cinema-caption-edge, none);
+  font-size: calc(clamp(16px, 2.2vh, 30px) * var(--cinema-caption-size, 1));
+  font-family: var(--cinema-caption-font, sans-serif);
+}
+.aster-streaming-player.is-expanded .aster-native-video::cue { font-size: calc(max(20px, 3.8vh) * var(--cinema-caption-size, 1)); }
+@media (max-width: 650px) {
+  .cinema-caption-settings > .aster-modal { grid-template: auto auto minmax(0,1fr) / minmax(0,1fr); }
+  .cinema-caption-preview { aspect-ratio: auto; min-height: min(23vh, 150px); padding: .7rem; }
+}
+@media (prefers-reduced-motion: reduce) { .cinema-caption-sample { transition: none; } }
+
+/* Text subtitles drawn by Aster (CinemaTextCaptions.tsx): one fixed place, set by the user; each line its own
+   box, so the background hugs every line and never shows as a loose patch. */
+.cinema-text-captions {
+  position: absolute;
+  inset-inline: 6%;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  gap: .12em;
+  pointer-events: none;
+  font-size: calc(max(20px, 3.8vh) * var(--cinema-caption-size, 1));
+  font-family: var(--cinema-caption-font, sans-serif);
+  font-weight: 500;
+  line-height: 1.22;
+  color: var(--cinema-caption-color, #fff);
+  text-shadow: var(--cinema-caption-edge, none);
+}
+.cinema-text-captions.is-top { top: 6%; }
+.cinema-text-captions.is-middle { top: 50%; translate: 0 -50%; }
+.cinema-text-caption { display: grid; justify-items: center; width: 100%; text-align: center; }
+.cinema-text-caption.is-start { justify-items: start; text-align: start; }
+.cinema-text-caption.is-end { justify-items: end; text-align: end; }
+.cinema-caption-line { display: block; max-width: 100%; }
+.cinema-caption-line > span {
+  padding: .04em .32em;
+  border-radius: .12em;
+  background: rgb(0 0 0 / var(--cinema-caption-background, .75));
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  white-space: pre-wrap;
+}

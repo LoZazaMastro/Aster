@@ -1,0 +1,139 @@
+.artpick {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: .85rem;
+}
+.art-kind-tabs { flex: none; min-width: 0; }
+.art-kind-tabs .filter-rail { padding: 0; width: 100%; }
+.art-kind-tabs .filter-track { gap: clamp(.75rem, 2.2vw, 2.4rem); }
+.art-kind-tabs .filter { font-size: clamp(13px, 1.55vw, 28px); }
+.art-kind-tabs .filter.is-active { font-size: clamp(22px, 2.8vw, 49px); }
+.artpick-panel { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
+.artpick-panel[data-kind] { gap: .55rem; }
+.art-source-brand { display: inline-flex; align-items: center; gap: .55rem; vertical-align: middle; }
+.art-source-brand .art-filter-brand { width: 1.45em; height: 1.45em; flex: none; }
+.art-source-brand[data-artwork-source="steamgriddb"] .art-filter-brand { width: 1.8em; height: 1.8em; }
+.art-source-brand[data-artwork-source="iidb"] .art-filter-brand { width: 2.15em; }
+.art-source-brand .iidb-logo { width: 100%; }
+.artpick-status-row { width: fit-content; max-width: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: .55rem 1rem; }
+.artpick-key-action { padding: .42rem .8rem; font-size: max(12px, 1rem); }
+.artpick-filter-action { display: inline-flex; align-items: center; gap: .42rem; }
+.artpick-filter-action > span { display: inline-flex; flex: none; }
+.artpick-status { min-height: 1rem; color: var(--ink-3); font-size: max(12px,1.02rem); overflow-wrap: anywhere; }
+.artpick-status .aster-loader { --aster-loader-size: max(12px, 1rem); margin-inline-end: .45rem; }
+.artpick-grid-size { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.artpick-gallery { flex: 1; }
+.artpick .artpick-grid {
+  margin: 0;
+  padding: .95rem 1.55rem 1.25rem .85rem;
+  gap: clamp(.55rem,1.4vw,1.35rem);
+}
+.artpick .artpick-tile { color: var(--ink); background: var(--glass); box-shadow: inset 0 0 0 1px var(--stroke); }
+.artpick .artpick-tile:is(.is-focused,:focus-visible) {
+  color: var(--ink);
+  background: var(--glass-hi);
+  box-shadow: 0 0 0 .18rem var(--accent), var(--ui-focus-halo);
+  outline: none;
+  transform: none;
+}
+.art-saved-scroll { padding: max(8px, .85rem) max(9px, .9rem) max(14px, 1.2rem); }
+.art-saved-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: stretch; gap: clamp(8px, 1.25vw, 22px); }
+.art-saved-grid[data-app] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.art-saved-item { position: relative; min-width: 0; }
+.art-saved-tile {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: max(8px, .75rem);
+  width: 100%;
+  height: 100%;
+  padding: max(7px, .8rem);
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: var(--glass);
+  color: var(--ink);
+  text-align: start;
+  transition: background .18s ease, box-shadow .18s ease;
+}
+.art-saved-tile:hover { background: var(--glass-hi); }
+.art-saved-tile:is(.is-focused, :focus-visible), .art-saved-restore:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 max(1.5px, .14rem) var(--accent), var(--ui-focus-halo);
+}
+.aster-light :is(.art-saved-tile:is(.is-focused, :focus-visible), .art-saved-restore:focus-visible) {
+  box-shadow: 0 0 0 max(1.5px, .14rem) var(--aster-focus-ink), var(--ui-focus-halo);
+}
+.art-saved-media {
+  display: grid;
+  place-items: center;
+  position: relative;
+  place-self: center;
+  width: min(100%, calc(clamp(110px, 33vh, 420px) * var(--art-aspect)));
+  min-width: 0;
+  aspect-ratio: var(--art-aspect);
+  overflow: hidden;
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink-3);
+}
+.art-saved-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.art-saved-meta { display: grid; align-content: start; gap: .3rem; }
+.art-saved-meta strong { font-size: max(13px,1.26rem); overflow-wrap: anywhere; }
+.art-saved-meta > span, .art-saved-meta small { color: var(--ink-2); font-size: max(11px,1rem); }
+.art-saved-meta small { font-variant-numeric: tabular-nums; }
+.art-saved-restore {
+  position: absolute;
+  top: max(13px, 1.3rem);
+  inset-inline-end: max(13px, 1.3rem);
+  display: grid;
+  place-items: center;
+  width: clamp(29px, 2.85rem, 42px);
+  aspect-ratio: 1;
+  border: 1px solid #ffffff78;
+  border-radius: 50%;
+  background: #101117d9;
+  color: #fff;
+}
+.art-saved-restore:hover { background: #101117; }
+.art-saved-restore svg { width: 60%; height: auto; }
+@media (max-width: 690px) {
+  .art-saved-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .art-saved-tile { transition: none; }
+}
+.artpick-tile > span:not(.artpick-check) { overflow-wrap: anywhere; }
+
+.artpick-entry { position: relative; display: grid; align-content: start; gap: .38rem; min-width: 0; }
+.artpick-entry .artpick-proportional {
+  width: min(100%, calc(44vh * var(--art-aspect)));
+  justify-self: center;
+  aspect-ratio: var(--art-aspect);
+}
+.artpick-entry .artwork-proportional-img { object-fit: contain; }
+.artpick-dimensions { display: flex; flex-wrap: wrap; justify-content: center; gap: .2em .53em; min-width: 0; color: var(--ink-2); font-size: max(11px,.88rem); text-align: center; font-variant-numeric: tabular-nums; }
+.artpick-author { min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+.artpick-author::before { content: "·"; margin-inline-end: .53em; color: var(--ink-2); }
+.artpick-preview-button {
+  position: absolute;
+  z-index: 2;
+  top: max(5px, .5rem);
+  inset-inline-start: max(5px, .5rem);
+  display: grid;
+  place-items: center;
+  width: max(28px, 2.25rem);
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid #ffffff7a;
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: #181920d9;
+  color: #fff;
+  opacity: 0;
+  transition: opacity .15s ease;
+}
+.artpick-preview-button svg { width: 58%; height: auto; }
+.artpick-entry:is(:hover, :focus-within) .artpick-preview-button { opacity: 1; }
+.artpick-preview-button:focus-visible { outline: var(--ui-focus-width) solid var(--ui-focus-color); outline-offset: 2px; }
+@media (hover: none) { .artpick-preview-button { opacity: 1; } }

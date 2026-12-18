@@ -1,0 +1,222 @@
+/* Aster UI — design tokens.
+   One source for colour, type, space, shape, depth, motion and focus. Every screen reads
+   these through `var(--ui-…)`; the legacy names (--bg, --ink, --glass, --stroke…) are aliases
+   kept so older stylesheets follow the brand without being rewritten in one go.
+
+   Authored at 1920×1080 where 1rem = 16px (the root scales with the screen, see styles.css).
+   Values that must stay legible on a 7" handheld carry a px floor through max().
+
+   Themes: dark is the default on :root; `.aster-light` (set on .app by App.tsx) swaps the
+   neutrals. The accent is the user's choice, written to :root as --accent by App.tsx. */
+
+:root {
+  /* ---- Brand primitives (do not use directly in components) ---------------------- */
+  --aster-yellow: #ffcf12;
+  --aster-black: #0b0b0c;
+  --aster-paper: #f4f4f1;
+  --aster-mute: #8a8a86;
+
+  /* ---- Colour: neutrals, dark theme --------------------------------------------- */
+  /* Warm-neutral greys, chroma ≈ 0: the stage stays out of the way of the art. */
+  --ui-canvas: #0b0b0c;           /* the screen */
+  --ui-surface-1: #131315;        /* panels, cards, inputs at rest */
+  --ui-surface-2: #1b1b1e;        /* raised: focused row, popovers, dialogs */
+  --ui-surface-3: #252528;        /* wells: slider rail, toggle off, pressed */
+  /* Veils: the same steps as translucent ink, for surfaces drawn over artwork.
+     Never with backdrop-filter on repeated elements. */
+  --ui-veil-1: rgb(244 244 241 / .06);
+  --ui-veil-2: rgb(244 244 241 / .10);
+  --ui-veil-3: rgb(244 244 241 / .16);
+  --ui-scrim: rgb(11 11 12 / .78);  /* behind dialogs */
+
+  --ui-ink-1: #f4f4f1;                                   /* titles, labels, active */
+  --ui-ink-2: rgb(244 244 241 / .72);                    /* body, values */
+  --ui-ink-3: rgb(244 244 241 / .52);                    /* captions, inactive tabs, eyebrows */
+  --ui-ink-disabled: rgb(244 244 241 / .30);
+  --ui-line: rgb(244 244 241 / .10);                     /* hairlines, card edges */
+  --ui-line-strong: rgb(244 244 241 / .18);              /* input borders, keycaps, tracks */
+  --ui-on-ink: #0b0b0c;                                   /* text drawn on an ink-1 fill */
+
+  /* ---- Colour: accent («il punto di luce») --------------------------------------- */
+  /* The only colour of the interface. Marks focus and state, never decoration, never text fill. */
+  --ui-accent: var(--accent, #ffcf12);
+  --ui-accent-line: var(--ui-accent);                    /* stems, slider fill on focus */
+  --ui-accent-soft: color-mix(in oklab, var(--ui-accent) 16%, transparent);
+  --ui-accent-glow: color-mix(in oklab, var(--ui-accent) 34%, transparent);
+
+  /* ---- Colour: status ------------------------------------------------------------ */
+  /* Status uses a dot or a stem, not tinted surfaces. */
+  --ui-good: #4fd58b;
+  --ui-warn: #ffb547;
+  --ui-bad: #ff5f57;
+  --ui-info: var(--ui-ink-2);
+
+  /* ---- Typography --------------------------------------------------------------- */
+  /* Google Sans Flex: geometric, round bowls like the «a». The wordmark keeps its own drawing;
+     the interface tunes weight, optical size and tracking only. */
+  --ui-font: "Google Sans Flex Variable", "Google Sans Variable", system-ui, sans-serif;
+  --ui-font-display: "Google Sans Flex Variable", "Google Sans Variable", system-ui, sans-serif;
+
+  --ui-text-display: max(34px, 4.5rem);  --ui-lh-display: 1;     --ui-w-display: 640; --ui-track-display: -.045em;
+  --ui-text-title-1: max(26px, 3.25rem); --ui-lh-title-1: 1.04;  --ui-w-title-1: 630; --ui-track-title-1: -.04em;
+  --ui-text-title-2: max(20px, 2rem);    --ui-lh-title-2: 1.1;   --ui-w-title-2: 620; --ui-track-title-2: -.03em;
+  --ui-text-title-3: max(16px, 1.5rem);  --ui-lh-title-3: 1.2;   --ui-w-title-3: 600; --ui-track-title-3: -.02em;
+  --ui-text-label:   max(14px, 1.25rem); --ui-lh-label: 1.25;    --ui-w-label: 580;   --ui-track-label: -.01em;
+  --ui-text-body:    max(13px, 1.125rem);--ui-lh-body: 1.45;     --ui-w-body: 450;    --ui-track-body: 0;
+  --ui-text-caption: max(12px, 1rem);    --ui-lh-caption: 1.4;   --ui-w-caption: 500; --ui-track-caption: 0;
+  --ui-text-eyebrow: max(10px, .875rem); --ui-lh-eyebrow: 1.2;   --ui-w-eyebrow: 650; --ui-track-eyebrow: .14em;
+  --ui-text-micro:   max(9px, .75rem);   --ui-lh-micro: 1;       --ui-w-micro: 700;   --ui-track-micro: .04em;
+
+  /* ---- Space (4-point grid) ----------------------------------------------------- */
+  --ui-space-1: .25rem;   /*  4 */
+  --ui-space-2: .5rem;    /*  8 */
+  --ui-space-3: .75rem;   /* 12 */
+  --ui-space-4: 1rem;     /* 16 */
+  --ui-space-5: 1.25rem;  /* 20 */
+  --ui-space-6: 1.5rem;   /* 24 */
+  --ui-space-8: 2rem;     /* 32 */
+  --ui-space-10: 2.5rem;  /* 40 */
+  --ui-space-12: 3rem;    /* 48 */
+  --ui-space-16: 4rem;    /* 64 */
+  --ui-space-20: 5rem;    /* 80 */
+  /* Layout: TV title-safe margins and the fixed bands of the shell. */
+  --ui-gutter-start: 6.5rem;
+  --ui-gutter-end: 4.5rem;
+  --ui-topbar-height: 7rem;
+  --ui-hintbar-height: 5.5rem;
+  --ui-target-min: max(40px, 3.25rem);    /* smallest focusable target */
+  --ui-row-min: max(40px, 4.2rem);
+
+  /* ---- Shape (squircle of the «a», K 0.66) -------------------------------------- */
+  /* Where the engine supports corner-shape the radii grow and the corners become
+     superellipses; elsewhere they fall back to round corners of the same visual weight. */
+  --ui-corner: round;
+  --ui-radius-xs: .375rem;   /* keycaps, badges */
+  --ui-radius-sm: .625rem;   /* chips, small buttons, thumbnails */
+  --ui-radius-md: .875rem;   /* rows, buttons, inputs */
+  --ui-radius-lg: 1.25rem;   /* cards, panels, tiles */
+  --ui-radius-xl: 1.75rem;   /* dialogs, sheets */
+  --ui-radius-pill: 999px;   /* toggles, slider rails, progress — never on cards */
+  /* The spur: the 12° cut that closes the stem of the «a». */
+  --ui-spur-angle: -12deg;
+  --ui-stem-width: max(3px, .22rem);
+
+  /* ---- Elevation ---------------------------------------------------------------- */
+  /* On dark, depth is mostly lightness (surface-1 → 3); shadows only on floating layers. */
+  --ui-elev-1: 0 .5rem 1.5rem -1rem rgb(0 0 0 / .6);
+  --ui-elev-2: 0 1.25rem 3rem -1rem rgb(0 0 0 / .7);
+  --ui-elev-3: 0 2rem 5rem -1rem rgb(0 0 0 / .78);
+
+  /* ---- Motion ------------------------------------------------------------------- */
+  --ui-ease-out: cubic-bezier(.16, 1, .3, 1);        /* settle: focus, entries */
+  --ui-ease-standard: cubic-bezier(.2, .8, .2, 1);   /* moves between two places */
+  --ui-ease-in: cubic-bezier(.4, 0, 1, 1);           /* exits */
+  --ui-ease-pop: cubic-bezier(.34, 1.5, .64, 1);     /* one small overshoot: toggles, press release */
+  --ui-dur-instant: 0s;      /* background/text swaps that cross the same grey */
+  --ui-dur-fast: .12s;       /* press, hover tint */
+  --ui-dur-base: .2s;        /* focus ring, colour */
+  --ui-dur-move: .32s;       /* layout moves and directional reflection */
+  --ui-dur-screen: .36s;     /* screen entry */
+  --ui-dur-slow: .6s;        /* toasts, the eye's gestures */
+
+  /* ---- Focus (controller first) ------------------------------------------------- */
+  --ui-focus-color: var(--ui-accent);
+  --ui-focus-width: max(2px, .16rem);
+  --ui-focus-halo: 0 0 1.1rem color-mix(in oklab, var(--ui-accent) 30%, transparent);
+  --ui-focus-ring: 0 0 0 var(--ui-focus-width) var(--ui-focus-color);
+  --ui-focus: var(--ui-focus-ring), var(--ui-focus-halo);
+
+  /* ---- Legacy aliases ----------------------------------------------------------- */
+  --bg: var(--ui-canvas);
+  --ink: var(--ui-ink-1);
+  --ink-2: var(--ui-ink-2);
+  --ink-3: var(--ui-ink-3);
+  --ink-4: var(--ui-line-strong);
+  --glass: var(--ui-veil-2);
+  --glass-hi: var(--ui-veil-3);
+  --stroke: var(--ui-line-strong);
+  --good: var(--ui-good);
+  --warn: var(--ui-warn);
+  --bad: var(--ui-bad);
+  --font: var(--ui-font);
+  --ease: var(--ui-ease-out);
+  --bounce: var(--ui-ease-pop);
+  --pad-x: var(--ui-gutter-start);
+  --aster-focus-halo: var(--ui-focus-halo);
+}
+
+@supports (corner-shape: squircle) {
+  :root {
+    --ui-corner: squircle;
+    --ui-radius-xs: .5rem;
+    --ui-radius-sm: 1rem;
+    --ui-radius-md: 1.375rem;
+    --ui-radius-lg: 2rem;
+    --ui-radius-xl: 2.75rem;
+  }
+}
+
+/* ---- Light theme -------------------------------------------------------------------- */
+/* Paper, not white: the brand's «Chiaro». The accent is too pale to draw a ring on paper,
+   so focus becomes an ink ring and the accent stays as halo, stem and dot. */
+.aster-light {
+  --ui-canvas: #edece8;
+  --ui-surface-1: #f6f6f3;
+  --ui-surface-2: #ffffff;
+  --ui-surface-3: #dfded9;
+  /* On paper a raised surface goes toward white, not toward ink. */
+  --ui-veil-1: rgb(255 255 255 / .45);
+  --ui-veil-2: rgb(255 255 255 / .72);
+  --ui-veil-3: rgb(255 255 255 / .94);
+  --ui-scrim: rgb(237 236 232 / .84);
+
+  --ui-ink-1: #0b0b0c;
+  --ui-ink-2: rgb(11 11 12 / .72);
+  --ui-ink-3: rgb(11 11 12 / .56);
+  --ui-ink-disabled: rgb(11 11 12 / .30);
+  --ui-line: rgb(11 11 12 / .09);
+  --ui-line-strong: rgb(11 11 12 / .18);
+  --ui-on-ink: #f4f4f1;
+
+  --ui-accent-line: color-mix(in oklab, var(--ui-accent) 86%, #0b0b0c);
+  --ui-accent-glow: color-mix(in oklab, var(--ui-accent) 55%, transparent);
+
+  --ui-good: #1f8a52;
+  --ui-warn: #b86e00;
+  --ui-bad: #d23b33;
+  --ui-info: var(--ui-ink-2);
+
+  --ui-elev-1: 0 .5rem 1.5rem -1rem rgb(20 20 18 / .22);
+  --ui-elev-2: 0 1.25rem 3rem -1rem rgb(20 20 18 / .24);
+  --ui-elev-3: 0 2rem 5rem -1rem rgb(20 20 18 / .28);
+
+  --ui-focus-color: var(--ui-ink-1);
+  --ui-focus-halo: 0 0 1.25rem color-mix(in oklab, var(--ui-accent) 55%, transparent);
+  --ui-focus-ring: 0 0 0 var(--ui-focus-width) var(--ui-focus-color);
+  --ui-focus: var(--ui-focus-ring), var(--ui-focus-halo);
+
+  /* Legacy aliases must be re-declared: a var() resolves where it is declared. */
+  --bg: var(--ui-canvas);
+  --ink: var(--ui-ink-1);
+  --ink-2: var(--ui-ink-2);
+  --ink-3: var(--ui-ink-3);
+  --ink-4: var(--ui-line-strong);
+  --glass: var(--ui-veil-2);
+  --glass-hi: var(--ui-veil-3);
+  --stroke: var(--ui-line-strong);
+  --good: var(--ui-good);
+  --warn: var(--ui-warn);
+  --bad: var(--ui-bad);
+  --aster-focus-halo: var(--ui-focus-halo);
+  --aster-focus-ink: var(--ui-ink-1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ui-dur-fast: .01ms;
+    --ui-dur-base: .01ms;
+    --ui-dur-move: .01ms;
+    --ui-dur-screen: .01ms;
+    --ui-dur-slow: .01ms;
+  }
+}

@@ -1,0 +1,32 @@
+:root.is-theme-sweeping::view-transition { pointer-events: none; }
+
+:root.is-theme-sweeping::view-transition-group(root),
+:root.is-theme-sweeping::view-transition-old(root),
+:root.is-theme-sweeping::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+:root.is-theme-sweeping::view-transition-new(root) {
+  z-index: 1;
+  mask: linear-gradient(to right, #000 46%, transparent 54%) right center / 220% 100% no-repeat;
+  animation: aster-theme-sweep 1s cubic-bezier(.35, 0, .45, 1) both;
+}
+
+/* The fade variant (onboarding): the new theme dissolves in where it stands, nothing travels. */
+:root.is-theme-sweeping.is-theme-fading::view-transition-new(root) {
+  mask: none;
+  animation: aster-theme-fade .7s cubic-bezier(.4, 0, .2, 1) both;
+}
+@keyframes aster-theme-fade { from { opacity: 0; } to { opacity: 1; } }
+
+@keyframes aster-theme-sweep {
+  to { mask-position: left center; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root.is-theme-sweeping::view-transition-new(root) {
+    animation: none;
+    mask: none;
+  }
+}

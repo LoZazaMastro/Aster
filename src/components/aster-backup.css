@@ -1,0 +1,8 @@
+.aster-backup-detail {
+  margin: 0 0 1rem;
+  color: var(--ink-3);
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.aster-backup-detail:empty { display: none; }

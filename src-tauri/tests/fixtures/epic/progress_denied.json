@@ -1,0 +1,9 @@
+{
+  "errors": [
+    { "message": "Access denied", "locations": [{ "line": 3, "column": 5 }],
+      "correlationId": "00000000-0000-0000-0000-000000000000",
+      "serviceResponse": "{\"errorCode\":\"errors.com.epicgames.common.authentication.token_verification_failed\",\"numericErrorCode\":1014}",
+      "path": ["PlayerAchievement", "playerAchievementGameRecordsBySandbox"] }
+  ],
+  "data": { "PlayerAchievement": { "playerAchievementGameRecordsBySandbox": null } }
+}

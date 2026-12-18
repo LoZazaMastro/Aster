@@ -1,0 +1,330 @@
+/* Aster UI — component layer. Reads only tokens from ./tokens.css.
+   Every interactive part follows the same state ladder:
+     rest → hover (pointer) → focus (controller, the strongest) → pressed → selected / disabled.
+   Controller focus is `.is-focused` (set by the screen's input handler) or :focus-visible;
+   pointer hover only shows when html[data-pointer-navigation] is set. */
+
+/* ---- Stem («lo sperone»): the stem of the «a», cut at 12° ------------------------------ */
+.ui-stem {
+  display: inline-block;
+  flex: none;
+  width: var(--ui-stem-width);
+  height: 1em;
+  border-radius: 1px;
+  background: currentColor;
+  transform: skewX(var(--ui-spur-angle));
+  vertical-align: -.12em;
+}
+.ui-stem.is-accent { color: var(--ui-accent-line); }
+
+/* ---- Eyebrow / section label ----------------------------------------------------------- */
+.ui-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-3);
+  margin: 0;
+  color: var(--ui-ink-3);
+  font-size: var(--ui-text-eyebrow);
+  font-weight: var(--ui-w-eyebrow);
+  line-height: var(--ui-lh-eyebrow);
+  letter-spacing: var(--ui-track-eyebrow);
+  text-transform: uppercase;
+}
+.ui-eyebrow > .ui-stem { height: 1.15em; opacity: .7; }
+
+/* ---- Focus utility --------------------------------------------------------------------- */
+.ui-focusable { transition: box-shadow var(--ui-dur-base) var(--ui-ease-out), background-color var(--ui-dur-fast); }
+.ui-focusable:is(.is-focused, :focus-visible),
+html[data-pointer-navigation] .ui-focusable:not(:disabled):hover { outline: none; box-shadow: var(--ui-focus); }
+
+/* A brief lift in the existing accent halo. Only opacity is animated, never the artwork or ring. */
+:where(.setup-action, .section-navigation > .tab) { position: relative; }
+:where(.setup-action, .ui-button, .section-navigation > .tab)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  corner-shape: inherit;
+  box-shadow: var(--ui-focus-halo);
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-fast-navigation], [data-pointer-navigation])
+  :is(.setup-action:not([role="tab"]), .ui-button, .section-navigation > .tab[data-selection-ready]):is(.is-focused, :focus-visible):not(:disabled, [aria-disabled="true"])::after {
+    animation: aster-focus-glow 320ms var(--ui-ease-out);
+  }
+}
+@keyframes aster-focus-glow {
+  from, to { opacity: 0; }
+  27% { opacity: .42; }
+}
+
+/* ---- Button ------------------------------------------------------------------------------ */
+.ui-button {
+  --ui-button-height: max(40px, 3.5rem);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ui-space-3);
+  min-height: var(--ui-button-height);
+  padding: 0 var(--ui-space-6);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  color: var(--ui-ink-2);
+  font-family: var(--ui-font);
+  font-size: var(--ui-text-label);
+  font-weight: var(--ui-w-label);
+  letter-spacing: var(--ui-track-label);
+  line-height: 1;
+  white-space: nowrap;
+  transition: color var(--ui-dur-fast), background-color var(--ui-dur-instant), box-shadow var(--ui-dur-base) var(--ui-ease-out),
+    scale var(--ui-dur-move) var(--ui-ease-pop);
+}
+.ui-button.is-lg { --ui-button-height: max(48px, 4.5rem); padding-inline: var(--ui-space-8); font-size: var(--ui-text-title-3); }
+.ui-button-icon { display: inline-grid; place-items: center; flex: none; width: 1.3em; height: 1.3em; }
+.ui-button-icon > :is(svg, img, .aster-icon) { width: 100%; height: 100%; }
+.ui-button:disabled, .ui-button[aria-disabled="true"] { color: var(--ui-ink-disabled); }
+
+/* A text action uses the same focus surface and contour as a row. */
+.ui-button.is-text { min-height: var(--ui-target-min); padding-inline: var(--ui-space-4); }
+.ui-button.is-text:not(:disabled):not([aria-disabled="true"]):is(.is-focused, :focus-visible),
+html[data-pointer-navigation] .ui-button.is-text:not(:disabled):not([aria-disabled="true"]):hover {
+  outline: none;
+  color: var(--text-action-focus-ink, var(--ui-ink-1));
+  background: var(--ui-veil-2);
+  box-shadow: var(--text-action-focus-shadow, var(--ui-focus));
+}
+.ui-button.is-text.is-selected { color: var(--ui-ink-1); }
+.ui-button.is-text:active { scale: .98; }
+
+/* Tonal — a contained action. On focus it swaps to ink (the console "swap"), with no fade:
+   fill and label cross the same grey halfway, so the change is instant and the scale moves. */
+.ui-button.is-tonal { background: var(--ui-veil-2); color: var(--ui-ink-1); box-shadow: inset 0 0 0 1px var(--ui-line); }
+.ui-button.is-tonal:is(.is-focused, :focus-visible), html[data-pointer-navigation] .ui-button.is-tonal:not(:disabled):hover {
+  outline: none; background: var(--ui-ink-1); color: var(--ui-on-ink); box-shadow: var(--ui-focus-halo); scale: 1.04;
+}
+.ui-button.is-tonal:active { scale: .98; }
+.ui-button.is-tonal:disabled { background: var(--ui-veil-1); box-shadow: none; scale: 1; }
+
+/* Icon — a squircle key. Its label lives in aria-label and in the hint bar. */
+.ui-button.is-icon { width: var(--ui-button-height); padding: 0; background: var(--ui-veil-1); color: var(--ui-ink-2); }
+.ui-button.is-icon .ui-button-icon { width: 46%; height: 46%; }
+.ui-button.is-icon:is(.is-focused, :focus-visible), html[data-pointer-navigation] .ui-button.is-icon:not(:disabled):hover {
+  outline: none; background: var(--ui-ink-1); color: var(--ui-on-ink); box-shadow: var(--ui-focus-halo); scale: 1.06;
+}
+
+/* Danger: armed after the first A, waits for the second. */
+.ui-button.is-danger.is-armed { background: var(--ui-bad); color: #fff; box-shadow: 0 0 1.2rem color-mix(in oklab, var(--ui-bad) 40%, transparent); }
+.ui-button.is-text.is-danger.is-armed {
+  --text-action-focus-ink: var(--ui-bad);
+  --text-action-focus-shadow: 0 0 0 var(--ui-focus-width) var(--ui-bad);
+  background: var(--ui-veil-2);
+  color: var(--ui-bad);
+  box-shadow: var(--text-action-focus-shadow);
+}
+
+/* ---- Row (list, settings) ------------------------------------------------------------- */
+.ui-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-4);
+  width: 100%;
+  min-height: var(--ui-row-min);
+  padding: var(--ui-space-3) var(--ui-space-5);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  color: var(--ui-ink-1);
+  text-align: start;
+  transition: background-color var(--ui-dur-fast), box-shadow var(--ui-dur-base) var(--ui-ease-out);
+}
+.ui-row:is(.is-focused, :focus-visible) { outline: none; background: var(--ui-veil-2); box-shadow: var(--ui-focus); }
+html[data-pointer-navigation] .ui-row:not(:disabled):hover { background: var(--ui-veil-1); }
+.ui-row:active { background: var(--ui-veil-3); }
+.ui-row:disabled, .ui-row[aria-disabled="true"] { color: var(--ui-ink-disabled); }
+.ui-row-label { font-size: var(--ui-text-label); font-weight: var(--ui-w-label); letter-spacing: var(--ui-track-label); }
+.ui-row-detail { color: var(--ui-ink-2); font-size: var(--ui-text-caption); font-weight: var(--ui-w-caption); }
+.ui-row-value { color: var(--ui-ink-2); font-size: var(--ui-text-caption); font-weight: 520; text-align: end; }
+
+/* ---- Panel / card ------------------------------------------------------------------------ */
+.ui-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-4);
+  padding: var(--ui-space-6);
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-1);
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+  color: var(--ui-ink-1);
+  transition: box-shadow var(--ui-dur-base) var(--ui-ease-out), background-color var(--ui-dur-fast);
+}
+.ui-panel.is-raised { background: var(--ui-surface-2); box-shadow: inset 0 0 0 1px var(--ui-line), var(--ui-elev-2); }
+.ui-panel.is-on-art { background: var(--ui-veil-2); }
+.ui-panel.is-focusable:is(.is-focused, :focus-visible) { outline: none; box-shadow: inset 0 0 0 1px var(--ui-line), var(--ui-focus); }
+html[data-pointer-navigation] .ui-panel.is-focusable:hover { box-shadow: inset 0 0 0 1px var(--ui-line), var(--ui-focus); }
+.ui-panel-header { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--ui-space-4); min-width: 0; }
+.ui-panel-titles { display: grid; gap: var(--ui-space-2); min-width: 0; }
+.ui-panel-title {
+  margin: 0;
+  font-size: var(--ui-text-title-3);
+  font-weight: var(--ui-w-title-3);
+  line-height: var(--ui-lh-title-3);
+  letter-spacing: var(--ui-track-title-3);
+  overflow-wrap: anywhere;
+}
+
+/* ---- Toggle ------------------------------------------------------------------------------ */
+/* Off: an empty well. On: an ink track whose knob carries the point of light, like the «a». */
+.ui-toggle, .switch {
+  position: relative;
+  /* A span: outside a flex row (the Enhancements panel's value) it had no width, and only the knob showed. */
+  display: inline-block;
+  vertical-align: middle;
+  flex: none;
+  width: max(36px, 3.25rem);
+  height: max(22px, 1.875rem);
+  border-radius: var(--ui-radius-pill);
+  background: var(--ui-surface-3);
+  box-shadow: inset 0 0 0 1px var(--ui-line-strong);
+  transition: background-color var(--ui-dur-base);
+}
+.ui-toggle > span, .switch > span {
+  position: absolute;
+  top: 50%;
+  left: max(3px, .25rem);
+  width: max(16px, 1.375rem);
+  height: max(16px, 1.375rem);
+  margin-top: calc(max(16px, 1.375rem) / -2);
+  border-radius: 50%;
+  background: var(--ui-ink-3);
+  box-shadow: none;
+  transition: translate var(--ui-dur-move) var(--ui-ease-pop), background-color var(--ui-dur-base);
+}
+.ui-toggle > span::after, .switch > span::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 42%;
+  height: 42%;
+  border-radius: 50%;
+  background: var(--ui-accent);
+  scale: 0;
+  transition: scale var(--ui-dur-move) var(--ui-ease-pop);
+}
+:is(.ui-toggle, .switch):is(.is-on, .on, [aria-checked="true"]) { background: var(--ui-ink-1); box-shadow: none; }
+:is(.ui-toggle, .switch):is(.is-on, .on, [aria-checked="true"]) > span {
+  translate: calc(max(36px, 3.25rem) - max(16px, 1.375rem) - 2 * max(3px, .25rem)) 0;
+  background: var(--ui-canvas);
+}
+:is(.ui-toggle, .switch):is(.is-on, .on, [aria-checked="true"]) > span::after { scale: 1; }
+.ui-toggle:disabled, .ui-toggle[aria-disabled="true"] { opacity: .45; }
+
+/* ---- Progress (and the look of a slider at rest) ----------------------------------------- */
+/* An ink line with the point of light at its head, as in the installer. */
+.ui-progress {
+  --ui-progress: 0%;
+  position: relative;
+  height: max(4px, .375rem);
+  border-radius: var(--ui-radius-pill);
+  background: var(--ui-surface-3);
+}
+.ui-progress::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--ui-progress);
+  border-radius: inherit;
+  background: var(--ui-ink-1);
+  transition: width var(--ui-dur-slow) var(--ui-ease-out);
+}
+.ui-progress::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: var(--ui-progress);
+  width: max(9px, .75rem);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--ui-accent);
+  box-shadow: 0 0 0 max(2px, .16rem) var(--ui-canvas);
+  translate: -50% -50%;
+  transition: left var(--ui-dur-slow) var(--ui-ease-out);
+}
+
+/* ---- Speech bubble (Aster speaks) ------------------------------------------------------ */
+.ui-speech {
+  --ui-speech-eye: max(36px, 3.5rem);
+  display: flex;
+  align-items: flex-end;
+  gap: var(--ui-space-4);
+  max-width: min(100%, 44rem);
+  color: var(--ui-ink-1);
+}
+.ui-speech.is-end { flex-direction: row-reverse; }
+.ui-speech-eye { flex: none; color: var(--ui-ink-1); }
+.ui-speech-eye .aster-eye { height: var(--ui-speech-eye); }
+.ui-speech-bubble {
+  position: relative;
+  display: grid;
+  gap: var(--ui-space-3);
+  min-width: 0;
+  padding: var(--ui-space-4) var(--ui-space-5);
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-2);
+  box-shadow: inset 0 0 0 1px var(--ui-line), var(--ui-elev-1);
+  font-size: var(--ui-text-body);
+  line-height: var(--ui-lh-body);
+  margin-bottom: calc(var(--ui-speech-eye) * .18);
+}
+/* The tail is the spur: a wedge whose upper edge falls at 12° toward the eye. */
+.ui-speech-bubble::before {
+  content: "";
+  position: absolute;
+  left: -.7rem;
+  bottom: .9rem;
+  width: .9rem;
+  height: 1.05rem;
+  background: var(--ui-surface-2);
+  clip-path: polygon(0 100%, 100% 0, 100% 100%);
+}
+.ui-speech.is-end .ui-speech-bubble::before { left: auto; right: -.7rem; clip-path: polygon(0 0, 100% 100%, 0 100%); }
+.ui-speech-title { font-size: var(--ui-text-label); font-weight: var(--ui-w-label); }
+.ui-speech-text { margin: 0; text-wrap: pretty; }
+.ui-speech-word { display: inline; animation: ui-speech-word var(--ui-dur-base) var(--ui-ease-out) backwards; animation-delay: calc(var(--i) * 45ms); }
+@keyframes ui-speech-word { from { opacity: 0; } }
+.ui-speech-actions { display: flex; flex-wrap: wrap; gap: var(--ui-space-6); margin-top: var(--ui-space-1); }
+.ui-speech-actions .ui-button.is-text { font-size: var(--ui-text-body); }
+
+/* ---- State (empty, error, success, guide) ---------------------------------------------- */
+.ui-state {
+  --ui-state-eye: max(56px, 5.5rem);
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--ui-space-4);
+  padding: var(--ui-space-8);
+  text-align: center;
+  color: var(--ui-ink-1);
+}
+/* Aster never pops in: the whole state fades in, the eye with it. */
+.ui-state { animation: ui-state-in var(--ui-dur-screen) var(--ui-ease-out) backwards; }
+@keyframes ui-state-in { from { opacity: 0; } }
+.ui-state.is-compact { --ui-state-eye: max(40px, 3.75rem); gap: var(--ui-space-3); padding: var(--ui-space-5); }
+.ui-state .aster-eye { height: var(--ui-state-eye); margin-bottom: var(--ui-space-2); }
+.ui-state-title { margin: 0; font-size: var(--ui-text-title-3); font-weight: var(--ui-w-title-3); letter-spacing: var(--ui-track-title-3); text-wrap: balance; }
+.ui-state-body { max-width: 36rem; margin: 0; color: var(--ui-ink-2); font-size: var(--ui-text-body); line-height: var(--ui-lh-body); text-wrap: pretty; }
+.ui-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--ui-space-8); margin-top: var(--ui-space-2); }
+.ui-state.is-error .aster-eye-pupil { fill: var(--ui-bad); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-speech-word { animation: none; }
+  :is(.ui-button, .ui-row, .ui-panel, .ui-toggle, .ui-toggle > span, .ui-toggle > span::after, .ui-progress::before, .ui-progress::after) { transition-duration: .01ms; }
+  .ui-button:is(.is-tonal, .is-icon):is(.is-focused, :focus-visible) { scale: 1; }
+}

@@ -1,0 +1,50 @@
+.aster-credits {
+  position: absolute;
+  inset: 0;
+  z-index: 42;
+  display: grid;
+  grid-template-columns: minmax(0, .75fr) minmax(0, 1.3fr);
+  gap: clamp(28px,7vw,150px);
+  padding: clamp(35px,10vh,160px) var(--pad-x) max(5rem,9vh);
+  color: var(--ink);
+  background: var(--ui-canvas);
+}
+.aster-credits-brand {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  align-self: center;
+  min-width: 0;
+  gap: .6rem;
+}
+.aster-credits-brand .aster-credits-logo { width: clamp(70px,13vw,280px); height: auto; aspect-ratio: 1; object-fit: contain; }
+.aster-credits-version { margin: .38rem 0 0; color: var(--ink-2); font-size: max(13px,1.22rem); font-variant-numeric: tabular-nums; }
+.aster-credits-creator { display: grid; justify-items: center; gap: .28rem; }
+.aster-credits-creator .setup-action { font-size: max(18px,1.8rem); padding: .18rem .45rem; }
+.aster-credits-creator > span { color: var(--ink-2); font-size: max(12px,1.05rem); }
+.aster-credits > .setup-scroll-frame { min-width: 0; min-height: 0; }
+.aster-credits .aster-credits-reading {
+  display: flex;
+  flex-direction: column;
+  padding: .65rem max(18px,1.65rem) .65rem .65rem;
+}
+/* Auto margins absorb spare height and collapse when the list needs to scroll. */
+.aster-credits-body { flex: 0 0 auto; margin-block: auto; min-width: 0; }
+.aster-credits-reading h2 { margin: 0 0 .9rem; font-size: clamp(27px,4vw,72px); font-weight: 650; letter-spacing: -.05em; }
+.aster-credits-reading h3 { margin: 1.35rem 0 .6rem; font-size: max(13px,1.15rem); color: var(--ink-2); font-weight: 600; }
+.aster-credit { display: flex; flex-wrap: wrap; align-items: baseline; gap: .22rem .8rem; padding-block: .25rem; }
+.aster-credit :is(strong,.setup-action) { font-size: max(13px,1.12rem); font-weight: 640; min-width: 0; }
+.aster-credit .setup-action { color: var(--ink); padding: .22rem .4rem; margin-inline-start: -.4rem; white-space: normal; }
+.aster-credit-projects { display: inline-flex; flex-wrap: wrap; align-items: baseline; column-gap: .2rem; min-width: 0; }
+.aster-credit-project { display: inline-flex; align-items: baseline; gap: .2rem; min-width: 0; }
+.aster-credit-project + .aster-credit-project .setup-action { margin-inline-start: 0; }
+.aster-credit-dot { color: var(--ink-2); font-size: max(13px,1.12rem); }
+.aster-credit-by { color: var(--ink-2); font-size: max(12px,1rem); overflow-wrap: anywhere; }
+@media (max-width: 680px), (orientation: portrait) {
+  .aster-credits { grid-template-columns: 1fr; grid-template-rows: auto minmax(0,max-content); align-content: safe center; gap: .75rem; }
+  .aster-credits-brand { grid-template-columns: auto minmax(0,auto); grid-template-rows: auto auto; justify-items: start; column-gap: 1rem; }
+  .aster-credits-brand .aster-credits-logo { width: clamp(48px,10vw,76px); grid-row: span 2; align-self: center; }
+  .aster-credits-version { margin: 0; }
+  .aster-credits-creator { justify-items: start; }
+  .aster-credits-creator .setup-action { margin-inline-start: -.45rem; }
+}

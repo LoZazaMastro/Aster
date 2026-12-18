@@ -1,0 +1,99 @@
+.windows-update-hero {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  isolation: isolate;
+  position: relative;
+  gap: 1.6rem;
+  align-items: center;
+  padding: 1.5rem 1.7rem;
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-1);
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+}
+
+.windows-update-hero::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  border-radius: inherit;
+  corner-shape: inherit;
+  background: linear-gradient(120deg, color-mix(in srgb, var(--accent) 16%, transparent), transparent 62%);
+  transition: opacity .32s var(--ease);
+}
+.windows-update-hero.is-busy::before { opacity: 0; }
+
+.windows-update-emblem {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 4.6rem;
+  height: 4.6rem;
+  border-radius: 50%;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: 0 0 2.2rem color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.windows-update-emblem svg { width: 2.2rem; height: 2.2rem; }
+.windows-update-hero h2 { margin: 0; font-size: 2rem; line-height: 1.15; color: var(--ui-ink-1); }
+.windows-update-hero p { margin: .4rem 0 0; color: var(--ink-2); font-size: 1.15rem; line-height: 1.45; }
+
+:is(.aster-modal, .aster-tab-page):has(> .windows-update-hero) .aster-list-section-title {
+  margin-block-start: 1.35rem;
+}
+
+/* PanelList's information row renders only text. Use the same desktop glyph as AsterIcon. */
+:is(.aster-modal, .aster-tab-page):has(> .windows-update-hero) [data-panel-info^="windows:"] > .aster-row-content::before {
+  content: "";
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: none;
+  background-color: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10 M7 20h10 M9 16v4 M15 16v4'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.windows-update-tick {
+  display: block;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: .42rem;
+  box-shadow: inset 0 0 0 2px var(--ink-2);
+  transition: background .18s var(--ui-ease-standard, ease), box-shadow .18s var(--ui-ease-standard, ease);
+}
+
+.windows-update-tick.is-on {
+  background: var(--accent) center / 72% no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23111' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+  box-shadow: 0 0 .9rem color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.windows-update-result { overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  .windows-update-hero.is-busy .windows-update-emblem::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: conic-gradient(transparent 35%, var(--accent));
+    mask: radial-gradient(closest-side, transparent calc(100% - .16rem), #000 calc(100% - .1rem));
+    animation: windows-scan 1.65s linear infinite;
+  }
+  .windows-update-result { animation: windows-result .26s var(--ease) both; }
+  .windows-update-emblem .shortcut-glyph { animation: windows-emblem .32s cubic-bezier(.2,.8,.25,1.18) both; }
+  .windows-update-hero[data-phase="current"] .shortcut-glyph path {
+    stroke-dasharray: 24;
+    animation: windows-check .32s var(--ease) both;
+  }
+  .windows-update-hero[data-phase="ready"] .shortcut-glyph path:not(:first-child) {
+    animation: windows-download .4s var(--ease) both;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .windows-update-hero::before { transition: none; }
+}
+@keyframes windows-scan { to { transform: rotate(1turn); } }
+@keyframes windows-result { from { opacity: .25; transform: translateY(.24rem); } }
+@keyframes windows-emblem { from { opacity: .35; transform: scale(.8); } }
+@keyframes windows-check { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+@keyframes windows-download { from { transform: translateY(-3px); } 65% { transform: translateY(1px); } }

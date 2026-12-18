@@ -1,0 +1,478 @@
+/* Setup with Aster inside the page.
+   Every guided step keeps a slot for Aster where its icon used to be: the slot is as big as the
+   eye plus the room its scene takes, plus (for heading slots) the bubble's column. SetupGuide
+   measures the slot and draws eye, scene and bubble in it, so heading, scene and bubble are one
+   block of the layout. All spacing and type come from the tokens (tokens.css). */
+
+/* ---- Stage ---------------------------------------------------------------------------- */
+.app .setup,
+.aster-light .setup.has-extra { background: var(--bg); }
+/* The fade tokens hold the interface's own theme on every step, not only on Appearance: a step
+   without them sat at the registered dark initial values, so stepping into Appearance (or back to
+   it) after choosing light faded through black first. */
+.app .setup,
+.app .setup.setup-preview-dark {
+  --setup-fade-base: #0b0b0c;
+  --setup-fade-ink: #f4f4f1;
+  --setup-fade-secondary: rgb(244 244 241 / .72);
+  --setup-fade-muted: rgb(244 244 241 / .52);
+}
+/* Light: paper. The screen brightens and Aster puts on its sunglasses. */
+.app.aster-light .setup:not(.setup-preview-dark),
+.app .setup.setup-preview-light {
+  --setup-fade-base: #edece8;
+  --setup-fade-ink: #0b0b0c;
+  --setup-fade-secondary: rgb(11 11 12 / .72);
+  --setup-fade-muted: rgb(11 11 12 / .56);
+}
+.setup .setup-bg { display: none; }
+.setup-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- Progress: the step's name over a line with the point of light ------------------------ */
+.setup .setup-top { top: var(--ui-space-12); left: var(--ui-gutter-start); }
+.setup-progress { display: grid; gap: var(--ui-space-3); }
+.setup-progress-label { display: flex; align-items: baseline; gap: var(--ui-space-3); white-space: nowrap; }
+.setup-progress-label b { font-size: var(--ui-text-label); font-weight: var(--ui-w-label); letter-spacing: var(--ui-track-label); color: var(--ink); }
+.setup-progress-label span { font-size: var(--ui-text-caption); font-weight: var(--ui-w-caption); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.setup-progress-line {
+  --dot: max(5px, .42rem);
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: min(22rem, 34vw);
+  height: var(--ui-space-4);
+}
+.setup-progress-line::before,
+.setup-progress-line::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--dot) / 2);
+  right: calc(var(--dot) / 2);
+  top: 50%;
+  height: max(2px, .13rem);
+  translate: 0 -50%;
+  border-radius: var(--ui-radius-pill);
+  background: var(--ink-4, rgb(244 244 241 / .18));
+}
+.setup-progress-line::after {
+  background: var(--ink);
+  transform-origin: left;
+  transform: scaleX(calc(var(--setup-progress) / 100));
+  transition: transform var(--ui-dur-slow) var(--ui-ease-out);
+}
+.setup-progress-line i {
+  position: relative;
+  z-index: 1;
+  width: var(--dot);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 max(1.5px, .12rem) var(--ink-3);
+  transition: transform var(--ui-dur-move) var(--ui-ease-pop), background-color var(--ui-dur-base), box-shadow var(--ui-dur-base);
+}
+.setup-progress-line i.is-done { background: var(--ink); box-shadow: none; }
+.setup-progress-line i.is-current { background: var(--accent); box-shadow: 0 0 0 max(2px, .16rem) var(--bg); transform: scale(2); }
+
+/* ---- The guide layer ---------------------------------------------------------------------- */
+.setup-guide {
+  --bubble-size: var(--ui-text-label);
+  --bubble-lh: 1.35;
+  --bubble-pad-y: var(--ui-space-4);
+  --bubble-pad-x: var(--ui-space-5);
+  --bubble-tail: var(--ui-space-3);
+  /* No stacking context of its own: the lights lie under the step's content, Aster and its
+     bubble over it. */
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.setup-guide-shade { position: absolute; inset: 0; z-index: 0; }
+.setup-guide-anchor, .setup-guide-bubble { z-index: 3; }
+/* The colours pass BEHIND Aster: hidden by the letter, seen through its counter, under the lids and the pupil. */
+.setup-accent-layer { z-index: 2; }
+/* Outside the lights the stage dims; inside them, on the dark theme, it lifts a little, so the
+   lights read on a near-black page too. */
+.setup-guide-dim { fill: rgb(0 0 0 / .45); }
+.setup-guide-glow { fill: #fff; opacity: .035; }
+.setup.setup-preview-light .setup-guide-dim,
+.aster-light .setup:not(.setup-preview-dark) .setup-guide-dim { fill: rgb(20 20 18 / .07); }
+.setup.setup-preview-light .setup-guide-glow,
+.aster-light .setup:not(.setup-preview-dark) .setup-guide-glow { opacity: .35; }
+.setup-guide-anchor { position: absolute; left: 0; top: 0; color: var(--ink); }
+.setup-guide-eyebox { position: absolute; left: 0; top: 0; }
+.setup-guide-eye { position: absolute; inset: 0; z-index: 1; }
+.setup-guide-eye .aster-eye { width: 100%; height: 100%; color: var(--ink); }
+/* The scene plays in front of the eye: glasses, paper, umbrella are held up before the «a». */
+.setup-guide-scene { position: absolute; inset: 0; z-index: 2; color: var(--ink); }
+
+/* ---- The bubble: tail toward the eye ------------------------------------------------------- */
+.setup.is-welcome .setup-guide,
+.setup-step.is-language ~ .setup-guide { --bubble-size: var(--ui-text-title-3); }
+.setup-guide-bubble {
+  position: absolute;
+  width: max-content;
+  max-width: 24rem;
+  /* At least as wide as the blinking triangle that hangs at the end of the last line. */
+  padding: var(--bubble-pad-y) max(var(--bubble-pad-x), 1.1em);
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  background: color-mix(in srgb, var(--ink) 8%, var(--bg));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent), var(--ui-elev-1);
+  color: var(--ink);
+  font-size: var(--bubble-size);
+  font-weight: 520;
+  line-height: var(--bubble-lh);
+  letter-spacing: var(--ui-track-label);
+}
+.setup-guide-bubble:has(.setup-guide-lines:not(.is-done)) { pointer-events: auto; cursor: pointer; }
+.setup-guide-bubble::before {
+  content: "";
+  position: absolute;
+  width: var(--bubble-tail);
+  height: var(--bubble-tail);
+  background: inherit;
+}
+.setup-guide-bubble.is-right { translate: 0 -50%; transform-origin: 0 50%; }
+.setup-guide-bubble.is-right::before { right: calc(100% - 1px); top: calc(50% - var(--bubble-tail) / 2); clip-path: polygon(100% 0, 100% 100%, 0 50%); }
+.setup-guide-bubble.is-below { translate: -50% 0; transform-origin: 50% 0; text-align: center; }
+.setup-guide-bubble.is-below::before { bottom: calc(100% - 1px); left: calc(50% - var(--bubble-tail) / 2); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+/* Under Aster, centred, tail up: the step keeps the row (.setup-guide-say), so nothing below moves. */
+.setup-guide-bubble.is-say { translate: -50% 0; transform-origin: 50% 0; text-align: center; max-width: min(46rem, 86vw); }
+.setup-guide-bubble.is-say::before { bottom: calc(100% - 1px); left: calc(50% - var(--bubble-tail) / 2); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.setup-guide-bubble.is-above { translate: -50% -100%; transform-origin: calc(50% + var(--tail-x)) 100%; max-width: 30rem; text-align: center; }
+.setup-guide-bubble.is-above::before { top: calc(100% - 1px); left: clamp(1.1em, calc(50% + var(--tail-x) - var(--bubble-tail) / 2), calc(100% - 1.1em - var(--bubble-tail))); clip-path: polygon(0 0, 100% 0, 50% 100%); }
+/* Anchored at its left edge (the languages' bubble, on the page margin): it grows to the right only, and its
+   tail stays on Aster's middle (--tail-x, from that left edge). */
+/* Andrea, 17 Dec: lifted clear of the wordmark's «t», whose stem rises above the eye the slot measures. */
+.setup-guide-bubble.is-above.is-start { translate: 0 calc(-100% - var(--bubble-lift, 1.1rem)); transform-origin: var(--tail-x) 100%; }
+.setup-guide-bubble.is-above.is-start::before { left: calc(var(--tail-x) - var(--bubble-tail) / 2); }
+.setup-step.is-language .setup-guide-slot.is-wordmark { --bubble-anchor: start; }
+.setup-guide-lines p { margin: 0; text-wrap: pretty; }
+.setup-guide-lines p + p { margin-top: var(--ui-space-1); }
+.setup-guide-rest { opacity: 0; }
+/* The line is all said: a small triangle blinks at its end, as in a game's dialogue box. */
+.setup-guide-more {
+  display: inline-block;
+  width: .62em;
+  height: .46em;
+  /* It counts as one more character of the line: the bubble is measured with it inside, so it never
+     touches the edge. A word joiner before it keeps it glued to the last word, never alone on a row. */
+  margin-inline: .4em 0;
+  vertical-align: .05em;
+  background: var(--accent);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  opacity: 0;
+}
+.setup-guide-lines.is-done .setup-guide-more { animation: setup-guide-more 1.1s ease-in-out .2s infinite; }
+@keyframes setup-guide-more {
+  0%, 100% { opacity: 0; translate: 0 -.08em; }
+  30%, 70% { opacity: 1; translate: 0 .08em; }
+}
+@media (prefers-reduced-motion: reduce) { .setup-guide-lines.is-done .setup-guide-more { animation: none; opacity: 1; } }
+/* The leaving line and the arriving one share the same cell: the new one types in where the old one fades, nothing moves. */
+.setup-guide-text { display: grid; }
+.setup-guide-text > * { grid-area: 1 / 1; }
+/* Andrea, 17 Dec: the greeting is always two lines, one per sentence, in every language. The bubble takes
+   the width of the language arriving (--bubble-fit, from SetupGuide) and glides to it, as the accent's does. */
+.setup-step.is-language ~ .setup-guide .setup-guide-bubble {
+  --bubble-widest: min(56rem, 90vw);
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  width: var(--bubble-fit, max-content);
+  max-width: var(--bubble-widest);
+  transition: width .32s cubic-bezier(.22, 1, .36, 1) .14s;
+  min-height: calc(2 * var(--bubble-lh) * var(--bubble-size) + var(--ui-space-1) + 2 * var(--bubble-pad-y));
+}
+/* The text cell is as wide as the bubble is now: a wider line still to come (transparent until the bubble has
+   grown) must not widen it, or the line leaving, centred in it, hangs over the bubble's edges. */
+.setup-step.is-language ~ .setup-guide .setup-guide-text,
+.setup-step.is-appearance:has(.setup-stage.is-accent) ~ .setup-guide .setup-guide-text { grid-template-columns: minmax(0, 1fr); }
+.setup-step.is-language ~ .setup-guide .setup-guide-text { justify-items: center; }
+.setup-step.is-language ~ .setup-guide .setup-guide-lines { width: max-content; }
+.setup-step.is-language ~ .setup-guide .setup-guide-lines p { white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) {
+  .setup-step.is-language ~ .setup-guide .setup-guide-bubble { transition: none; }
+}
+/* Accent translations have two lines. Keep their height fixed while the colours turn.
+   Andrea, 14 Dec: the bubble is as wide as the line of the colour chosen, and moves to the next width. Each
+   line keeps its own natural width (never wider than the old fixed bubble), which SetupGuide hands over as
+   --bubble-fit; the line that is leaving fades out centred, over the edge if it was the longer one. */
+.setup-step.is-appearance:has(.setup-stage.is-accent) ~ .setup-guide .setup-guide-bubble.is-say {
+  --bubble-widest: min(48rem, 86vw);
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  width: var(--bubble-fit, max-content);
+  max-width: var(--bubble-widest);
+  transition: width .32s cubic-bezier(.22, 1, .36, 1) .14s;
+  min-height: calc(2 * var(--bubble-lh) * var(--bubble-size) + 2 * var(--bubble-pad-y));
+}
+.setup-step.is-appearance:has(.setup-stage.is-accent) ~ .setup-guide .setup-guide-lines p + p { margin-top: 0; }
+.setup-step.is-appearance:has(.setup-stage.is-accent) ~ .setup-guide .setup-guide-text { justify-items: center; }
+.setup-step.is-appearance:has(.setup-stage.is-accent) ~ .setup-guide .setup-guide-lines {
+  width: max-content;
+  max-width: calc(var(--bubble-widest) - 2 * max(var(--bubble-pad-x), 1.1em));
+}
+@media (prefers-reduced-motion: reduce) {
+  .setup-step.is-appearance:has(.setup-stage.is-accent) ~ .setup-guide .setup-guide-bubble.is-say { transition: none; }
+}
+
+/* ---- Slots ---------------------------------------------------------------------------------- */
+.setup-guide-slot {
+  --guide-eye: 7.5rem;
+  --ext-t: 0; --ext-r: 0; --ext-b: 0; --ext-l: 0;
+  /* Room for a bubble beside the scene: the same gap and width SetupGuide uses. */
+  --say: 0px;
+  flex: none;
+  width: calc(var(--guide-eye) * (.9665 + var(--ext-l) + var(--ext-r)) + var(--say));
+  height: calc(var(--guide-eye) * (1 + var(--ext-t) + var(--ext-b)));
+}
+/* The room each scene takes around the eye, in eye heights (see asterScenes). */
+.setup-guide-slot.is-covers { --ext-l: .7; --ext-r: .6; --ext-b: .6; }
+.setup-guide-slot.is-catalog { --ext-b: .6; }
+.setup-guide-slot.is-folder { --ext-b: .66; }
+.setup-guide-slot.is-music { --ext-t: .27; --ext-r: .31; --ext-b: .05; --ext-l: .27; }
+.setup-guide-slot.is-screen { --ext-r: .85; --ext-b: .08; }
+.setup-guide-slot.is-chat { --ext-t: .74; --ext-l: .6; --ext-r: .58; }
+.setup-guide-slot.is-weather { --ext-t: 1.12; --ext-r: .74; --ext-l: .74; }
+.setup-guide-slot.is-news { --ext-l: .26; --ext-r: .26; --ext-b: .1; }
+.setup-guide-slot.is-start { --ext-l: .12; --ext-r: .14; --ext-b: .24; }
+.setup-guide-slot.is-wordmark { --guide-eye: min(11rem, 19vh); --ext-r: 3.18; }
+.setup.is-welcome .setup-guide-slot.is-wordmark { --guide-eye: min(13rem, 22vh); }
+.setup-guide-slot.is-stage { --guide-eye: 9rem; }
+
+/* Heading slots sit where the icon was: above the title, with the heading's own alignment. */
+.setup .setup-extra-heading > .setup-guide-slot { margin-block-end: var(--ui-space-4); }
+.setup :is(.setup-weather, .setup-extra-streaming) .setup-extra-heading > .setup-guide-slot { justify-self: center; }
+.setup .setup-extra-music .setup-extra-heading { justify-items: center; }
+/* Two sources now (local music, Spotify): two columns, centred. */
+.setup .setup-extra-music .setup-extra-cards { grid-template-columns: repeat(2, 20rem); justify-self: center; width: fit-content; }
+.setup .setup-extra-music .setup-extra-heading > .setup-guide-slot { margin-block: var(--ui-space-6) 0; }
+.setup .setup-folder-import > .setup-guide-slot { margin-block-end: var(--ui-space-4); }
+
+/* One type scale for setup headings. */
+.setup :is(.setup-extra .setup-extra-heading h1, .setup-folder-import .setup-folder-title) {
+  margin: 0;
+  font-size: var(--ui-text-title-1);
+  font-weight: var(--ui-w-title-1);
+  line-height: var(--ui-lh-title-1);
+  letter-spacing: var(--ui-track-title-1);
+}
+.setup .setup-extra .setup-extra-heading p {
+  font-size: var(--ui-text-body);
+  line-height: var(--ui-lh-body);
+  color: var(--ink-2);
+}
+.setup .setup-extra .setup-extra-heading { gap: var(--ui-space-3); }
+
+/* ---- One column for every guided step -------------------------------------------------------
+   Aster and its scene on top, its line right under it (a reserved row, so nothing moves when the
+   bubble comes in), then the title, the controls and Continue, all on one centred axis. */
+.setup-guide-say {
+  /* One row of text until the bubble is there; then SetupGuide gives the row the bubble's height.
+     Most lines are one row at 1080, so nothing moves; a longer one opens the row smoothly. */
+  width: 100%;
+  min-height: calc(1.35 * var(--ui-text-label) + 2 * var(--ui-space-4));
+  margin-block: var(--ui-space-3) var(--ui-space-5);
+  interpolate-size: allow-keywords;
+  transition: height var(--ui-dur-move) var(--ui-ease-out);
+}
+/* Appearance: the accent's box is two rows from the start (see the bubble above). */
+.setup-stage.is-accent .setup-guide-say { min-height: calc(2 * 1.35 * var(--ui-text-label) + 2 * var(--ui-space-4)); }
+/* Startup mode (165): the line changes between the two stages, and opening the row while the next title
+   fades in moved that title by 11 px (R121). The row is two lines from the start and never animates here. */
+.setup-step.is-start .setup-guide-say { min-height: calc(2 * 1.35 * var(--ui-text-label) + 2 * var(--ui-space-4)); transition: none; }
+@media (prefers-reduced-motion: reduce) { .setup-guide-say { transition: none; } }
+.setup.has-guide :is(.setup-extra:not(.setup-gaming-config), .setup-folder-import) {
+  width: min(100%, 46rem);
+  margin-inline: auto;
+  justify-items: center;
+  align-items: center;
+  text-align: center;
+}
+.setup.has-guide .setup-extra-heading { justify-items: center; text-align: center; gap: var(--ui-space-3); }
+.setup.has-guide .setup-extra-heading > .setup-guide-slot { margin: 0; justify-self: center; }
+.setup.has-guide .setup-extra-heading p { max-width: 40rem; text-wrap: pretty; }
+/* Music writes its title first: in the column it comes after Aster and its line, as everywhere. */
+.setup.has-guide .setup-guided-heading > :is(.setup-guide-slot, .setup-guide-say) { order: -1; }
+.setup.has-guide .setup-extra-actions { justify-content: center; width: auto; }
+/* Key fields: the label over the field, the two helpers under it, centred. */
+.setup.has-guide .setup-artwork-form.setup-input-row { width: 100%; grid-template-columns: minmax(0, 1fr); justify-items: stretch; text-align: start; }
+.setup.has-guide .setup-artwork-form .setup-artwork-commands { justify-self: center; display: flex; gap: var(--ui-space-5); }
+.setup.has-guide .setup-artwork-form .setup-extra-saved { justify-self: center; }
+/* Folder import: title, then the button under it; the list below keeps the column. */
+.setup.has-guide .setup-folder-import > .setup-guide-slot { margin: 0; align-self: center; }
+.setup.has-guide .setup-folder-import-header { flex-direction: column; justify-content: center; gap: var(--ui-space-8); }
+.setup.has-guide .setup-folder-import-results { width: 100%; text-align: start; }
+
+/* One rhythm for every column: Aster → 24 → its line → 32 → title (→ 12 → subtitle) → 32 →
+   controls → 32 → Continue. (The line's row: --ui-space-3 above, --ui-space-5 below, plus the
+   heading's own --ui-space-3.) */
+.setup.has-guide .setup-folder-import { gap: var(--ui-space-3); }
+.setup.has-guide .setup-folder-import > .setup-text-action { margin-block-start: var(--ui-space-5); }
+/* No folders yet: the empty list takes no room, so Continue keeps the rhythm. */
+.setup.has-guide .setup-folder-import > .setup-scroll-frame:not(:has(.setup-folder-import-group, .setup-folder-status)) { display: none; }
+.setup.has-guide .setup-weather .setup-extra-heading { margin-block-end: var(--ui-space-8); }
+.setup.has-guide .setup-weather-entry.setup-input-row { margin-block: 0; }
+.setup.has-guide .setup-weather-actions { margin-block-start: var(--ui-space-8); }
+.setup.has-guide .setup-extra-music { gap: var(--ui-space-8); }
+.setup.has-guide .setup-extra-music .setup-extra-actions { margin-top: 0; }
+
+/* ---- Language: Aster's name, its first words above, the languages below -------------------- */
+.setup .setup-step.is-language {
+  justify-content: safe center;
+  padding-block: var(--ui-topbar-height) var(--ui-hintbar-height);
+}
+.setup-step.is-language .setup-guide-slot {
+  /* Room above for the bubble (two lines) and its gap. */
+  margin-top: calc(2 * 1.35 * var(--ui-text-title-3) + 2 * var(--ui-space-4) + max(14px, var(--ui-space-5)));
+}
+/* The row runs from one edge of the screen to the other, with its fades at the screen's edges
+   (Andrea, 16 Dec); the first language still lines up with Aster's name. */
+.setup .setup-step.is-language .setup-langs {
+  position: relative;
+  flex: none;
+  flex-wrap: nowrap;
+  align-self: stretch;
+  width: auto;
+  margin: calc(var(--ui-space-12) - 1.4rem) calc(-1 * var(--pad-x)) -1.4rem;
+  padding: 1.4rem var(--pad-x);
+  overflow: hidden;
+  mask-image: linear-gradient(to right, transparent, black var(--fade-start, 0px), black calc(100% - var(--fade-end, 0px)), transparent);
+}
+.setup-langs[data-more-left] { --fade-start: min(5rem, 12%); }
+.setup-langs[data-more-right] { --fade-end: min(5rem, 12%); }
+.setup-langs > li { flex: none; white-space: nowrap; }
+.setup-step.is-language .setup-backup-entry { margin-top: var(--ui-space-8); }
+
+/* ---- Appearance: one stage for theme and accent --------------------------------------------- */
+.setup .setup-step.is-appearance {
+  display: grid;
+  place-items: center;
+  padding: var(--ui-topbar-height) var(--ui-gutter-start) var(--ui-hintbar-height);
+}
+.setup-stage {
+  display: grid;
+  justify-items: center;
+  row-gap: var(--ui-space-8);
+  width: min(100%, 76rem);
+}
+.setup-stage-center {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  column-gap: var(--ui-space-16);
+  width: 100%;
+  min-height: 9rem;
+}
+/* The same rhythm as the columns: the line 24 under Aster, Continue 32 under the line. */
+.setup-stage > .setup-guide-say { margin-block: calc(var(--ui-space-6) - var(--ui-space-8)) 0; }
+.setup-stage.is-accent .setup-stage-center { grid-template-columns: 1fr; justify-items: center; }
+.setup-stage-say { height: calc(2 * 1.35 * var(--ui-text-label) + 2 * var(--ui-space-4)); }
+.setup-stage-actions { display: flex; justify-content: center; }
+/* The accent page mounts inside a step that has already come in, so its Continue never gets the
+   step's entrance and stayed transparent (Setup.tsx gives it the step's piece variants). The page
+   fades in as a whole, so Continue simply shows with it. */
+/* The stage's title asks; the choices answer, larger. */
+.setup-stage-title {
+  margin: 0 0 var(--ui-space-8);
+  color: var(--ink-2);
+  font-size: var(--ui-text-title-2);
+  font-weight: var(--ui-w-title-2);
+  line-height: var(--ui-lh-title-2);
+  letter-spacing: var(--ui-track-title-2);
+}
+
+/* Theme: two words, large, either side of Aster. */
+.setup-theme-word {
+  position: relative;
+  display: inline-grid;
+  padding: .18em .35em;
+  border: 0;
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  background: none;
+  color: var(--ink-3);
+  font-size: var(--ui-text-display);
+  font-weight: var(--ui-w-display);
+  letter-spacing: var(--ui-track-display);
+  line-height: var(--ui-lh-display);
+  transition: color var(--ui-dur-base) var(--ui-ease-out);
+  cursor: pointer;
+}
+.setup-theme-word.is-start { justify-self: end; }
+.setup-theme-word.is-end { justify-self: start; }
+.setup-theme-word[aria-pressed="true"] { color: var(--ink); }
+.setup-theme-word:is(.is-focused, :focus-visible), html[data-pointer-navigation] .setup-theme-word:hover {
+  color: var(--ink);
+  background: var(--ui-veil-2);
+  box-shadow: var(--ui-focus);
+  outline: none;
+}
+
+/* Accent: the colours turn through the eye (SetupAccentCarousel, drawn over the guide). */
+.setup-accent-layer { position: absolute; inset: 0; }
+/* The count of games is set in ink, in either theme. */
+.setup .setup-num { background: none; color: var(--ink); }
+.setup-accent-carousel { position: absolute; width: 0; height: 0; }
+.setup-carousel-swatch {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--swatch);
+  box-shadow: inset 0 0 0 max(1.5px, .1rem) color-mix(in srgb, var(--ink) 16%, transparent);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.setup-carousel-swatch.is-automatic {
+  background: conic-gradient(from -32deg, #f35783, #a46ff1 17%, #4f84fe 32%, #21cbbc 48%, #78d354 65%, #ffd347 82%, #f35783);
+}
+.setup-carousel-swatch.is-in-eye { box-shadow: none; }
+.setup-carousel-swatch.is-in-eye::after { content: ""; position: absolute; inset: -35%; border-radius: 50%; }
+.setup-carousel-swatch.is-in-eye.is-automatic { background: var(--setup-accent); }
+.setup .setup-guide:has(.setup-accent-carousel) .aster-eye-pupil { transition: none; }
+.setup-stage.is-accent .setup-guide-say { position: relative; }
+.setup-stage.is-accent .setup-accent-light {
+  position: absolute;
+  top: calc(100% + var(--ui-space-4));
+  left: 50%;
+  translate: -50% 0;
+  margin: 0;
+  width: min(44rem, 85vw);
+  font-size: var(--ui-text-label);
+  line-height: 1.35;
+  color: color-mix(in srgb, var(--ink) 76%, transparent);
+  text-align: center;
+}
+
+/* ---- Startup mode ---------------------------------------------------------------------------- */
+/* Startup mode follows the common rhythm (Aster → 24 → bubble), set in the unified column. */
+
+/* ---- The last step: the whole name in the middle, the way in under it ------------------------ */
+/* Doubled class: wins over the older rule in setup-gaming-mode.css whatever the load order. */
+.setup .setup-step.is-done.is-done { display: grid; place-items: center; padding: var(--ui-topbar-height) var(--ui-gutter-start) var(--ui-hintbar-height); }
+.setup-final.setup-final-guide { display: grid; justify-items: center; row-gap: var(--ui-space-12); margin: 0; }
+/* No loose sparks around the name: on a flat stage a lone yellow star reads as a stray pixel. The
+   wink, the smile and the nod say it. */
+.setup.is-welcome .setup-guide .scene-letters.is-sparks { display: none; }
+.setup-final-guide .setup-guide-slot {
+  margin-top: calc(2 * 1.35 * var(--ui-text-title-3) + 2 * var(--ui-space-4) + max(14px, var(--ui-space-5)));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .setup-progress-line::after, .setup-progress-line i, .setup-theme-word { transition: none; }
+}
+/* The folder step's title stays on one line: wider than the column, centred on it. */
+.setup.has-guide .setup-folder-import .setup-folder-title { white-space: nowrap; }

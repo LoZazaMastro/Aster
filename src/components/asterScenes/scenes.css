@@ -1,0 +1,196 @@
+/* Aster's scenes. Objects are drawn in the ink of the letters (currentColor), filled with the
+   page where they must hide what is behind them; light is the accent. Only transform and opacity
+   move. With reduced motion every loop stops on its still pose. */
+
+.scene-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.scene-ink { fill: currentColor; }
+.scene-stroke { fill: none; stroke: currentColor; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.scene-stroke.is-thin { stroke-width: 2.6; }
+.scene-stroke.is-band { stroke-width: 6; }
+.scene-stroke.is-glint { opacity: .8; }
+.scene-stroke.is-quiet, .scene-ink.is-quiet { opacity: .42; }
+/* Solid objects, like Aster itself: a filled silhouette in ink, details cut out in the page
+   colour, and a thin gap in the page colour around it so it reads apart from the letter. */
+.scene-solid { fill: currentColor; }
+.scene-gap { fill: none; stroke: var(--bg, #0b0b0c); stroke-width: 6; stroke-linejoin: round; stroke-linecap: round; }
+.scene-cut { fill: none; stroke: var(--bg, #0b0b0c); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.scene-cut-fill { fill: var(--bg, #0b0b0c); }
+.scene-cut.is-lit { stroke: var(--accent, #ffcf12); }
+.scene-paper { fill: var(--bg, #0b0b0c); stroke: currentColor; stroke-width: 3.4; stroke-linejoin: round; }
+.scene-ghost { fill: none; stroke: currentColor; stroke-opacity: .28; stroke-width: 2; stroke-dasharray: 3 4; }
+.scene-ghost-fill { fill: currentColor; opacity: .32; }
+.scene-light { fill: var(--accent, #ffcf12); }
+.scene-light-stroke { fill: none; stroke: var(--accent, #ffcf12); stroke-width: 4.6; stroke-linecap: round; }
+.scene-lens { fill: rgb(11 11 12 / .74); stroke: currentColor; stroke-width: 4; }
+.scene-glasses-cut { fill: none; stroke: var(--bg, #0b0b0c); stroke-width: 11; stroke-linejoin: round; }
+.scene-glasses-cut.is-arm { stroke-width: 10; stroke-linecap: round; }
+.scene-glasses-frame { fill: none; stroke: currentColor; stroke-width: 4.4; stroke-linejoin: round; }
+.scene-glasses-frame.is-arm { stroke-linecap: round; }
+.scene-glasses-frame.is-bar { stroke-width: 7.5; stroke-linecap: round; }
+
+/* ---- Weather ---------------------------------------------------------------------------- */
+/* The rain layer runs from the top of the screen to Aster's feet; it fades in below the top bar,
+   so the progress and the step name stay clear. */
+.scene-rain {
+  position: absolute;
+  left: -120%;
+  width: 340%;
+  top: calc(-1 * var(--guide-y, 0px));
+  bottom: 0;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 8rem, #000 calc(8rem + 16vh), #000 90%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 8rem, #000 calc(8rem + 16vh), #000 90%, transparent 100%);
+}
+.scene-rain i {
+  --end: calc(var(--guide-y, 0px) + var(--eye-h, 8rem));
+  position: absolute;
+  top: 0;
+  width: max(1.5px, .12rem);
+  height: 1.7rem;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: .45;
+  animation: scene-rain var(--d, .7s) linear var(--delay, 0s) infinite;
+}
+/* Drops over the open umbrella end where the canopy is, and slip behind it. */
+.scene-rain i.is-canopy { --end: calc(var(--guide-y, 0px) + var(--stop) * var(--eye-h, 8rem) - 1.4rem); }
+@keyframes scene-rain {
+  from { transform: translateY(-2rem); }
+  to { transform: translateY(var(--end)); }
+}
+.scene-rain.is-still i { animation: none; transform: translateY(calc(var(--end) * (.3 + var(--k, .5) * .65))); }
+
+.scene-spin { transform-box: fill-box; transform-origin: center; animation: scene-spin 16s linear infinite; }
+@keyframes scene-spin { to { transform: rotate(1turn); } }
+
+/* ---- Theme: the beam from above (dark) -------------------------------------------------- */
+/* The house: far larger than the screen and centred on the eye. Down, it dims the stage evenly;
+   with the follow spot on, it keeps a soft hole around Aster. */
+.scene-house {
+  position: absolute;
+  inset: -300vh -300vw;
+  pointer-events: none;
+  background: rgb(0 0 0 / .74);
+}
+.scene-house.is-spot {
+  background: radial-gradient(circle at 50% 50%, transparent 0, transparent calc(var(--eye-h, 8rem) * .62),
+    rgb(0 0 0 / .22) calc(var(--eye-h, 8rem) * 1.05), rgb(0 0 0 / .5) calc(var(--eye-h, 8rem) * 1.9));
+}
+/* The beam of the follow spot: a cone from the top of the screen, narrow at the lamp, opening
+   onto Aster, its light growing towards where it lands; the edges are blurred, never drawn. */
+.scene-spot-beam {
+  position: absolute;
+  left: 50%;
+  bottom: calc(50% - var(--eye-h, 8rem) * .7);
+  width: calc(var(--eye-h, 8rem) * 4.4);
+  height: 130vh;
+  translate: -50% 0;
+  pointer-events: none;
+  /* The blur sits on the box, so it softens the edges the cone below is cut with. */
+  filter: blur(calc(var(--eye-h, 8rem) * .09));
+  mix-blend-mode: screen;
+}
+.scene-spot-beam::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(48.5% 0, 51.5% 0, 82% 100%, 18% 100%);
+  background: linear-gradient(to bottom, rgb(255 248 230 / .02), rgb(255 248 230 / .07) 50%, rgb(255 248 230 / .18) 100%);
+  -webkit-mask-image: linear-gradient(to top, transparent, #000 10%);
+  mask-image: linear-gradient(to top, transparent, #000 10%);
+}
+/* Where the beam lands: a soft pool of warm light on Aster. */
+.scene-spot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(var(--eye-h, 8rem) * 2.1);
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(closest-side, rgb(255 248 230 / .17), rgb(255 248 230 / .09) 55%, rgb(255 248 230 / 0));
+  filter: blur(6px);
+  mix-blend-mode: screen;
+}
+.scene-spot-floor {
+  position: absolute;
+  left: -60%;
+  right: -60%;
+  bottom: -16%;
+  height: 26%;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(closest-side, rgb(255 248 230 / .16), rgb(255 248 230 / .05) 60%, rgb(255 248 230 / 0));
+  filter: blur(8px);
+}
+
+/* ---- Artwork: covers gliding past -------------------------------------------------------- */
+.scene-cover {
+  animation: scene-cover var(--period) linear infinite, scene-cover-fade var(--period) linear infinite;
+  animation-delay: calc(var(--i) * var(--period) / var(--n) * -1);
+}
+@keyframes scene-cover {
+  from { transform: translate(200px, 116px); }
+  to { transform: translate(-96px, 116px); }
+}
+@keyframes scene-cover-fade {
+  0%, 100% { opacity: 0; }
+  12%, 86% { opacity: 1; }
+}
+.scene-cover.is-still { animation: none; transform: translate(calc(var(--i) * 49px - 71px), 116px); }
+
+/* ---- Music ------------------------------------------------------------------------------ */
+/* A note jumps out of a cup on the beat: it pops, rises and drifts outward, then fades. */
+.scene-note-pop {
+  transform-box: fill-box;
+  transform-origin: 30% 80%;
+  opacity: 0;
+  animation: scene-note-pop 1.5s cubic-bezier(.2, .7, .3, 1) forwards;
+}
+@keyframes scene-note-pop {
+  0% { transform: translate(0, 4px) scale(.3) rotate(0); opacity: 0; }
+  10% { transform: translate(calc(var(--dx) * .15), -4px) scale(1.12) rotate(calc(var(--rot) * .3)); opacity: 1; }
+  22% { transform: translate(calc(var(--dx) * .3), calc(var(--dy) * .25)) scale(1) rotate(calc(var(--rot) * .5)); opacity: 1; }
+  70% { opacity: .85; }
+  100% { transform: translate(var(--dx), var(--dy)) scale(.92) rotate(var(--rot)); opacity: 0; }
+}
+
+/* ---- Stremio and Discord ------------------------------------------------------------------ */
+.scene-pan { animation: scene-pan 2.7s linear infinite; }
+@keyframes scene-pan {
+  from { transform: translateX(-34px); }
+  to { transform: translateX(74px); }
+}
+.scene-typing { animation: scene-typing .9s ease-in-out infinite; }
+@keyframes scene-typing { 0%, 100% { opacity: .3; } 40% { opacity: 1; } }
+
+/* ---- The full name: letters and sparks --------------------------------------------------- */
+.scene-letters {
+  position: absolute;
+  width: auto;
+  overflow: visible;
+  pointer-events: none;
+  color: inherit;
+}
+.scene-spark {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: scene-spark 2.8s var(--ui-ease-out, ease-out) infinite backwards;
+}
+@keyframes scene-spark {
+  0%, 100% { transform: scale(0) rotate(0); opacity: 0; }
+  14% { transform: scale(1) rotate(45deg); opacity: 1; }
+  32% { transform: scale(0) rotate(90deg); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.scene-spin, .scene-cover, .scene-note-pop, .scene-pan, .scene-typing, .scene-spark, .scene-rain i) { animation: none; }
+}

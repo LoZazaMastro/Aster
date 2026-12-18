@@ -1,0 +1,17 @@
+Aster library readers
+
+Catalog.cs reads Playnite's local games database through LiteDB 4.1.4.
+LiteDB.dll: https://github.com/litedb-org/LiteDB (MIT; LICENSE-LiteDB.txt).
+
+Ubisoft/UbisoftCatalog.cs reads the Ubisoft Connect product cache with the unmodified
+UplayLibrary.dll decoder from Playnite's Ubisoft Connect plugin 2.11. No part of
+Ubisoft Connect is redistributed. The installed client supplies the user's catalog.
+UplayLibrary.dll: https://github.com/JosefNemec/PlayniteExtensions (MIT).
+YamlDotNet.dll 5.4.0: https://github.com/aaubry/YamlDotNet (MIT).
+protobuf-net.dll 2.0.0.668: https://github.com/protobuf-net/protobuf-net (Apache 2.0).
+Microsoft.Bcl.Cryptography.dll, System.Memory.dll, System.Runtime.CompilerServices.Unsafe.dll:
+https://github.com/dotnet/runtime (MIT). License texts accompany the components.
+
+To rebuild on Windows with .NET Framework 4.x csc.exe:
+Catalog.exe: csc /target:exe /out:Catalog.exe /r:LiteDB.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll Catalog.cs
+Ubisoft/UbisoftCatalog.exe (from Ubisoft/): csc /platform:x86 /out:UbisoftCatalog.exe /r:System.Web.Extensions.dll /r:protobuf-net.dll /r:YamlDotNet.dll UbisoftCatalog.cs

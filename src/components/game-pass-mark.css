@@ -1,0 +1,13 @@
+/* The logo stands taller than wide (sphere over "XBOX GAME PASS"): it keeps the square of the store
+   marks it replaces and fills it, centred. */
+.game-pass-mark { display: inline-block; background: currentColor; mask-repeat: no-repeat; mask-size: contain; mask-position: center; }
+/* Game Pass on a cover: the words, on the store icon's own background, at the bottom right. */
+/* The Xbox mark right before the words: it reads «Xbox Game Pass» without writing Xbox. */
+.cover-store.is-pass .source-icon { width: .95rem; height: .95rem; }
+.cover-store.is-pass { width: auto; display: inline-flex; align-items: center; gap: .36rem; padding: 0 .62rem 0 .5rem; border-radius: 999px; font-size: .72rem; font-weight: 700; letter-spacing: .01em; line-height: 1; white-space: nowrap; }
+/* Taller than the line, without making it taller: the lockup's words stay legible. */
+.hero-eyebrow .game-pass-mark, .details-eyebrow .game-pass-mark { width: 2.3rem; height: 2.3rem; margin-block: -.6rem; }
+.details-eyebrow .game-pass-mark + span::before { content: none; }
+.filter .game-pass-mark { width: 2rem; height: 2rem; margin-block: -.35rem; }
+.filter.is-active .game-pass-mark { width: 3.2rem; height: 3.2rem; }
+.library-focus-meta .game-pass-mark { width: 1.9rem; height: 1.9rem; margin-block: -.4rem; }

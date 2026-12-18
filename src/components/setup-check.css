@@ -1,0 +1,14 @@
+.setup-check {
+  display: grid;
+  place-items: center;
+  width: max(18px, 1.6rem);
+  height: max(18px, 1.6rem);
+  border: 1.5px solid var(--ink-3);
+  border-radius: var(--ui-radius-xs);
+  corner-shape: var(--ui-corner);
+  color: var(--accent);
+  transition: border-color var(--ui-dur-fast, .15s) var(--ui-ease-out, ease), background-color var(--ui-dur-fast, .15s) var(--ui-ease-out, ease);
+}
+
+.setup-check svg { width: 80%; height: 80%; }
+.setup-check.is-checked { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }

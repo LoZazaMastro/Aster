@@ -1,0 +1,145 @@
+/* ---- Loading waves, as Spot5's Skeleton draws them ----
+   Bones are the theme's muted ink at 24%. ONE band of light crosses the whole page (30% of
+   its width, smoothstep, 1.7 s), so the bones light up in order and read as one surface:
+   the shared clock in SpotifyArtwork.tsx gives every bone the band's position in its own
+   coordinates (--sweep-x) and, for discs, how near the band is to their centre
+   (--sweep-near): a disc brightens as a whole. */
+.spotify-bone.spotify-bone,
+.spotify-browse .music-provider-item-art.is-awaiting-art::before {
+  --bone: rgb(156 163 175 / .24);
+  --wave: 16%;
+  background-color: var(--bone);
+  background-image: linear-gradient(90deg, transparent, color-mix(in srgb, #fff var(--wave), transparent), transparent);
+  background-size: 30vw 100%;
+  background-repeat: no-repeat;
+  background-position: var(--sweep-x, -100vw) 0;
+}
+.spotify-bone.spotify-bone { display: block; border-radius: min(var(--ui-radius-sm), 10px); corner-shape: var(--ui-corner); }
+/* Light themes need a stronger band: it bleaches a grey bone instead of brightening a dark one. */
+.aster-light .spotify-bone.spotify-bone,
+.aster-light .spotify-browse .music-provider-item-art.is-awaiting-art::before {
+  --bone: rgb(108 117 125 / .24);
+  --wave: 60%;
+}
+/* Discs light up whole, in proportion to how near the band is to their centre. */
+.spotify-bone.spotify-bone.is-round,
+.spotify-portrait .spotify-bone.spotify-bone,
+.spotify-browse .spotify-portrait.is-awaiting-art::before {
+  border-radius: 50%;
+  corner-shape: round;
+  background-image: none;
+  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, #fff calc(var(--sweep-near, 0) * var(--wave)), transparent);
+}
+@keyframes spotify-breathe { from { opacity: .65; } to { opacity: 1; } }
+/* Standing still, the placeholders breathe instead of shimmering. */
+@media (prefers-reduced-motion: reduce) {
+  .spotify-bone.spotify-bone,
+  .spotify-browse .music-provider-item-art.is-awaiting-art::before { background-image: none; box-shadow: none; animation: spotify-breathe 1.2s ease-in-out infinite alternate; }
+}
+
+/* ---- A picture in a fixed frame ---- */
+.spotify-picture { position: absolute; inset: 0; display: block; overflow: hidden; border-radius: inherit; corner-shape: inherit; }
+.spotify-picture > :is(img, .spotify-picture-waves) { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; corner-shape: inherit; }
+.spotify-picture > img { object-fit: cover; }
+
+/* ---- Home: selected card ---- */
+.spotify-home-hero-frame {
+  position: relative;
+  /* Room for the tallest card: a kicker, two lines of title, a subtitle and two lines of
+     description. The block never changes height from one card to the next. */
+  height: max(clamp(150px, 34dvh, 760px), calc(
+    clamp(8px, 1.5dvh, 30px) + clamp(10px, 2.4dvh, 48px)
+    + clamp(11px, 1rem, 24px) * 1.25
+    + clamp(30px, 5rem, 128px) * 2.2
+    + clamp(14px, 1.45rem, 34px) * 1.3
+    + clamp(13px, 1.25rem, 30px) * 2.9
+    + 3 * clamp(4px, .55rem, 14px)));
+}
+.spotify-home-hero .spotify-home-hero-text {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: min(62%, 68rem);
+  max-width: none;
+  min-height: 0;
+  overflow: hidden;
+}
+.spotify-home-hero .music-home-hero-kicker { line-height: 1.25; }
+.spotify-home-hero .music-home-hero-subtitle { line-height: 1.3; }
+
+/* The hero's picture is framed by the local Home's styles (music-home-hero.css), shared
+   through MusicHomeBackdropFrame. */
+
+/* ---- Page backdrops ---- */
+.spotify-backdrop .music-bp-artist-background > img { position: absolute; inset: 0; }
+/* A decoded Home picture stays mounted while its frame adopts the collection layout. */
+.spotify-home-backdrop[data-backdrop] .music-home-hero-art {
+  inset: 0 0 auto;
+  translate: 0 var(--spotify-backdrop-scroll, 0px);
+}
+.spotify-home-backdrop[data-backdrop] :is(.music-home-hero-wash, .music-home-hero-wait) { display: none; }
+.spotify-home-backdrop[data-backdrop] .music-home-hero-art .music-home-hero-image {
+  width: 100%;
+  height: 100%;
+  object-position: center top;
+  mask-image: none;
+}
+.spotify-home-backdrop[data-backdrop] .music-home-hero-shade { opacity: 0; }
+.spotify-home-backdrop .music-home-hero-shade { transition: opacity .28s ease-out; }
+@media (prefers-reduced-motion: reduce) { .spotify-home-backdrop .music-home-hero-shade { transition: none; } }
+/* Spotify's colour header, for artists without a header picture and for playlists: the
+   colour of the cover across the top, deepening into the page. No picture, no blur. */
+.spotify-backdrop .spotify-backdrop-tint {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg,
+      color-mix(in oklab, var(--spotify-tint) 58%, var(--bg)) 0%,
+      color-mix(in oklab, var(--spotify-tint) 40%, var(--bg)) 34%,
+      color-mix(in oklab, var(--spotify-tint) 16%, var(--bg)) 66%,
+      var(--bg) 100%);
+}
+.aster-light .spotify-backdrop .spotify-backdrop-tint {
+  background:
+    linear-gradient(180deg,
+      color-mix(in oklab, var(--spotify-tint) 46%, var(--bg)) 0%,
+      color-mix(in oklab, var(--spotify-tint) 30%, var(--bg)) 34%,
+      color-mix(in oklab, var(--spotify-tint) 12%, var(--bg)) 66%,
+      var(--bg) 100%);
+}
+.music-bp-collection-backdrop[data-backdrop="color"] .music-bp-artist-background { height: max(300px, 78dvh); }
+/* The colour header carries its own fade: the shade of the header pictures stays off it. */
+.music-bp-collection-backdrop[data-backdrop="color"] .music-bp-artist-background::after { content: none; }
+.spotify-bone.spotify-backdrop-waves {
+  position: absolute;
+  inset: 0;
+  border-radius: 0;
+  mask-image: linear-gradient(180deg, #000 30%, transparent 92%);
+}
+
+/* ---- Skeleton and content in one place ---- */
+.spotify-stack { display: grid; min-width: 0; }
+.spotify-stack > .spotify-stack-layer {
+  grid-area: 1 / 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--spotify-section-gap);
+  min-width: 0;
+}
+/* Aster waiting for the first page ever (later visits draw the previous session's). */
+.spotify-stack > .spotify-stack-layer.spotify-waiting { align-self: start; place-items: center; align-content: center; min-height: max(260px, 58dvh); pointer-events: none; }
+/* A card that a background refresh adds fades in where it belongs. */
+@keyframes spotify-appear { from { opacity: 0; } }
+.spotify-browse .music-provider-item.is-new { animation: spotify-appear .32s cubic-bezier(.2, .7, .2, 1) both; }
+@media (prefers-reduced-motion: reduce) { .spotify-browse .music-provider-item.is-new { animation-duration: .12s; } }
+
+/* Content arriving over its skeleton: the layer cross-fades (0.28 s, smoothstep, as Spot5's
+   Skeleton), and its sections rise into place one after another, like the entrance of
+   ps5-homebrew-ui's loading screen (22 px, 40 ms apart, cubic ease-out). */
+@keyframes spotify-enter { from { translate: 0 22px; } to { translate: 0 0; } }
+.spotify-stack-layer.is-entering > * { animation: spotify-enter .35s cubic-bezier(.33, 1, .68, 1) both; }
+.spotify-stack-layer.is-entering > :nth-child(2) { animation-delay: 40ms; }
+.spotify-stack-layer.is-entering > :nth-child(3) { animation-delay: 80ms; }
+.spotify-stack-layer.is-entering > :nth-child(4) { animation-delay: 120ms; }
+.spotify-stack-layer.is-entering > :nth-child(n + 5) { animation-delay: 160ms; }
+@media (prefers-reduced-motion: reduce) { .spotify-stack-layer.is-entering > * { animation: none; } }

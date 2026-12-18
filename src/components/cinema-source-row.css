@@ -1,0 +1,117 @@
+@font-face {
+  font-family: "Noto Emoji Flags";
+  src: url("../assets/noto-emoji-flags.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+1F1E6-1F1FF;
+}
+
+.aster-row.cinema-source-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: clamp(8px, 1.5vw, 23px);
+  min-height: max(52px, 5rem);
+  padding: max(8px, .85rem) max(9px, .95rem);
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: var(--glass);
+  transition: background .16s, border-color .16s;
+}
+
+.aster-row.cinema-source-row:hover:not(:has(.cinema-source-action.is-focused)) {
+  background: var(--glass);
+  box-shadow: none;
+}
+
+.cinema-source-row:has(.cinema-source-action.is-focused) {
+  border-color: color-mix(in srgb, var(--ui-focus-color) 42%, var(--stroke));
+  background: color-mix(in srgb, var(--glass-hi) 58%, var(--glass));
+}
+.cinema-source-row-content { min-width: 0; overflow-wrap: anywhere; }
+.cinema-source-row-content strong { font-size: clamp(13px, 1.25rem, 24px); line-height: 1.2; }
+.cinema-source-row-content .cinema-source-row-provider { margin: 0 0 .25em; font-size: clamp(10px, .9rem, 16px); color: var(--ink-2); }
+.cinema-source-row-content .cinema-source-row-note {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: pre-line;
+  font-size: clamp(11px, 1rem, 18px);
+}
+.cinema-source-flag { font: 400 1.28em/1 "Noto Emoji Flags", "Apple Color Emoji", "Segoe UI Emoji", sans-serif; }
+.cinema-source-row-metadata { display: flex; align-items: center; flex-wrap: wrap; gap: .33em; margin-top: .42em; }
+.cinema-source-language, .cinema-source-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: .33em;
+  padding: .19em .44em;
+  min-height: 1.5em;
+  border-radius: .4em;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink-2);
+  font-size: clamp(10px, .96rem, 18px);
+  font-weight: 630;
+  line-height: 1.2;
+}
+
+.cinema-source-row-actions {
+  --cinema-source-action-size: clamp(33px, 3.5rem, 61px);
+  display: grid;
+  grid-template-columns: repeat(2, var(--cinema-source-action-size));
+  align-items: center;
+  gap: max(6px, .7rem);
+}
+.cinema-source-action {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: var(--cinema-source-action-size);
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner);
+  background: color-mix(in srgb, var(--bg) 74%, var(--glass));
+  transition: background .16s, color .16s, box-shadow .16s, transform .16s;
+}
+
+.cinema-source-action svg { width: clamp(17px, 1.7rem, 31px); height: auto; }
+.cinema-source-action:disabled { opacity: .42; }
+.cinema-source-row .cinema-source-action:not(.is-focused):is(:hover, :focus-visible) {
+  outline: none;
+  background: color-mix(in srgb, var(--bg) 74%, var(--glass));
+  box-shadow: none;
+}
+.cinema-source-action.is-focused:not(:disabled) {
+  z-index: 1;
+  outline: 2px solid var(--ui-focus-color);
+  outline-offset: 2px;
+  background: var(--glass-hi);
+  box-shadow: var(--ui-focus-halo);
+  transform: translateY(-1px);
+}
+.cinema-source-action-tooltip {
+  pointer-events: none;
+  position: absolute;
+  inset: auto auto calc(100% + max(4px, .55rem)) 50%;
+  width: max-content;
+  z-index: 1;
+  padding: .4em .65em;
+  border: 1px solid var(--stroke);
+  border-radius: .5em;
+  background: var(--panel-solid, var(--bg));
+  color: var(--ink);
+  box-shadow: 0 .25rem 1rem #0003;
+  font-size: clamp(10px, .98rem, 17px);
+  font-weight: 650;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, 3px);
+  transition: opacity .15s, transform .15s, visibility .15s;
+}
+.cinema-source-action.is-focused:not(:disabled) .cinema-source-action-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cinema-source-row, .cinema-source-action, .cinema-source-action-tooltip { transition: none; }
+}

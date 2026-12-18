@@ -1,0 +1,51 @@
+/* Settings → Aster updates: the release notes under the result, scrolled with the right stick. */
+.aster-update-card { width: min(calc(100vw - 32px), max(520px, 58rem)); }
+.aster-update-notes { margin-block-start: 1.4rem; }
+.aster-update-notes > h3 { margin: 0 0 .6rem; color: var(--ink-2); font-size: max(13px, 1.02rem); font-weight: 650; }
+
+/* The card around Aster's shared scroller (SetupScroll): its rail and fades, no browser scrollbar. */
+.aster-update-notes-card {
+  padding: .6rem .7rem .6rem 1.4rem;
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-1);
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+}
+.aster-update-notes-scroll {
+  /* At 1536×864 the popup, its two choices and their glow stay clear of the hint bar. */
+  max-height: min(34vh, 24rem);
+  padding-block: .5rem;
+  outline: none;
+}
+
+.release-notes-body { color: var(--ink-2); font-size: 1.12rem; line-height: 1.5; overflow-wrap: anywhere; }
+.release-notes-body > :first-child { margin-top: 0; }
+.release-notes-body > :last-child { margin-bottom: 0; }
+.release-notes-body :is(h3, h4) { margin: 1.1rem 0 .4rem; color: var(--ui-ink-1); line-height: 1.2; }
+.release-notes-body h3 { font-size: 1.32rem; }
+.release-notes-body h4 { font-size: 1.16rem; }
+.release-notes-body p { margin: .45rem 0; }
+.release-notes-body :is(ul, ol) { margin: .4rem 0; padding-inline-start: 1.5rem; }
+.release-notes-body li { margin: .22rem 0; }
+.release-notes-body li::marker { color: var(--accent); }
+.release-notes-body li.is-task { list-style: none; margin-inline-start: -1.5rem; display: flex; gap: .6rem; align-items: baseline; }
+.release-notes-body strong { color: var(--ui-ink-1); font-weight: 650; }
+.release-notes-body code {
+  padding: .05rem .35rem;
+  border-radius: .35rem;
+  background: color-mix(in srgb, var(--ui-ink-1) 9%, transparent);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: .92em;
+}
+.release-notes-body pre { margin: .6rem 0; padding: .8rem 1rem; border-radius: .6rem; background: color-mix(in srgb, var(--ui-ink-1) 7%, transparent); overflow-x: auto; }
+.release-notes-body pre code { padding: 0; background: none; white-space: pre; }
+.release-notes-body blockquote { margin: .6rem 0; padding: .1rem 0 .1rem 1rem; border-inline-start: 3px solid var(--accent); color: var(--ink-2); }
+.release-notes-body hr { border: 0; border-top: 1px solid var(--ui-line); margin: 1rem 0; }
+.release-notes-body del { opacity: .7; }
+.release-notes-link { color: var(--ui-ink-1); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 70%, transparent); text-underline-offset: .18em; }
+.release-notes-table { overflow-x: auto; margin: .6rem 0; }
+.release-notes-table table { border-collapse: collapse; min-width: 60%; }
+.release-notes-table :is(th, td) { padding: .35rem .8rem; border-bottom: 1px solid var(--ui-line); text-align: start; }
+.release-notes-table th { color: var(--ui-ink-1); font-weight: 650; }
+.release-notes-tick { flex: none; width: 1.1rem; height: 1.1rem; border-radius: .3rem; box-shadow: inset 0 0 0 2px var(--ink-2); translate: 0 .15rem; }
+.release-notes-tick.is-on { background: var(--accent); box-shadow: none; }

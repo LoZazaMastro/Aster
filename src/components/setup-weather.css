@@ -1,0 +1,66 @@
+/* align-content: start: when the step is taller than the column, the spare room stays below Continue instead of
+   being shared out between the rows (which put the list and the saved place away from the field). */
+.setup-weather { width: min(100%, 59rem); gap: 0; align-content: start; }
+.setup-weather .setup-extra-heading { justify-items: center; margin-block-end: clamp(10px, 1.4rem, 22px); }
+.setup-weather .setup-extra-heading p {
+  text-align: center;
+  overflow: clip;
+  interpolate-size: allow-keywords;
+  transition: height var(--ui-dur-move, .34s) var(--ui-ease-out, ease), margin var(--ui-dur-move, .34s) var(--ui-ease-out, ease), opacity var(--ui-dur, .28s) var(--ui-ease-standard, ease);
+}
+/* With places listed the column is at its tallest: the subtitle has said its piece and steps aside, the scene is a
+   little smaller and the step starts higher, so the list and Continue stay clear of the hints at the bottom. */
+.setup-weather:has(.setup-weather-results) .setup-extra-heading p { height: 0; margin-block-start: calc(-1 * var(--ui-space-3, .65rem)); opacity: 0; }
+.setup-step.is-weather { padding-block-start: clamp(56px, 8rem, 150px); }
+.setup-guide-slot.is-weather { --guide-eye: 6.2rem; }
+@media (prefers-reduced-motion: reduce) { .setup-weather .setup-extra-heading p { transition: none; } }
+.setup-weather-symbol { width: clamp(58px, min(10.5rem, 16vh), 124px); height: auto; color: var(--ink); }
+.setup-weather-entry.setup-input-row { width: 100%; grid-template-columns: minmax(0, 1fr); margin-inline: auto; }
+/* Request 157: in the flow, at the size of what it shows, right under the field (no reserved or measured height). */
+.setup-weather-feedback { width: 100%; align-self: start; }
+.setup-weather-feedback-measure { position: relative; display: grid; }
+.setup-weather-feedback-content { display: grid; gap: .65rem; padding-block: clamp(6px, 1.12rem, 16px) .22rem; }
+/* About three places and a half: the list opens under the field, pushing Continue down but never off screen; the rest scrolls in the list. */
+.setup-weather-scroll { max-height: min(20vh, 14rem); }
+.setup-weather-results { display: grid; gap: .4rem; margin: 0; padding: .2rem; list-style: none; }
+.setup-weather-results button {
+  width: 100%;
+  min-height: max(42px, 4.3rem);
+  display: grid;
+  gap: .15rem;
+  align-content: center;
+  padding: .6rem .9rem;
+  border: 1px solid var(--stroke);
+  border-radius: .77rem;
+  background: var(--glass);
+  text-align: start;
+  color: var(--ink);
+}
+.setup-weather-results button:is(.is-focused, :focus-visible) {
+  border-color: transparent;
+  outline: 2px solid color-mix(in srgb, var(--accent) 68%, var(--ink));
+  outline-offset: -2px;
+  background: var(--glass-hi);
+}
+.setup-weather-results button span { font-size: max(11px, 1.05rem); color: var(--ink-2); }
+.setup-weather-status, .setup-weather-saved { margin: 0; color: var(--ink-2); font-size: max(12px, 1.13rem); }
+.setup-weather-status.is-error { color: var(--bad); }
+.setup-weather-saved { color: var(--extra-status); text-align: center; }
+.setup-weather-saved-place { display: block; margin-top: .4rem; color: var(--ink); }
+.setup-weather-actions { display: flex; justify-content: center; margin-block-start: clamp(6px, .82rem, 14px); }
+
+/* Center the location picker in the space above the controls. Both shell entry
+   points use this layout. The onboarding page positions its own guide. */
+.aster-modal.aster-settings-weather {
+  padding-block-end: max(9vh, 6rem);
+}
+.cc-workspace > .cc-weather-location {
+  padding-block: 0 clamp(20px, 5vh, 58px);
+}
+:is(.aster-settings-weather, .cc-weather-location) .setup-weather-symbol {
+  width: clamp(48px, 8vh, 92px);
+}
+:is(.aster-settings-weather, .cc-weather-location) .setup-extra-heading {
+  gap: .45rem;
+  margin-block-end: clamp(6px, .75rem, 14px);
+}

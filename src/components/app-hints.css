@@ -1,0 +1,42 @@
+/* The button hints above an app or a web page: nothing but the band at the bottom is painted. */
+.aster-app-hints-window,
+.aster-app-hints-window body,
+.aster-app-hints-window .aster-app-hints { background: transparent; }
+
+.aster-app-hints-window { font-size: clamp(10px, .8333vw, 23px); }
+
+.aster-app-hints {
+  display: grid;
+  align-content: end;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .4s ease;
+}
+.aster-app-hints[data-visible] { opacity: 1; }
+
+/* Behind the overlay is another app, whose surface can change on every frame.
+   Fade to clear above the controls even when both rows are visible. */
+.app-hints-band {
+  display: grid;
+  gap: max(6px, .7rem);
+  padding: clamp(48px, 28vh, 9rem) min(4vw, 6rem) clamp(12px, 5vh, 2rem);
+  background: linear-gradient(to bottom,
+    transparent, rgb(0 0 0 / 4%) 14%, rgb(0 0 0 / 18%) 30%,
+    rgb(0 0 0 / 46%) 50%, rgb(0 0 0 / 68%) 68%, rgb(0 0 0 / 84%) 100%);
+}
+
+.app.aster-app-hints .hintbar.app-hints-row {
+  --hint-ink: #fff;
+  color: var(--hint-ink);
+  text-shadow: 0 1px 3px rgb(0 0 0 / 65%);
+  font-weight: 600;
+  position: static;
+  justify-content: flex-end;
+  max-width: none;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aster-app-hints { transition-duration: .2s; }
+}

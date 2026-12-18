@@ -1,0 +1,88 @@
+Aster emulation console marks
+
+Wide console marks are distributed as standalone assets. Wikimedia Commons identifies these files as public-domain artwork and identifies the console owners’ trademark rights. Aster uses these marks to identify compatible consoles. This does not imply affiliation or endorsement.
+
+3ds — Nintendo 3DS logo.svg
+https://commons.wikimedia.org/wiki/File:Nintendo_3DS_logo.svg
+dreamcast — Dreamcast logo Japan.svg
+https://commons.wikimedia.org/wiki/File:Dreamcast_logo_Japan.svg
+fds — Family Computer Disk System logo.svg
+https://commons.wikimedia.org/wiki/File:Family_Computer_Disk_System_logo.svg
+gb — Gameboy logo.svg
+https://commons.wikimedia.org/wiki/File:Gameboy_logo.svg
+gba — Game Boy Advance logo.svg
+https://commons.wikimedia.org/wiki/File:Game_Boy_Advance_logo.svg
+gbc — Game Boy Color logo horizontal.svg
+https://commons.wikimedia.org/wiki/File:Game_Boy_Color_logo_horizontal.svg
+gc — Nintendo GameCube Official Logo.svg
+https://commons.wikimedia.org/wiki/File:Nintendo_GameCube_Official_Logo.svg
+master-system — Master System Logo.svg
+https://commons.wikimedia.org/wiki/File:Master_System_Logo.svg
+mega-drive — MegaDriveJPLogo.svg
+https://commons.wikimedia.org/wiki/File:MegaDriveJPLogo.svg
+n64 — Nintendo 64 wordmark.svg
+https://commons.wikimedia.org/wiki/File:Nintendo_64_wordmark.svg
+nds — Nintendo DS Logo.svg
+https://commons.wikimedia.org/wiki/File:Nintendo_DS_Logo.svg
+nes — NES logo.svg
+https://commons.wikimedia.org/wiki/File:NES_logo.svg
+ps1 — PlayStation wordmark (1994-2009).svg
+https://commons.wikimedia.org/wiki/File:PlayStation_wordmark_(1994-2009).svg
+ps2 — PlayStation 2 logo.svg
+https://commons.wikimedia.org/wiki/File:PlayStation_2_logo.svg
+ps3 — PlayStation 3 Logo.svg
+https://commons.wikimedia.org/wiki/File:PlayStation_3_Logo.svg
+psp — PSP Logo.svg
+https://commons.wikimedia.org/wiki/File:PSP_Logo.svg
+saturn — Sega Saturn Black Logo.svg
+https://commons.wikimedia.org/wiki/File:Sega_Saturn_Black_Logo.svg
+snes — Super Nintendo Entertainment System logo.svg
+https://commons.wikimedia.org/wiki/File:Super_Nintendo_Entertainment_System_logo.svg
+switch — Nintendo Switch logo, horizontal.png
+https://commons.wikimedia.org/wiki/File:Nintendo_Switch_logo%2C_horizontal.png
+vita — PlayStation Vita logo.svg
+https://commons.wikimedia.org/wiki/File:PlayStation_Vita_logo.svg
+wii — Wii.svg
+https://commons.wikimedia.org/wiki/File:Wii.svg
+wiiu — WiiU.svg
+https://commons.wikimedia.org/wiki/File:WiiU.svg
+xbox — Vectorial Xbox logo.svg
+https://commons.wikimedia.org/wiki/File:Vectorial_Xbox_logo.svg
+xbox360 — Xbox 360 wordmark.svg
+https://commons.wikimedia.org/wiki/File:Xbox_360_wordmark.svg
+
+Compact hardware marks — Libretro / RetroArch Assets contributors
+Creative Commons Attribution 4.0 International. The complete terms are in Libretro-RetroArch-Assets-CC-BY-4.0.txt.
+https://github.com/libretro/retroarch-assets/tree/8c918e2872482139273374ef4cc6c7aff34d7585/xmb/monochrome/png
+
+The original image binaries are unchanged. Aster chooses and scales them per console, displays a one-color treatment for contrast and keeps the original Nintendo Switch horizontal artwork in color.
+
+nes — xmb/monochrome/png/Nintendo - Nintendo Entertainment System.png
+fds — xmb/monochrome/png/Nintendo - Family Computer Disk System.png
+snes — xmb/monochrome/png/Nintendo - Super Nintendo Entertainment System.png
+n64 — xmb/monochrome/png/Nintendo - Nintendo 64.png
+gc — xmb/monochrome/png/Nintendo - GameCube.png
+wii — xmb/monochrome/png/Nintendo - Wii.png
+wiiu — xmb/monochrome/png/Nintendo - Wii U.png
+gb — xmb/monochrome/png/Nintendo - Game Boy.png
+gbc — xmb/monochrome/png/Nintendo - Game Boy Color.png
+gba — xmb/monochrome/png/Nintendo - Game Boy Advance.png
+nds — xmb/monochrome/png/Nintendo - Nintendo DS.png
+3ds — xmb/monochrome/png/Nintendo - Nintendo 3DS.png
+switch — xmb/monochrome/png/Nintendo - Switch.png
+ps1 — xmb/monochrome/png/Sony - PlayStation.png
+ps2 — xmb/monochrome/png/Sony - PlayStation 2.png
+ps3 — xmb/monochrome/png/Sony - PlayStation 3.png
+psp — xmb/monochrome/png/Sony - PlayStation Portable.png
+vita — xmb/monochrome/png/Sony - PlayStation Vita.png
+master-system — xmb/monochrome/png/Sega - Master System - Mark III.png
+mega-drive — xmb/monochrome/png/Sega - Mega Drive - Genesis.png
+saturn — xmb/monochrome/png/Sega - Saturn.png
+dreamcast — xmb/monochrome/png/Sega - Dreamcast.png
+xbox — xmb/monochrome/png/Microsoft - Xbox.png
+xbox360 — xmb/monochrome/png/Microsoft - Xbox 360.png
+arcade — xmb/monochrome/png/MAME.png
+
+Historical reference — Dan Patrick’s Platform Clear Logos on the LaunchBox community forums.
+https://forums.launchbox-app.com/files/file/3402-v2-platform-logos-professionally-redrawn-official-versions-new-bigbox-defaults/
+The LaunchBox archive was consulted as a reference. Aster’s files above are sourced separately.

@@ -1,0 +1,198 @@
+.game-menu {
+  padding-block-start: clamp(28px, 8vh, 110px);
+  background: var(--ui-canvas);
+}
+.game-menu .game-workspace-frame { gap: clamp(18px, 3.8vh, 48px); }
+.game-menu .game-workspace-context { gap: clamp(14px, 1.6vw, 30px); }
+.game-menu .game-workspace-cover { width: clamp(49px, 5.3vw, 100px); }
+.game-menu .game-workspace-heading { display: flex; flex-direction: column-reverse; gap: .32rem; }
+.game-menu .game-workspace-heading h1 { font-size: clamp(13px, 1.2vw, 23px); letter-spacing: 0; font-weight: 590; color: var(--ink-2); }
+.game-menu .game-workspace-heading p { margin: 0; color: var(--ink); font-size: clamp(31px, 4.2vw, 80px); font-weight: 650; line-height: 1.03; letter-spacing: -.055em; }
+
+.game-menu-scroll { overflow: visible; }
+.game-menu-content { flex: 1 1 auto; min-width: 0; min-height: 0; padding: max(7px, .7rem); }
+.game-menu-layout { display: grid; align-content: start; gap: clamp(13px, 2vw, 32px); max-width: clamp(390px, 52vw, 1040px); outline: none; }
+.game-menu-layout.is-properties { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; max-width: min(100%, 75rem); }
+/* Every tile the same size, whatever its label wraps to (Andrea, E3: an emulated game's tiles were uneven). */
+.game-menu-items { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: clamp(8px, .9vw, 18px); }
+.game-menu-layout.is-properties .game-menu-items { grid-auto-rows: auto; }
+.game-menu-layout.is-properties .game-menu-items { grid-template-columns: minmax(0, 1fr); }
+.game-menu-items .setting {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: clamp(7px, .75vw, 15px);
+  width: 100%;
+  min-height: clamp(70px, 12vh, 133px);
+  padding: clamp(11px, 1.25vw, 24px);
+  text-align: start;
+  line-height: 1.18;
+}
+/* A raised key (the Tabs menu) draws its own face, light and focus: components/raised-key.css. */
+.game-menu-items .setting:where(:not(.raised-key)) {
+  background: var(--ui-surface-2);
+  color: var(--ui-ink-1);
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+}
+/* Tiles are tonal: on focus surface and ink swap places (the console «swap»), with the halo. */
+.game-menu-items .setting:where(:not(.raised-key)):is(:hover, :focus-visible, .is-focused) {
+  background: var(--ui-ink-1);
+  color: var(--ui-on-ink);
+  box-shadow: var(--ui-focus-halo);
+  scale: 1.03;
+}
+.game-menu-items .setting:where(:not(.raised-key)):is(:hover, :focus-visible, .is-focused) :is(.setting-label, .game-menu-mark) { color: var(--ui-on-ink); }
+.game-menu-items .setting:where(:not(.raised-key)) { transition: background-color var(--ui-dur-instant), color var(--ui-dur-instant), box-shadow var(--ui-dur-base) var(--ui-ease-out), scale var(--ui-dur-move) var(--ui-ease-pop); }
+.game-menu-items .setting.is-focused .switch:not(.on) { background: color-mix(in oklab, var(--ui-on-ink) 22%, transparent); box-shadow: none; }
+.game-menu-items .setting.is-focused .switch:not(.on) > span { background: var(--ui-on-ink); }
+.game-menu-items .setting.is-focused .switch.on { background: var(--ui-on-ink); }
+.game-menu-items .setting.is-focused .switch.on > span { background: var(--ui-ink-1); }
+.game-menu-items .setting-label { min-width: 0; font-size: clamp(12px, 1.22vw, 22px); white-space: normal; overflow-wrap: anywhere; }
+.game-menu-mark { display: grid; place-items: center; width: clamp(17px, 1.9vw, 34px); color: var(--ui-ink-2); }
+.game-menu-mark svg { width: 100%; height: auto; }
+.game-menu-items .game-property-toggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(10px, 1.05vw, 18px);
+  min-height: max(46px, 4rem);
+}
+/* A row's explanation, shown for the row under the focus or the pointer. Space kept, no jump. */
+.game-property-note {
+  grid-column: -2;
+  min-height: calc(2lh + .3rem);
+  margin: 0;
+  opacity: 0;
+  translate: 0 .25rem;
+  transition: opacity var(--ui-dur-base) var(--ui-ease-out), translate var(--ui-dur-base) var(--ui-ease-out);
+}
+.game-property-note.is-shown { opacity: 1; translate: 0 0; }
+@media (prefers-reduced-motion: reduce) { .game-property-note { translate: none; } }
+.game-launch-options-control { display: grid; min-width: 0; gap: max(6px, .45rem); }
+.game-launch-options-control .setup-input {
+  width: 100%;
+  min-height: max(38px, 3.6rem);
+  padding: .55rem max(8px, .8rem);
+  font-size: max(12px, 1.12rem);
+  transition-property: background-color, border-color, color;
+}
+.game-menu .game-launch-options-control .setup-input:is(.is-focused, :focus) {
+  outline: none;
+  box-shadow: 0 0 0 .18rem var(--accent), var(--ui-focus-halo);
+}
+
+.game-menu-facts {
+  display: grid;
+  gap: max(9px, .85rem);
+  margin: 0;
+  padding: clamp(14px, 1.4rem, 24px);
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-1);
+  font-size: max(12px, 1.17rem);
+}
+.game-menu-facts > div { display: grid; grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr); gap: max(8px, .75rem); }
+.game-menu-facts dt { min-width: 0; color: var(--ink-2); overflow-wrap: anywhere; }
+.game-menu-facts dd { min-width: 0; margin: 0; overflow-wrap: anywhere; font-weight: 620; }
+.game-menu-fact-file { display: grid; gap: max(2px, .2rem); min-width: 0; }
+.game-menu-fact-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.game-menu-fact-file-path { min-width: 0; color: var(--ink-2); font-size: .86em; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .game-menu-layout.is-properties { grid-template-columns: minmax(0, 1fr); }
+  .game-menu-layout { max-width: min(100%, 27rem); }
+  .game-menu-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.game-menu-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: max(36px, 3.1rem, 6vh) var(--pad-x);
+  background: var(--ui-scrim);
+  backdrop-filter: blur(10px);
+}
+.game-menu-popover {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 47rem);
+  max-height: 100%;
+  background: var(--ui-surface-1);
+  border: 0;
+  border-radius: var(--ui-radius-xl);
+  corner-shape: var(--ui-corner);
+  box-shadow: inset 0 0 0 1px var(--ui-line), var(--ui-elev-3);
+}
+.game-menu-popover.is-app-menu .game-menu-items { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.game-menu-cover-strip {
+  position: relative;
+  flex: none;
+  isolation: isolate;
+  display: flex;
+  align-items: end;
+  min-height: clamp(90px,17vh,220px);
+  padding: clamp(13px,2vw,42px);
+  background: var(--ui-surface-3);
+  overflow: hidden;
+}
+.game-menu-popover-art {
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity .28s var(--ease);
+}
+.game-menu-popover-art.is-loaded { opacity: 1; }
+.game-menu-cover-strip::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(0deg, rgb(11 11 12 / .96), rgb(11 11 12 / .14) 78%);
+}
+.game-menu-popover-heading { color: #f4f4f1; }
+.game-menu-popover-heading h1 { margin: 0 0 .2rem; font-size: clamp(24px,3.1vw,64px); font-weight: 650; line-height: 1.04; letter-spacing: -.05em; overflow-wrap: anywhere; }
+.game-menu-popover-heading p { margin: 0; font-size: max(12px,1rem); color: rgb(244 244 241 / .72); font-weight: 570; }
+.game-menu-popover .game-menu-scroll { padding: .45rem clamp(6px,.7vw,15px) .6rem; }
+.game-menu-popover .game-menu-layout { max-width: none; }
+.game-menu-popover .game-menu-items .setting { min-height: clamp(55px,9vh,112px); }
+.game-menu-popover .game-property-toggle {
+  grid-template: "icon switch" auto "label label" auto / minmax(0, 1fr) auto;
+  align-content: center;
+  column-gap: .5rem;
+}
+.game-menu-popover .game-property-toggle .game-menu-mark { grid-area: icon; }
+.game-menu-popover .game-property-toggle .switch { grid-area: switch; }
+.game-menu-popover .game-property-toggle .setting-label { grid-area: label; overflow-wrap: normal; }
+@media (max-height: 500px) {
+  .game-menu-popover .game-menu-items { grid-template-columns: repeat(4,minmax(0,1fr)); }
+  .game-menu-popover .game-menu-items .setting { padding: .5rem; }
+}
+
+/* Property rows share the same height and icon alignment, with or without a switch. */
+.game-menu-layout.is-properties .game-menu-items .setting {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  justify-content: stretch;
+  gap: clamp(10px, 1.05vw, 18px);
+  min-height: max(46px, 4rem);
+}
+
+
+/* Internal navigation is immediate. Keep focus feedback and the outer close animation. */
+.game-menu-pages { display: contents; }
+.game-menu-pages :is(.game-workspace, .aster-modal, .aster-screen-enter, [data-screen-entry]) { animation: none; }
+.game-menu-pages :is(.game-workspace-art-image, .game-workspace-cover-image, .game-menu-popover-art) { transition: none; }

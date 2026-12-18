@@ -1,0 +1,26 @@
+.xbox-browse .cover > .cover-edge-badge {
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  left: 50%;
+  bottom: 0;
+  transform: translate(-50%, 50%);
+  min-height: max(13px, 1.35rem);
+  padding: .20em .62em;
+  border: 1px solid rgb(238 243 255 / .33);
+  /* No backdrop-filter: it is repeated on every cover and costs frames. A denser fill keeps it legible. */
+  background: rgb(17 20 27 / .86);
+  color: #f9fbff;
+  font-size: max(7px, .62rem);
+  line-height: 1.2;
+  letter-spacing: .035em;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.aster-light .xbox-browse .cover > .cover-edge-badge {
+  border-color: rgb(37 48 70 / .35);
+  background: rgb(225 231 243 / .8);
+  color: #161b2a;
+}
+

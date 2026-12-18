@@ -1,0 +1,71 @@
+/* In a live call, the title is static and each face has its own focus stop. */
+.cc-widget-discord:has(.cc-room) {
+  background-image: radial-gradient(ellipse at 48% 26%, color-mix(in srgb, #9b85fc 22%, transparent), transparent 76%);
+}
+.cc-discord-call-panel.cc-room {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: max(7px, .7rem);
+  --room-violet: color-mix(in srgb, #a586ff 63%, var(--ink));
+}
+.cc-room:has(.cc-room-levels) { grid-template-rows: auto minmax(0, 1fr) auto auto; }
+.cc-room-title {
+  cursor: default;
+  color: var(--ink); display: grid; align-content: center; justify-items: center;
+  min-width: 0; gap: .22rem; border-radius: var(--ui-radius-md); padding: 0 .4rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.cc-room-line {
+  max-width: 100%; display: flex; align-items: center; gap: .45em;
+  font-size: max(11px, 1.02rem); line-height: 1.2; font-weight: 610; color: var(--ink-2);
+}
+.cc-room-line > .dc-icon { flex: none; width: 1.15em; height: 1.15em; color: var(--ui-good); }
+.cc-room-line > time { flex: none; font-size: inherit; font-variant-numeric: tabular-nums; }
+.cc-room-line > time::before { content: "·"; margin-right: .45em; }
+.cc-room-title strong, .cc-room-line > span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cc-room-title strong { font-weight: 690; letter-spacing: -.025em; font-size: max(16px, 1.77rem); line-height: 1.18; }
+.cc-room-members {
+  position: relative; display: flex; justify-content: center; align-items: center;
+  min-height: 0; gap: max(8px, .96rem); container-type: size;
+}
+.cc-room-wave {
+  position: absolute; width: 100%; height: 100%; inset: 0; pointer-events: none;
+  fill: var(--room-violet); opacity: .44; transition: opacity .25s ease;
+}
+.cc-room-wave.is-active { opacity: .92; }
+@media (prefers-reduced-motion: no-preference) {
+  .cc-room-wave.is-active > g { transform-origin: 50% 50%; animation: cc-room-pulse 1.15s ease-in-out alternate infinite; }
+  .cc-room-wave > g:nth-child(2) { animation-delay: -.52s; }
+  .cc-room-wave > g:nth-child(3) { animation-delay: -.95s; }
+  .cc-room-wave > g:nth-child(4) { animation-delay: -.25s; }
+  .cc-room-wave > g:nth-child(5) { animation-delay: -.78s; }
+}
+@keyframes cc-room-pulse { to { transform: scaleY(.38); } }
+.cc-room-face {
+  --room-size: min(16cqw, calc(100cqh - 12px), max(39px, 4.65rem));
+  position: relative; flex: none; display: grid; place-items: center; width: var(--room-size); height: var(--room-size);
+  border-radius: 50%; background: var(--dc-panel); color: var(--ink); font-weight: 620; font-size: max(11px, 1.03rem);
+  box-shadow: 0 0 0 2px var(--dc-panel), 0 0 0 3px color-mix(in srgb, var(--ink) 22%, transparent);
+}
+.cc-room-face .dc-avatar { --size: var(--room-size); }
+.cc-room-face.is-speaking {
+  box-shadow: 0 0 0 2px var(--dc-panel), 0 0 0 4px var(--ui-good), 0 0 1rem color-mix(in srgb, var(--ui-good) 25%, transparent);
+}
+.cc-room .cc-room-face[data-cc-widget-control]:is(:focus, :hover) { outline: 2px solid var(--cc-highlight); outline-offset: 5px; }
+.cc-room .cc-discord-voice { height: max(30px, 3.35rem); }
+.cc-room .cc-discord-voice > .dc-icon { width: max(18px, 1.86rem); height: max(18px, 1.86rem); }
+.cc-room .cc-discord-voice.is-leave:not(:focus, :hover) { background: color-mix(in srgb, var(--ui-bad) 13%, transparent); }
+.cc-room-levels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: max(14px, 1.35rem); align-items: center; }
+.cc-room-levels .cc-call-level:has([data-cc-widget-control=discord-output]) { grid-column: 2; }
+.cc-room-levels .cc-call-level > :is(span, output) { display: none; }
+.cc-room-levels .cc-call-level > input.volume-slider { height: max(17px, 1.75rem); }
+.cc-room:has([data-cc-widget-control=discord-input]:is(:focus, :hover)) .cc-discord-voice[data-cc-widget-control=discord-mic],
+.cc-room:has([data-cc-widget-control=discord-output]:is(:focus, :hover)) .cc-discord-voice[data-cc-widget-control=discord-sound] {
+  background: color-mix(in srgb, var(--cc-highlight) 17%, transparent);
+}
+.cc-room:has([data-cc-widget-control=discord-input]:is(:focus, :hover)) .cc-discord-voice[data-cc-widget-control=discord-mic]:not(.is-off),
+.cc-room:has([data-cc-widget-control=discord-output]:is(:focus, :hover)) .cc-discord-voice[data-cc-widget-control=discord-sound]:not(.is-off) {
+  color: var(--cc-highlight);
+}

@@ -1,0 +1,415 @@
+.aster-streaming-player.is-expanded.cinema-player {
+  outline: none;
+  min-width: 0;
+  color-scheme: dark;
+  --ink: #f4f4f1;
+  --ink-2: rgb(244 244 241 / .72);
+  --glass: rgb(244 244 241 / .10);
+  --glass-hi: rgb(244 244 241 / .16);
+  --stroke: rgb(244 244 241 / .18);
+  color: var(--ink);
+  background: #0b0b0c;
+}
+
+.cinema-player-screen {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #000;
+}
+
+.cinema-player .aster-native-video,
+.cinema-player-youtube {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  object-fit: contain;
+}
+
+.cinema-bitmap-caption {
+  position: absolute;
+  pointer-events: none;
+}
+
+.cinema-seek-still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: black;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+/* ---- Opening screen (CinemaLoadingScreen.tsx) ------------------------------------------------------- */
+.cinema-player-status {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  color: #fff;
+  --ink: #f4f4f1;
+  --bg: #07080b;
+  background: #07080b;
+}
+/* A stream: its backdrop, dimmed, under the logo and the figures. It fades in once decoded. */
+.cinema-player-status.is-error {
+  background:
+    linear-gradient(#0006, #0006), linear-gradient(0deg, #05070bda, transparent 59%),
+    var(--cinema-player-art, none) center / cover no-repeat, #101319;
+}
+.cinema-player-status.is-stream { background: #101319; }
+.cinema-player-art {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background:
+    linear-gradient(#0006, #0006), linear-gradient(0deg, #05070bda, transparent 59%),
+    var(--cinema-player-art) center / cover no-repeat;
+  transition: opacity .45s ease;
+}
+.cinema-player-art[data-ready] { opacity: 1; }
+/* A file: only Aster, on the page of the theme. */
+.aster-light .cinema-player-status.is-file { --ink: var(--ui-ink-1); --bg: var(--ui-canvas); background: var(--ui-canvas); color: var(--ui-ink-1); }
+.cinema-player-status-copy {
+  position: absolute;
+  left: 5%;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 47%;
+}
+.cinema-status-logo { display: block; max-width: 53.2%; max-height: 22.5vh; object-fit: contain; }
+/* The logo of the opening screen fades in once loaded, like the backdrop (already loaded: there at once). */
+.cinema-player-status.is-opening .cinema-status-logo { opacity: 0; transition: opacity .45s ease; }
+.cinema-player-status.is-opening .cinema-status-logo[data-ready] { opacity: 1; }
+.cinema-player-status strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: clamp(26px, 4.375vw, 180px);
+  line-height: 1.12;
+  overflow-wrap: anywhere;
+}
+/* One grid for the phase, Aster and the figures: the phase starts where the first figure starts, and the first
+   column is kept for Aster from the first frame, so nothing moves when it arrives. */
+.cinema-open-info {
+  --cinema-label: max(12px, 1.09vw);
+  --cinema-figure: max(14px, 1.76vw);
+  --cinema-figure-gap: max(3px, .5vh);
+  --cinema-block: calc(var(--cinema-label) * 1.25 + var(--cinema-figure-gap) + var(--cinema-figure) * 1.15);
+  position: absolute;
+  left: 50%;
+  right: 5%;
+  bottom: 10.5%;
+  display: grid;
+  grid-template-columns: calc(var(--cinema-block) * 104 / 160) repeat(3, minmax(0, 1fr));
+  grid-template-rows: auto var(--cinema-block);
+  column-gap: max(14px, 1.9vw);
+  row-gap: max(14px, 3.4vh);
+  align-items: end;
+}
+.cinema-open-message {
+  grid-row: 1;
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: max(9px, .85vw);
+  min-height: calc(max(15px, 1.3vw) * 1.4);
+  font-size: max(15px, 1.3vw);
+  transition: opacity .45s ease;
+}
+.cinema-open-message[data-hidden] { opacity: 0; }
+/* Each phase in the same place: the words cross-fade, nothing slides. */
+.cinema-open-phase { position: relative; display: grid; flex: 1; min-width: 0; }
+.cinema-open-phase > span { grid-area: 1 / 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cinema-open-mascot { grid-row: 2; grid-column: 1; height: var(--cinema-block); }
+.cinema-loading-telemetry { display: contents; margin: 0; font-variant-numeric: tabular-nums; }
+.cinema-loading-telemetry > div { grid-row: 2; min-width: 0; opacity: 0; transition: opacity .45s ease; }
+.cinema-loading-telemetry[data-shown] > div { opacity: 1; }
+.cinema-loading-telemetry dt { color: #e0e0e4; font-size: var(--cinema-label); line-height: 1.25; white-space: nowrap; }
+.cinema-loading-telemetry dd { margin: var(--cinema-figure-gap) 0 0; font-weight: 650; font-size: var(--cinema-figure); line-height: 1.15; white-space: nowrap; }
+.cinema-popcorn-frame { position: absolute; z-index: 1; display: flex; justify-content: center; transform-origin: 50% 50%; will-change: transform; }
+.cinema-popcorn-frame .cinema-popcorn { --cinema-popcorn-size: 100%; }
+/* An error keeps the message beside the logo. */
+.cinema-player-status.is-error .cinema-open-info { left: 53.1%; bottom: 13%; display: grid; grid-template: none / none; gap: .75rem; }
+.cinema-player-status.is-error .cinema-open-message { grid-column: auto; grid-row: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  .cinema-player-status.is-opening { transition: opacity .32s var(--ui-ease-out); }
+  @starting-style {
+    .cinema-player-status.is-opening:not(.is-continued) { opacity: 0; }
+  }
+}
+.cinema-player-status.is-leaving { opacity: 0; pointer-events: none; }
+@media (max-aspect-ratio: 1/1) {
+  .cinema-player-status-copy { width: 90%; top: 37%; }
+  .cinema-open-info { left: 5%; bottom: 15%; }
+}
+/* The opening screen has no hints (B still goes back); an error has A and B. */
+.app:has(.aster-streaming-player.is-expanded .cinema-player-status):not(:has(.cc-fullscreen)) > .hintbar {
+  top: auto;
+  bottom: 2.3rem;
+}
+.cinema-player-buffering {
+  position: absolute;
+  inset: auto max(20px, var(--pad-x)) max(14rem, 25vh) auto;
+  padding: .65em 1.05em;
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: #08090de0;
+  color: var(--ink-2);
+  font-size: max(13px, 1.05rem);
+}
+
+.cinema-player-statistics {
+  position: absolute;
+  inset: auto auto max(14rem, 25vh) max(20px, var(--pad-x));
+  padding: .75rem 1rem;
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: #08090de0;
+  color: var(--ink-2);
+  font-size: max(13px, 1rem);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.cinema-player-statistics dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: .36rem 1.2rem;
+  margin: 0;
+}
+
+.cinema-player-statistics dd { margin: 0; color: var(--ink); text-align: end; }
+
+.cinema-player-dock {
+  position: absolute;
+  inset: auto var(--pad-x) max(4.5rem, 10vh) var(--pad-x);
+  display: grid;
+  gap: max(8px, .8rem);
+  padding: .88rem 1.36rem 1rem;
+  border: 1px solid rgb(244 244 241 / .12);
+  border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  background: rgb(19 19 21 / .88);
+  box-shadow: var(--ui-elev-2);
+  backdrop-filter: blur(14px);
+  transition: opacity 300ms ease, visibility 300ms, transform 300ms ease;
+}
+
+.cinema-player[data-controls-hidden] .cinema-player-dock {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.app:has(> .cinema-player):not(:has(.cc-fullscreen, .search, .prompt, .aster-modal)) > .hintbar {
+  color: #f0f2fa;
+  --ink: #fff;
+  --ink-2: #eeeff6;
+  --glass: #ffffff24;
+  --hint-ink: #f0f2fa;
+  --hint-outline: #ffffff65;
+  text-shadow: 0 1px 7px #000, 0 0 24px #000;
+  animation: none;
+  transition: opacity 300ms ease, visibility 300ms, transform 300ms ease;
+}
+
+.app:has(> .cinema-player[data-controls-hidden]):not(:has(.cc-fullscreen, .search, .prompt, .aster-modal)) > .hintbar {
+  opacity: 0;
+  visibility: hidden;
+  animation: none;
+  pointer-events: none;
+}
+
+.app:has(> .cinema-player):not(:has(.cc-fullscreen, .search, .prompt, .aster-modal))::after { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cinema-player-overlay-title,
+  .cinema-player-dock,
+  .app:has(> .cinema-player) > .hintbar { transition: none; }
+}
+
+/* The title over the film. Its shadow needs room to fade out completely: the box that clips the long title
+   (ellipsis) is padded by more than the shadow's reach and pulled back by as much, so the text stays in place
+   and no edge of the shadow is ever cut. */
+.cinema-player-overlay-title {
+  --cinema-title-room: 1.2em;
+  position: absolute;
+  inset: 6.1% 3.65% auto 4.27%;
+  margin: calc(-1 * var(--cinema-title-room));
+  padding: var(--cinema-title-room);
+  overflow: hidden;
+  color: #fff;
+  font-size: clamp(20px, 1.745vw, 78px);
+  line-height: 1.12;
+  pointer-events: none;
+  transition: opacity 300ms ease, visibility 300ms, transform 300ms ease;
+}
+.cinema-player-overlay-title strong {
+  display: block;
+  overflow: hidden;
+  font-weight: 640;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* The box above clips only far beyond the shadow; this one is for the ellipsis, and lets the shadow out. */
+  padding: var(--cinema-title-room);
+  margin: calc(-1 * var(--cinema-title-room));
+  text-shadow: 0 .06em .22em #000, 0 .12em .48em #000b;
+}
+
+
+.cinema-player-dock.is-transport {
+  inset: auto 3.65% 9.9% 4.27%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.cinema-player[data-controls-hidden] .cinema-player-overlay-title {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-2.5vh);
+}
+
+.cinema-player[data-controls-hidden] .cinema-player-dock.is-transport,
+.app:has(> .cinema-player[data-controls-hidden]):not(:has(.cc-fullscreen, .search, .prompt, .aster-modal)) > .hintbar {
+  transform: translateY(2.5vh);
+}
+
+.cinema-player-timeline {
+  --cinema-track-height: max(3px, .184vw);
+  --cinema-thumb-size: max(14px, 1.25vw);
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: max(10px, 1.55vw);
+  color: #fff;
+  font-size: clamp(14px, 1.4vw, 62px);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 .06em .22em #000, 0 .12em .48em #000b;
+  white-space: nowrap;
+}
+
+.cinema-player-timeline input {
+  appearance: none;
+  width: 100%;
+  height: var(--cinema-thumb-size);
+  min-width: 0;
+  margin: 0;
+  background: transparent;
+  filter: drop-shadow(0 2px 4px #000a);
+}
+
+.cinema-player-timeline input::-webkit-slider-runnable-track {
+  height: var(--cinema-track-height);
+  background: #a7a7a7;
+}
+
+.cinema-player-timeline input::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--cinema-thumb-size);
+  height: var(--cinema-thumb-size);
+  margin-top: calc((var(--cinema-track-height) - var(--cinema-thumb-size)) / 2);
+  border-radius: 50%;
+  background: #fff;
+}
+
+/* Play/pause and the bar answer the buttons (A, arrows, bumpers) and are never focused: no ring, ever. */
+.cinema-player-timeline :is(input, .cinema-player-play):is(:focus, :focus-visible, .is-focused) { outline: none; box-shadow: none; }
+
+.cinema-player-title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: clamp(13px, 1.36rem, 23px);
+  font-weight: 640;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cinema-player-transport,
+.cinema-player-tools,
+.cinema-player-pending-tools {
+  display: flex;
+  align-items: center;
+  gap: max(5px, .65rem);
+}
+
+.cinema-player-tools,
+.cinema-player-pending-tools { justify-content: flex-end; }
+.cinema-player-pending-tools .cinema-player-title { margin-inline-end: auto; }
+
+.cinema-player-button {
+  display: grid;
+  flex: none;
+  width: clamp(32px, 3.6rem, 54px);
+  aspect-ratio: 1;
+  place-items: center;
+  border: 1px solid var(--stroke);
+  border-radius: 50%;
+  color: var(--ink);
+  background: var(--glass);
+}
+
+.cinema-player-button svg { width: 48%; }
+.cinema-player-button:hover:not(:disabled) { background: var(--glass-hi); }
+.cinema-player-button:disabled { opacity: .4; }
+.cinema-player-button:is(:focus-visible, .is-focused):not(.cinema-player-play) {
+  outline: var(--ui-focus-width) solid var(--ui-focus-color);
+  outline-offset: 2px;
+  box-shadow: var(--ui-focus-halo);
+}
+
+.cinema-player-timeline .cinema-player-play {
+  position: relative;
+  width: max(27px, 2.3vw);
+  margin-inline-end: .43vw;
+  border: 0;
+  background: none;
+  color: #fff;
+  filter: drop-shadow(0 2px 5px #000b);
+}
+.cinema-player-timeline .cinema-player-play svg {
+  position: absolute;
+  inset: -25%;
+  width: 150%;
+  height: 150%;
+  pointer-events: none;
+}
+.cinema-youtube-link { flex: none; color: var(--ink); font-size: clamp(11px, 1rem, 18px); }
+
+.cinema-player-caption-preview {
+  display: grid;
+  place-items: center;
+  min-height: clamp(56px, 6.5rem, 14vh);
+  padding: .45rem .65rem;
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: linear-gradient(140deg, #29313d, #171c25);
+}
+.cinema-player-caption-preview .cinema-caption-sample { font-size: calc(max(14px, 1.55rem) * var(--cinema-caption-size)); }
+
+@media (max-width: 630px) {
+  .cinema-player-dock { inset-inline: 14px; inset-block-end: max(6.5rem, 23vh); padding-inline: 14px; }
+}
+
+@media (max-height: 360px) {
+  .cinema-player-status { padding-block: 8px; }
+}
+
+/* Native engine (mpv): the picture is drawn by mpv under the WebView, so while it plays the page is
+   see-through and only the player's controls, the hint bar and toasts stay painted. The opening and
+   error screens keep their own opaque background, so nothing of the desktop shows before the first frame. */
+html.aster-mpv-active, html.aster-mpv-active body, html.aster-mpv-active #root, html.aster-mpv-active .app { background: transparent !important; }
+html.aster-mpv-active .app > :not(.aster-streaming-player, .hintbar, .aster-notifications) { visibility: hidden; }
+html.aster-mpv-active .aster-streaming-player.is-expanded.cinema-player,
+html.aster-mpv-active .cinema-player-screen { background: transparent; }
+html.aster-mpv-active .cinema-player-status:not(.is-stream) { background-color: #07080b; }
+html.aster-mpv-active .cinema-player-status.is-stream { background-color: #101319; }
+html.aster-mpv-active .aster-light .cinema-player-status.is-file { background-color: var(--ui-canvas); }
+/* Over the film the key caps are light in both themes (the light theme draws them in dark ink on paper). */
+.aster-light:has(> .cinema-player):not(:has(.cc-fullscreen, .search, .prompt, .aster-modal, .cinema-player-status.is-file)) > .hintbar .glyph.key { --key-face: #f0f2fa; --key-ink: #0b0b0c; }

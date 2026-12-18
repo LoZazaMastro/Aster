@@ -1,0 +1,47 @@
+.startup-welcome {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  padding: 8vmin;
+  /* Neutral and flat: the mark is the only light on screen. */
+  background: #0B0B0D;
+  color: #fff;
+  opacity: 1;
+  transition: opacity 700ms cubic-bezier(.4, 0, .2, 1);
+}
+
+.startup-welcome[data-leaving] { opacity: 0; }
+/* «Chiaro»: same paper as the app, the mascot turns to ink; the dot keeps the accent. */
+.startup-welcome.is-light { background: #edece8; color: #0b0b0c; --ink: #0b0b0c; --bg: #edece8; }
+.startup-welcome-message {
+  display: grid;
+  justify-items: center;
+  gap: clamp(20px, 3.5vh, 48px);
+  text-align: center;
+  font-family: var(--font);
+}
+.startup-welcome-message[role="alert"] { animation: startup-welcome-appear 300ms ease-out both; }
+.startup-welcome-message h1 {
+  margin: 0;
+  font-size: clamp(25px, 4.3vw, 88px);
+  font-weight: 650;
+  letter-spacing: -.04em;
+}
+.startup-welcome-message p { font-size: clamp(17px, 2vw, 38px); }
+.startup-welcome-spinner {
+  width: clamp(30px, 5.5vmin, 92px);
+  aspect-ratio: 1;
+  border: clamp(2px, .38vmin, 5px) solid rgb(255 255 255 / 16%);
+  border-top-color: var(--accent, #f0bf70);
+  border-radius: 50%;
+  animation: startup-welcome-spin 850ms linear infinite;
+}
+@keyframes startup-welcome-spin { to { transform: rotate(1turn); } }
+@keyframes startup-welcome-appear { from { opacity: 0; transform: translateY(.4rem); } }
+@media (prefers-reduced-motion: reduce) {
+  .startup-welcome { transition: none; }
+  .startup-welcome-message, .startup-welcome-spinner { animation: none; }
+}

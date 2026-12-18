@@ -1,0 +1,371 @@
+{
+  "commit": "3effc4a043e0fca93f5882c62eba9a2344b02d56",
+  "license": {
+    "spdx": "MIT",
+    "text": "https://raw.githubusercontent.com/Abdess/retrobios/3effc4a043e0fca93f5882c62eba9a2344b02d56/LICENSE",
+    "notice": "https://raw.githubusercontent.com/Abdess/retrobios/3effc4a043e0fca93f5882c62eba9a2344b02d56/NOTICE",
+    "terms": "MIT License\n\nCopyright (c) 2020 Abdess\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE."
+  },
+  "files": [
+    {
+      "name": "bios7.bin",
+      "size": 16384,
+      "sha256": "ba65f690eb04ec92db67c0e299e21ad71de087d6d5de8a9cb17a62eaab563c17"
+    },
+    {
+      "name": "bios9.bin",
+      "size": 4096,
+      "sha256": "1693983a7707ae394786fa526c0552457888a51d4e410d715ef07acd5a540555"
+    },
+    {
+      "name": "dc_boot.bin",
+      "size": 2097152,
+      "sha256": "88d6a666495ad14ab5988d8cb730533cfc94ec2cfd53a7eeda14642ab0d4abf9"
+    },
+    {
+      "name": "disksys.rom",
+      "size": 8192,
+      "sha256": "fdc1a76e654feea993fcb38366e05ee5f4eb641f86fe6bebaeefd412e112dd72"
+    },
+    {
+      "name": "dsi_bios7.bin",
+      "size": 65536,
+      "sha256": "2946281e730e71f7cafdb125f5cb60fed944ca5d610ee1e082c441b602b5f4e2"
+    },
+    {
+      "name": "dsi_bios9.bin",
+      "size": 65536,
+      "sha256": "47538922a8e8a8e79b922ff1203863ef5c40d9c54656a8d2c89c56ece52029ce"
+    },
+    {
+      "name": "dsi_firmware.bin",
+      "size": 131072,
+      "sha256": "a52e281c4dfc8f2da61e7a193d0f40e15eff6f6142ba80bf48ffe755624e2017"
+    },
+    {
+      "name": "firmware.bin",
+      "size": 262144,
+      "sha256": "b5f5913048244b60f67a58eeac13ca48c1878dcb2aed3ab4fc874b098438ab34"
+    },
+    {
+      "name": "gba_bios.bin",
+      "size": 16384,
+      "sha256": "fd2547724b505f487e6dcb29ec2ecff3af35a841a77ab2e85fd87350abd36570"
+    },
+    {
+      "name": "mcpx_1.0.bin",
+      "size": 512,
+      "sha256": "e99e3a772bf5f5d262786aee895664eb96136196e37732fe66e14ae062f20335"
+    },
+    {
+      "name": "mpr-17933.bin",
+      "size": 524288,
+      "sha256": "96e106f740ab448cf89f0dd49dfbac7fe5391cb6bd6e14ad5e3061c13330266f"
+    },
+    {
+      "name": "ps2-0101j-20000217.bin",
+      "size": 4194304,
+      "sha256": "4aa33132cfc93d785c5b3f0541ef67725e02d9ded66ae1b6beb25f8c97736b84"
+    },
+    {
+      "name": "ps2-0110a-20000727.bin",
+      "size": 4194304,
+      "sha256": "b0bf7184d50a209cf7ceb1ab0eb3a0c9b8c583f5f6b3c819e6536f282b93063b"
+    },
+    {
+      "name": "ps2-0120a-20000902.bin",
+      "size": 4194304,
+      "sha256": "87f6b61cf51876f676f4962e94cf68c250b90a93b09d28a9b5d54d0a531f439f"
+    },
+    {
+      "name": "ps2-0120e-20000902.bin",
+      "size": 4194304,
+      "sha256": "5a9e4aab4af2fa94ed0c1ac7ba9aa0544125b1792ca375a702437d850b5096d0"
+    },
+    {
+      "name": "ps2-0150a-20001228.bin",
+      "size": 4194304,
+      "sha256": "c641edbd8fcc1ef363639710795a670850b4549efa0de7dbadabc2b6eb363c4a"
+    },
+    {
+      "name": "ps2-0150e-20001228.bin",
+      "size": 4194304,
+      "sha256": "ea635b3dad3eb90fedd8113134819d0af2a2f4d4797d1fb5d99b9c9062f41efd"
+    },
+    {
+      "name": "ps2-0150j-20010118.bin",
+      "size": 4194304,
+      "sha256": "6943d96a246f61ebc3d1af2b9dc4f4435283244c1d1d3334ed74065c0cd30947"
+    },
+    {
+      "name": "ps2-0160a-20010427.bin",
+      "size": 4194304,
+      "sha256": "868545167e795e7975628d0c5f41614cbe79e53ba5c2b2d2c7e6750208268482"
+    },
+    {
+      "name": "ps2-0160a-20010704.bin",
+      "size": 4194304,
+      "sha256": "02211f5a70f9b8c29c87925a27c1daf1ad6607adb94d64c73a37c606d6b55ac1"
+    },
+    {
+      "name": "ps2-0160a-20011004.bin",
+      "size": 4194304,
+      "sha256": "089c73b4dea8a181ba3ef7eaa5057a2ce3cd5521f036b713d3bd08937a8b2790"
+    },
+    {
+      "name": "ps2-0160e-20010704.bin",
+      "size": 4194304,
+      "sha256": "9c076c04c345229d7f4150fd295193719a620a97d3e32ea9752ff951597cc96e"
+    },
+    {
+      "name": "ps2-0160e-20011004.bin",
+      "size": 4194304,
+      "sha256": "b6e08640bce5ad6f75c5f503ad969e6c416dc0eb7393d203c4cbdf708938bae9"
+    },
+    {
+      "name": "ps2-0160e-20020319.bin",
+      "size": 4194304,
+      "sha256": "5b7cfc4dfdcf556d70ea975b754da6ec26542f6a0e3dfa43a6fcef2902e8f60d"
+    },
+    {
+      "name": "ps2-0160e-20020426.bin",
+      "size": 4194304,
+      "sha256": "7b5fdb035668e7241aad447dfaae6484865de923dc75192c9f3d837569a6cb30"
+    },
+    {
+      "name": "ps2-0160h-20010730.bin",
+      "size": 4194304,
+      "sha256": "8f3a9759d10cd75521af5631e7b89c3f57fd25d60d26ac835b79c2397f797f03"
+    },
+    {
+      "name": "ps2-0160h-20020426.bin",
+      "size": 4194304,
+      "sha256": "9ea2c64c0d1df4208208e0aeb7aefbd5d24e9540029e7f4cf703b3d9b5662257"
+    },
+    {
+      "name": "ps2-0160h-20030602.bin",
+      "size": 4194304,
+      "sha256": "92f82dede483432b040475408a88763ff6794667757d9ed302b86b783a1b5fc2"
+    },
+    {
+      "name": "ps2-0160j-20010427.bin",
+      "size": 4194304,
+      "sha256": "630a1ea45e214535d5dcd6db425ebd68c3e5ec11aa0e95b44782a5de3d4a74ca"
+    },
+    {
+      "name": "ps2-0160j-20011004.bin",
+      "size": 4194304,
+      "sha256": "67166152eaa33ac6ff2cd4240230ffa58bd73fbbb05adf4deec5be457c260cbc"
+    },
+    {
+      "name": "ps2-0160j-20020426.bin",
+      "size": 4194304,
+      "sha256": "51ed0afe0d806871e7fa7b9c87cc3f87cb0271915484832a3a8114c30f00b8f3"
+    },
+    {
+      "name": "ps2-0170a-20030325.bin",
+      "size": 4194304,
+      "sha256": "5b3832b97baa0886e7ceddd542bacef3237896eb9bd3f270581e274c2337fb2e"
+    },
+    {
+      "name": "ps2-0170e-20030227.bin",
+      "size": 4194304,
+      "sha256": "3e5b57d30d703245edec4b9b504574f849139c61c497725e837427b5f3404647"
+    },
+    {
+      "name": "ps2-0170j-20030206.bin",
+      "size": 4194304,
+      "sha256": "6c003a0ca1beb501fba2063b12573521c9b3ec8cdcfb7f5e6a310771ebf166da"
+    },
+    {
+      "name": "ps2-0180j-20031028.bin",
+      "size": 4194304,
+      "sha256": "c6b51566ae5f2004c779f62bd5bf88ba837be6a47d3bced28a94471e760738b9"
+    },
+    {
+      "name": "ps2-0190a-20030623.bin",
+      "size": 4194304,
+      "sha256": "3eebdc1250c9737b8c9d5ed4c4ad3db7e454e5c69024b6b2bc5f783230cba517"
+    },
+    {
+      "name": "ps2-0190a-20040329.bin",
+      "size": 4194304,
+      "sha256": "e6fe40f5add81143af683e767c0e9694b651bded2fbd25c6676321dd82fb0108"
+    },
+    {
+      "name": "ps2-0190c-20030623.bin",
+      "size": 4194304,
+      "sha256": "a7af55393f114b2f7ee4eacfb4a9689224b2163bf28e89a76e8c7375daec6f3e"
+    },
+    {
+      "name": "ps2-0190e-20030623.bin",
+      "size": 4194304,
+      "sha256": "0fcb0bd98a33e77a99f30d3b4095f43a219ea36f3506589dbba5189ff2b4c337"
+    },
+    {
+      "name": "ps2-0190e-20030822.bin",
+      "size": 4194304,
+      "sha256": "cc7b333bf7dc7c77a7c8818b1d34be715bc85bd1c5ecd89d785cc879a935bc4e"
+    },
+    {
+      "name": "ps2-0190h-20030623.bin",
+      "size": 4194304,
+      "sha256": "b4813899d9d1d21417f027d0407e28d241ff82471828588bc16b4d3eeedfd9b3"
+    },
+    {
+      "name": "ps2-0190j-20030623.bin",
+      "size": 4194304,
+      "sha256": "a8837d7aa51481593e6bd87b6ffe37682d33c017a3618793a69310b1ff21ee64"
+    },
+    {
+      "name": "ps2-0190j-20030822.bin",
+      "size": 4194304,
+      "sha256": "8876e0d1f81edb0378b0e744d15a884f75cdf38969190499257ad7ae35d2a664"
+    },
+    {
+      "name": "ps2-0190k-20030623.bin",
+      "size": 4194304,
+      "sha256": "0330e785f2228d4f30ebc9f19efc102ac4c1466513ede0e2b51993821dcd8d83"
+    },
+    {
+      "name": "ps2-0190r-20030623.bin",
+      "size": 4194304,
+      "sha256": "2e11c03f74eb2d362dbf58f65cb52c9fc7b2e1b5112a339435e5edbf2ecbf6d2"
+    },
+    {
+      "name": "ps2-0200a-20040614.bin",
+      "size": 4194304,
+      "sha256": "6d23d001daf2a0fa8b381a5d49f51753c36e3622d0f04be46af1a0c548be4744"
+    },
+    {
+      "name": "ps2-0200h-20040614.bin",
+      "size": 4194304,
+      "sha256": "79b89a771d6f36fd96a0c4267df2559d034e5c96cd140e536a20f3c0c97efe16"
+    },
+    {
+      "name": "ps2-0200j-20040614.bin",
+      "size": 4194304,
+      "sha256": "3b377ce5f7bb8d880260851867a5452b59149aeb8bb189c5df41e3bace7b8e09"
+    },
+    {
+      "name": "ps2-0210j-20040917.bin",
+      "size": 4194304,
+      "sha256": "1065ca6d4b3d9753ec206f4f66ec411137c108b0bee86fe20be8007c8cb95a81"
+    },
+    {
+      "name": "ps2-0220a-20050620.bin",
+      "size": 4194304,
+      "sha256": "040cadcc57760082fcd42bcaa9c7cfb627f6d40660b0986dcea133f5700f65b6"
+    },
+    {
+      "name": "ps2-0220a-20060210.bin",
+      "size": 4194304,
+      "sha256": "c7628a01da23d7d38851aec8403e535581d0f2a781fee5b86b1c648b13a9970d"
+    },
+    {
+      "name": "ps2-0220a-20060905.bin",
+      "size": 4194304,
+      "sha256": "e76d9c8f4019041fb17f41fff25d57d608c1a3f205c99bda9eb47402c43e8c93"
+    },
+    {
+      "name": "ps2-0220e-20050620.bin",
+      "size": 4194304,
+      "sha256": "d8c41bc3b26a015840f10abaced57806bfa1e602dff166d929e961af12346321"
+    },
+    {
+      "name": "ps2-0220e-20060210.bin",
+      "size": 4194304,
+      "sha256": "8921e73006ac2c01922fcc7b76da6b9caed6b20fbd4e69f165635e18542de6ab"
+    },
+    {
+      "name": "ps2-0220e-20060905.bin",
+      "size": 4194304,
+      "sha256": "a4c762498379a722398efc9a7d392f1d5464bd6dc23601070548e91282c783f3"
+    },
+    {
+      "name": "ps2-0220h-20050620.bin",
+      "size": 4194304,
+      "sha256": "76c6c82491f9d123b254df0cd31d5515818e113205070ecbaf1c96cf0df28dc6"
+    },
+    {
+      "name": "ps2-0220h-20060210.bin",
+      "size": 4194304,
+      "sha256": "d1382662830786dd8b7e3f3931be7ad73420e5c2e7be0fd832d2ccf104f4be9f"
+    },
+    {
+      "name": "ps2-0220h-20060905.bin",
+      "size": 4194304,
+      "sha256": "7d280652ed921d455a48fe9e4f6134a2c30e7bda1ee4af83ae24433efa3fd219"
+    },
+    {
+      "name": "ps2-0220j-20050620.bin",
+      "size": 4194304,
+      "sha256": "5aff52ae270a519b52e3c7c50f780c63b771da4634d565c4f954b37ce250b620"
+    },
+    {
+      "name": "ps2-0220j-20060210.bin",
+      "size": 4194304,
+      "sha256": "ae5e5d6b9301d9c097fb693cabd1abb1b8e93a110f49c7046c35ae7cd19051a5"
+    },
+    {
+      "name": "ps2-0220j-20060905.bin",
+      "size": 4194304,
+      "sha256": "e093ef89810ed826a86c0fdb9ccef5761bd69b48fdc8480c96cbf33cdaa970a3"
+    },
+    {
+      "name": "ps2-0230a-20080220.bin",
+      "size": 4194304,
+      "sha256": "f609ed1ca62437519828cdd824b5ea79417fd756e71a4178443483e3781fedd2"
+    },
+    {
+      "name": "ps2-0230e-20080220.bin",
+      "size": 4194304,
+      "sha256": "cb5a91fda0e8e2b2a012c0b4d7db5831281c32a89cd659c6e8f64df1fe204e69"
+    },
+    {
+      "name": "ps2-0230h-20080220.bin",
+      "size": 4194304,
+      "sha256": "ae052523f69be651770e21b700e2c195c4e97c41e5ed08580deaa5feaf4247c4"
+    },
+    {
+      "name": "ps2-0230j-20080220.bin",
+      "size": 4194304,
+      "sha256": "9e9540f7ace6651a029942c1d29b6694a9b55a80becf40b92e2033d00da9de3b"
+    },
+    {
+      "name": "scph5500.bin",
+      "size": 524288,
+      "sha256": "9c0421858e217805f4abe18698afea8d5aa36ff0727eb8484944e00eb5e7eadb"
+    },
+    {
+      "name": "scph5501.bin",
+      "size": 524288,
+      "sha256": "11052b6499e466bbf0a709b1f9cb6834a9418e66680387912451e971cf8a1fef"
+    },
+    {
+      "name": "scph5502.bin",
+      "size": 524288,
+      "sha256": "1faaa18fa820a0225e488d9f086296b8e6c46df739666093987ff7d8fd352c09"
+    },
+    {
+      "name": "sega_101.bin",
+      "size": 524288,
+      "sha256": "dcfef4b99605f872b6c3b6d05c045385cdea3d1b702906a0ed930df7bcb7deac"
+    },
+    {
+      "name": "xbox-bios-3944.bin",
+      "size": 1048576,
+      "sha256": "2bda1753b6e535af95fa9d7f7c6b1ce746f4de3f470856814e63a72d94bcb3b8"
+    },
+    {
+      "name": "xbox-bios-4034.bin",
+      "size": 1048576,
+      "sha256": "6053cec50eea1f246ae830c31a4d0ddc75a0fcc1530c168e125a8995433b65fa"
+    },
+    {
+      "name": "complex_4627.bin",
+      "size": 1048576,
+      "sha256": "3d5fae186cb31b5a6331155e532ef63e493afd85d7af8576fb52c95d0ce0362c"
+    }
+  ]
+}

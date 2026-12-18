@@ -1,0 +1,75 @@
+.emulation-graphics-choices {
+  display: grid;
+  min-width: 0;
+  gap: var(--ui-space-3);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.emulation-graphics-choice { min-width: 0; }
+/* Andrea, 10 Dec (E74): icons and titles of every row in one column. Rows without a check (switches and
+   the links such as Texture Pack) keep the check's room empty at the start. */
+.emulation-graphics-choices { --emulation-check-room: max(18px, 1.6rem); }
+.emulation-graphics-check-room { inline-size: var(--emulation-check-room); }
+.emulation-graphics-choices .emulation-customize-link > .aster-row-content { gap: var(--ui-space-4); }
+.emulation-graphics-choices .emulation-customize-link > .aster-row-content::before {
+  content: "";
+  flex: none;
+  inline-size: var(--emulation-check-room);
+}
+
+.emulation-audio-control {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  gap: var(--ui-space-4);
+  align-items: center;
+  width: 100%;
+  text-align: start;
+  padding-block: var(--ui-space-3);
+}
+
+.emulation-audio-value {
+  color: var(--ui-ink-2);
+}
+
+.emulation-graphics-choice > .emulation-graphics-choice-button {
+  display: grid;
+  width: 100%;
+  grid-template-columns: max-content max-content minmax(0, 1fr);
+  align-items: center;
+  justify-content: start;
+  gap: var(--ui-space-4);
+  padding-block: var(--ui-space-3);
+  text-align: start;
+}
+
+/* Request 131: on/off options end with Aster's switch instead of starting with a check. */
+.emulation-graphics-choice > .emulation-graphics-choice-button.is-toggle {
+  grid-template-columns: max-content max-content minmax(0, 1fr) max-content;
+}
+.emulation-graphics-choice-button.is-toggle > .switch { justify-self: end; }
+
+.emulation-graphics-choice-icon {
+  display: grid;
+  place-items: center;
+  color: var(--ui-ink-2);
+}
+
+.emulation-graphics-choice-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.emulation-graphics-scroll .setup-scroll-viewport {
+  --graphics-glow-room: var(--ui-space-8);
+  padding-block: var(--graphics-glow-room);
+  margin-block: calc(var(--ui-space-5) - var(--graphics-glow-room));
+  scroll-padding-block: var(--graphics-glow-room);
+  padding-inline: var(--graphics-glow-room);
+  margin-inline: calc(-1 * var(--graphics-glow-room));
+}
+
+.emulation-graphics-scroll .setup-scroll-viewport:is(.has-before, .has-after) {
+  padding-inline-end: calc(var(--graphics-glow-room) + max(13px, 1.4rem));
+}

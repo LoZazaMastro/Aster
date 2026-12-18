@@ -1,0 +1,102 @@
+/* The player's options (CinemaOptions.tsx): Settings' rows, groups and scroller on a side panel of the
+   theme, over the film behind a light veil. Only Aster UI tokens. */
+.cinema-options-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: linear-gradient(90deg, rgb(0 0 0 / .08), rgb(0 0 0 / .36));
+}
+.cinema-options {
+  /* The player paints its own ink for the film; the panel goes back to the theme's. */
+  --ink: var(--ui-ink-1);
+  --ink-2: var(--ui-ink-2);
+  --ink-3: var(--ui-ink-3);
+  --bg: var(--ui-canvas);
+  --cinema-options-top: max(24px, 6.5vh);
+  --cinema-options-bottom: max(120px, 17vh);
+  position: absolute;
+  z-index: 4;
+  /* Above the transport row (the bar and the times stay readable) and the hints. */
+  inset-block-start: var(--cinema-options-top);
+  inset-inline-end: max(16px, var(--pad-x));
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  width: min(max(300px, 34rem), calc(100% - 32px));
+  min-height: 0;
+  max-block-size: calc(100% - var(--cinema-options-top) - var(--cinema-options-bottom));
+  padding: max(12px, 1.35rem) max(10px, 1.1rem) max(10px, 1rem);
+  overflow: hidden;
+  border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  color: var(--ui-ink-1);
+  background: color-mix(in oklab, var(--ui-canvas) 94%, transparent);
+  box-shadow: inset 0 0 0 1px var(--ui-line), var(--ui-elev-2);
+  color-scheme: dark;
+}
+.aster-light .cinema-options { color-scheme: light; }
+.cinema-options-level {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: max(8px, .9rem);
+  min-height: 0;
+  grid-area: 1 / 1;
+}
+.cinema-options-level:has(> .cinema-options-preview) { grid-template-rows: auto auto minmax(0, 1fr); }
+.cinema-options-heading {
+  display: flex;
+  align-items: center;
+  gap: max(6px, .55rem);
+  min-width: 0;
+  padding-inline: max(8px, 1.15rem);
+}
+.cinema-options-heading h2 {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--ui-text-title-3, max(18px, 1.7rem));
+  font-weight: 650;
+  letter-spacing: -.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cinema-options-back { display: inline-grid; width: max(18px, 1.5rem); color: var(--ui-ink-2); margin-inline-start: max(-6px, -.4rem); }
+.cinema-options-back svg { width: 100%; height: auto; }
+.cinema-options-rows {
+  --settings-row-halo: max(12px, .95rem);
+  display: grid;
+  align-content: start;
+  gap: max(6px, .55rem);
+  padding: var(--settings-row-halo);
+  scroll-padding-block: calc(var(--settings-row-halo) + .95rem);
+}
+.cinema-options-section {
+  --settings-row-min: max(38px, 3.7rem);
+  --settings-row-block: max(6px, .62rem);
+  grid-template-columns: minmax(0, 1fr);
+}
+.cinema-options-section :is(.preference-custom, .preference-field) { inline-size: 100%; min-inline-size: 0; }
+.cinema-options-section .aster-settings-group { margin-top: max(8px, 1.1rem); }
+.cinema-options-section:first-child .aster-settings-group { margin-top: max(2px, .2rem); }
+.cinema-options .aster-settings-copy > .shortcut-glyph { color: var(--ui-ink-2); }
+.cinema-options .aster-row.is-focused .aster-settings-copy > .shortcut-glyph { color: var(--ui-ink-1); }
+.cinema-options .aster-row-value {
+  display: inline-flex;
+  align-items: center;
+  gap: max(4px, .35rem);
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-align: end;
+  white-space: nowrap;
+}
+/* A long track name ends with "…" and leaves the chevron in place. */
+.cinema-option-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cinema-option-more { display: inline-grid; flex: none; width: max(14px, 1.05rem); color: var(--ui-ink-3); }
+.cinema-options .cinema-option-more .shortcut-glyph { width: max(14px, 1.05rem); height: max(14px, 1.05rem); color: var(--ui-ink-3); }
+.cinema-option-mark { display: inline-grid; flex: none; place-items: center; width: max(18px, 1.45rem); color: var(--accent); }
+.aster-light .cinema-option-mark { color: var(--ui-ink-1); }
+.cinema-option-check { width: 100%; height: auto; }
+.cinema-option-choice[aria-pressed="true"] strong { font-weight: 700; }
+/* The subtitle sample over the list while a style is chosen. */
+.cinema-options .cinema-player-caption-preview { margin-inline: max(8px, 1.15rem); }
+@media (max-width: 630px) {
+  .cinema-options { inset-inline: 12px; width: auto; }
+}

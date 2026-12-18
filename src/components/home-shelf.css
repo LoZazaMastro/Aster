@@ -1,0 +1,84 @@
+/* The selected cover follows the Home shelf's leading gutter. Only the screen
+   edge clips moving cards. Text and the player keep their normal inset. */
+.aster-tab-page:is(.music-bp, .cinema-page[data-cinema-route="home"]) {
+  --shelf-edge: max(20px, var(--pad-x));
+  inset-inline: var(--shelf-edge);
+}
+.aster-tab-page.music-bp .setup-scroll-frame:is(.music-bp-scroll-frame, .music-provider-page-frame),
+.cinema-page[data-cinema-route="home"] .cinema-scroll-frame {
+  margin-inline: calc(0px - var(--shelf-edge));
+}
+.aster-tab-page.music-bp .setup-scroll-frame.is-panel-list > :is(.music-bp-scroll, .music-provider-page-scroll),
+.cinema-page[data-cinema-route="home"] .cinema-scroll-frame > .cinema-scroll {
+  padding-inline: var(--shelf-edge);
+}
+.aster-tab-page .gp-rail[data-home-shelf] {
+  --shelf-gap: max(10px, 1.18rem);
+  margin-inline: calc(0px - var(--shelf-edge));
+  display: block;
+  padding-inline: 0;
+  gap: var(--shelf-gap);
+  scroll-padding-inline: var(--shelf-edge);
+  mask-image: none;
+  overscroll-behavior-inline: contain;
+}
+.home-shelf-track {
+  position: relative;
+  display: flex;
+  gap: inherit;
+  padding-inline: var(--shelf-edge);
+}
+.home-shelf-track > button {
+  scroll-snap-align: start;
+}
+.aster-tab-page .home-shelf-track:not(:empty)::after {
+  content: "";
+  flex: 0 0 max(0px, calc(100% - var(--shelf-slot) - var(--shelf-gap) + var(--shelf-edge)));
+  pointer-events: none;
+}
+.aster-tab-page.music-bp .gp-rail[data-home-shelf] {
+  --shelf-slot: max(100px, calc((100% - (var(--music-shelf-columns, 6) - 1) * var(--shelf-gap)) / var(--music-shelf-columns, 6)));
+}
+.aster-tab-page.music-bp .gp-rail[data-home-shelf] .home-shelf-track > button {
+  flex: 0 0 var(--shelf-slot);
+}
+.aster-tab-page .gp-rail[data-home-shelf] .home-shelf-track > .music-provider-item {
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  outline: none;
+  transform: none;
+}
+.aster-tab-page .gp-rail[data-home-shelf] .home-shelf-track > .music-provider-item::before { content: none; }
+.gp-rail[data-home-shelf] .music-provider-item-art { border: 1px solid var(--stroke); }
+.music-bp [data-home-shelf] :is(.music-bp-tile .music-bp-art, [data-music-kind="album"] .music-provider-item-art, [data-music-kind="artist"] .music-provider-item-art) {
+  transition: scale .16s var(--ease);
+  transform-origin: center;
+}
+/* Only the selection grows. Hover counts only while the mouse is driving: with a pad the hidden
+   cursor resting on the next cover would grow it too, and the two covers would overlap. */
+.music-bp [data-home-shelf] :is(.music-bp-tile, [data-music-kind="album"], [data-music-kind="artist"]):is(.is-focused, :focus-visible) > :is(.music-bp-art, .music-provider-item-art),
+html[data-pointer-navigation] .music-bp [data-home-shelf] :is(.music-bp-tile, [data-music-kind="album"], [data-music-kind="artist"]):hover > :is(.music-bp-art, .music-provider-item-art) {
+  scale: 1.09;
+}
+@media (prefers-reduced-motion: reduce) {
+  .music-bp [data-home-shelf] :is(.music-bp-art, .music-provider-item-art) { transition-duration: 0s !important; }
+}
+.gp-rail[data-home-shelf] .music-provider-item:is(.is-focused, :focus-visible) .music-provider-item-art,
+html[data-pointer-navigation] .gp-rail[data-home-shelf] .music-provider-item:hover .music-provider-item-art {
+  outline: var(--ui-focus-width) solid var(--ui-focus-color);
+  outline-offset: 1px;
+  box-shadow: var(--ui-focus-halo);
+}
+.gp-rail[data-home-shelf] .music-provider-item-art .cover-gloss,
+.gp-rail[data-home-shelf] .music-provider-item-art .cover-shine { z-index: 1; }
+.gp-rail[data-home-shelf] .music-provider-item.is-focused .cover-gloss { opacity: 1; }
+.gp-rail[data-home-shelf] .music-provider-item.is-focused .cover-shine { animation: shine 1.2s .1s var(--ease) both; }
+@media (prefers-reduced-motion: reduce) {
+  .gp-rail[data-home-shelf] .music-provider-item.is-focused .cover-shine { animation: none; }
+}
+.music-bp-scroll, .music-provider-page-scroll {
+  /* Artwork hover must not make Chromium reposition the vertical viewport. */
+  overflow-anchor: none;
+}

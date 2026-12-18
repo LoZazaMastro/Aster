@@ -1,0 +1,61 @@
+/* The cover in focus is alive: it breathes slowly and leans toward the right stick (coverLife.ts).
+   Only `transform` and `scale` move, on the one element in focus. */
+@keyframes cover-breathe {
+  0%, 100% { scale: 1; }
+  50% { scale: 1.014; }
+}
+/* Music shelves already enlarge the cover in focus: it breathes from that size. */
+@keyframes cover-breathe-raised {
+  0%, 100% { scale: 1.09; }
+  50% { scale: 1.104; }
+}
+
+/* The arrival animation and the stick share one perspective. Keep the angles on a departing
+   card until its own return finishes, even when a neighbour is already receiving input. */
+:is(.cover .cover-frame, .cinema-card .cinema-poster, .music-provider-item > .music-provider-item-art,
+    .music-bp-player-cover > .music-bp-art, .apps-shelf .app-tile .app-tile-frame)[data-lean],
+.cover[data-lean-glow]::before {
+  --lean-turn: rotateX(var(--lean-x, 0deg)) rotateY(var(--lean-y, 0deg));
+  transform: perspective(60rem) var(--lean-turn);
+}
+.apps-shelf .app-tile .app-tile-frame[data-lean] {
+  transition-property: box-shadow;
+}
+/* Whatever is in focus stands in front of its neighbours (Andrea, 9 Dec): enlarged, swinging in or
+   leaning toward the stick, it never slips under the next card, in any shelf, grid or list. Only
+   z-index: every one of these is a flex or grid item or already positioned. */
+:is(.cover, .cinema-card, .music-provider-item, .music-bp-tile, .music-bp-cover-link, .app-tile,
+    .monitor-metric, .cc-news-tile, .artpick-tile):is(.is-focused, :focus-visible) { z-index: 3; }
+
+/* The Home already pauses its background while it is behind a game. Its focused cover can rest there too. */
+.app.view-home.is-idle { --cover-breathe-play-state: paused; }
+
+/* Breathing belongs to the pad: the pointer's hover, fast scrolling and reduced motion keep still. */
+@media (prefers-reduced-motion: no-preference) {
+  /* The glow behind a game cover (.cover::before) breathes and swings in step with the frame. */
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) .cover.is-focused::before,
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) .cover.is-focused .cover-frame { animation: cover-breathe 5.2s ease-in-out 1s infinite; animation-play-state: var(--cover-breathe-play-state, running); }
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) [data-dir="r"] .cover.is-focused::before,
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) [data-dir="r"] .cover.is-focused .cover-frame { animation: tilt-r 0.9s var(--ease), cover-breathe 5.2s ease-in-out 1s infinite; animation-play-state: running, var(--cover-breathe-play-state, running); }
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) [data-dir="l"] .cover.is-focused::before,
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) [data-dir="l"] .cover.is-focused .cover-frame { animation: tilt-l 0.9s var(--ease), cover-breathe 5.2s ease-in-out 1s infinite; animation-play-state: running, var(--cover-breathe-play-state, running); }
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) [data-dir="d"] .cover.is-focused::before,
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) [data-dir="d"] .cover.is-focused .cover-frame { animation: tilt-d 0.8s var(--ease), cover-breathe 5.2s ease-in-out 1s infinite; animation-play-state: running, var(--cover-breathe-play-state, running); }
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) [data-dir="u"] .cover.is-focused::before,
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) [data-dir="u"] .cover.is-focused .cover-frame { animation: tilt-u 0.8s var(--ease), cover-breathe 5.2s ease-in-out 1s infinite; animation-play-state: running, var(--cover-breathe-play-state, running); }
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) .cinema-page .cinema-card.is-focused:not(.cinema-wheel-cover) .cinema-poster { animation: tilt-r .9s var(--ease), cover-breathe 5.2s ease-in-out 1s infinite; }
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) .cinema-page[data-dir="l"] .cinema-card.is-focused:not(.cinema-wheel-cover) .cinema-poster { animation-name: tilt-l, cover-breathe; }
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) .cinema-page[data-dir="d"] .cinema-card.is-focused:not(.cinema-wheel-cover) .cinema-poster { animation-name: tilt-d, cover-breathe; }
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) .cinema-page[data-dir="u"] .cinema-card.is-focused:not(.cinema-wheel-cover) .cinema-poster { animation-name: tilt-u, cover-breathe; }
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) .music-provider .music-provider-grid > .music-provider-item.is-focused .music-provider-item-art,
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) .music-bp-player-cover:has(> .music-bp-cover-link.is-focused) > .music-bp-art { animation: cover-breathe 5.2s ease-in-out 1s infinite; }
+  /* Apps (request 98): the tile swings in from the side focus came from and breathes, as Home's covers. */
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) .apps-shelf[data-dir="r"] .app-tile.is-focused .app-tile-frame { animation: tilt-r 0.9s var(--ease), cover-breathe 5.2s ease-in-out 1s infinite; }
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) .apps-shelf[data-dir="l"] .app-tile.is-focused .app-tile-frame { animation: tilt-l 0.9s var(--ease), cover-breathe 5.2s ease-in-out 1s infinite; }
+  html:not([data-fast-navigation]):not([data-pointer-navigation]) .music-provider [data-home-shelf] .music-provider-item.is-focused > .music-provider-item-art { animation: cover-breathe-raised 5.2s ease-in-out 1s infinite; }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Keep direct stick control while decorative breathing and arrival effects stay off. */
+  [data-lean], [data-lean-glow]::before { transition: none; }
+  [data-lean]:not(.cover-frame) { transform: none !important; }
+}

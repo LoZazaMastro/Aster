@@ -1,0 +1,37 @@
+.youtube-site {
+  position: absolute;
+  inset: 0;
+  z-index: 51;
+  color: #fff;
+  background: #000;
+  /* The page darkens into it; the cut to black was the only one on the way to a trailer. */
+  animation: fadeIn var(--ui-dur-base) var(--ui-ease-out) both;
+}
+.youtube-site[data-suspended] { visibility: hidden; }
+
+.youtube-site-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  padding: .6rem 1rem;
+  border: 1px solid rgb(255 255 255 / .26);
+  border-radius: var(--ui-radius-md);
+  color: inherit;
+  background: rgb(255 255 255 / .10);
+  font: inherit;
+}
+
+.youtube-site-button svg { width: 1.1rem; height: 1.1rem; }
+.youtube-site-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.youtube-site-button:disabled { opacity: .46; }
+
+.youtube-site-viewport {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.youtube-site-error { text-align: center; padding: 2rem; }

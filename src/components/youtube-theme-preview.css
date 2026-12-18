@@ -1,0 +1,12 @@
+.youtube-theme-preview {
+  flex: none;
+  display: block;
+  width: min(100%, 64rem, 95vh);
+  min-width: min(200px, 100%);
+  min-height: 200px;
+  aspect-ratio: 16 / 9;
+  align-self: center;
+  border: 0;
+  border-radius: 1rem;
+  background: #090a0f;
+}

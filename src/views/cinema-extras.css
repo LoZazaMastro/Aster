@@ -1,0 +1,161 @@
+/* The people of a title: one line of faces under its details. Read, not walked: what does not fit
+   in the line is not shown, so nothing is ever cut in half. */
+.cinema-people { position: relative; margin-block: max(8px, 1.2rem) max(6px, .6rem); min-width: 0; }
+.cinema-people-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 0 max(10px, 1.5rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  block-size: max(104px, 12.6rem);
+}
+/* Only those that fit are drawn (CinemaPeople measures the line), so the row needs no clipping and a
+   chosen face keeps its whole glow. */
+.cinema-people-row > li { flex: 0 0 max(66px, 7.4rem); min-width: 0; }
+.cinema-person {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: .28rem;
+  inline-size: 100%;
+  block-size: max(104px, 12.6rem);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+}
+button.cinema-person { cursor: pointer; }
+button.cinema-person:focus-visible { outline: none; }
+button.cinema-person .cinema-person-face { transition: box-shadow var(--ui-dur-base) var(--ui-ease-out), scale var(--ui-dur-base) var(--ui-ease-out); }
+button.cinema-person:is(.is-focused, :focus-visible) .cinema-person-face { box-shadow: var(--ui-focus); scale: 1.06; }
+html[data-pointer-navigation] button.cinema-person:hover .cinema-person-face { box-shadow: var(--ui-focus); }
+.cinema-person-face {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: max(52px, 6rem);
+  aspect-ratio: 1;
+  margin-bottom: .45rem;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--ui-veil-2);
+  color: var(--ink-3);
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+}
+.cinema-person-face svg { inline-size: 52%; block-size: 52%; }
+.cinema-person-face img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  object-position: 50% 22%;
+  opacity: 0;
+  transition: opacity var(--ui-dur-base, .28s) var(--ui-ease-out, ease-out);
+}
+.cinema-person-face img.is-loaded { opacity: 1; }
+.cinema-person-placeholder { opacity: .6; }
+.cinema-person strong, .cinema-person small {
+  max-inline-size: 100%;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.18;
+}
+.cinema-person strong { -webkit-line-clamp: 2; font-size: max(10px, .98rem); font-weight: 620; color: var(--ink); }
+.cinema-person small { -webkit-line-clamp: 2; font-size: max(9px, .86rem); color: var(--ink-3); }
+
+/* Portal above the Stremio view and below the shared controller hints. */
+.cinema-extras-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 46;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
+  backdrop-filter: blur(13px);
+}
+.cinema-extras-shade[inert] { pointer-events: none; }
+.cinema-extras {
+  --extra-line: var(--ui-line);
+  --extra-surface: var(--ui-surface-2);
+  display: grid;
+  gap: max(11px, 1.1rem);
+  width: min(calc(100% - 32px), max(520px, 52rem));
+  padding: clamp(19px, 2rem, 48px);
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius-xl);
+  corner-shape: var(--ui-corner);
+  background: var(--extra-surface);
+  box-shadow: var(--ui-elev-3);
+}
+.cinema-extras > h2 { margin: 0 0 .3em; font-size: clamp(22px, 2.65rem, 50px); }
+.cinema-extras h2 { overflow-wrap: anywhere; }
+.cinema-extras-voice { display: flex; align-items: center; gap: .9rem; margin: 0; color: var(--ink); font-size: max(13px, 1.3rem); font-weight: 540; line-height: 1.3; }
+.cinema-extras-note { margin: 0; color: var(--ink-3); font-size: max(11px, .98rem); line-height: 1.35; }
+.cinema-reviews-title { margin: -.6rem 0 0; color: var(--ink-2); font-size: max(12px, 1.2rem); overflow-wrap: anywhere; }
+.cinema-scores { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: max(10px, 1.2rem); margin: 0; padding: 0; list-style: none; }
+.cinema-score {
+  display: grid;
+  align-content: start;
+  gap: .7rem;
+  padding: max(12px, 1.4rem);
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius-lg, 1.2rem);
+  background: var(--ui-veil-1);
+  min-width: 0;
+}
+.cinema-score-source { display: flex; align-items: center; min-block-size: 1.7rem; color: var(--ink-2); font-size: max(11px, 1rem); font-weight: 650; letter-spacing: .04em; }
+.cinema-score-source img { block-size: max(14px, 1.5rem); inline-size: auto; }
+.cinema-score strong { font-size: max(22px, 2.7rem); font-weight: 420; letter-spacing: -.03em; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cinema-score-meter { display: block; block-size: max(4px, .42rem); border-radius: 99px; overflow: hidden; background: var(--ui-veil-3); }
+.cinema-score-meter i { display: block; block-size: 100%; border-radius: inherit; background: var(--ui-focus-color, var(--accent)); transform-origin: 0 50%; }
+[dir="rtl"] .cinema-score-meter i { transform-origin: 100% 50%; }
+.cinema-score small { color: var(--ink-3); font-size: max(10px, .92rem); line-height: 1.3; }
+
+/* A collection (a saga, a person's films and series): posters on a wide sheet, the same tiles as the
+   shelves. The room around the grid is the focus glow's, so the tiles at its edges keep theirs. */
+.cinema-extras.cinema-collection { --cinema-surface: var(--ui-veil-2); width: min(calc(100% - 64px), max(760px, 96rem)); }
+.cinema-collection-body { min-inline-size: 0; }
+.cinema-filmography .cinema-collection-body { block-size: min(57dvh, 46rem); }
+.cinema-filmography .cinema-collection-body[aria-busy="true"] { display: grid; align-content: center; }
+.cinema-filmography .cinema-collection-grid { max-block-size: calc(100% + 3.2rem); }
+.cinema-collection-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(max(92px, 11.4rem), 1fr));
+  gap: max(14px, 1.9rem) max(10px, 1.5rem);
+  align-items: start;
+  max-block-size: min(64dvh, 52rem);
+  overflow-y: auto;
+  scrollbar-width: none;
+  scroll-padding-block: 1.6rem;
+  margin: -1.6rem;
+  padding: 1.6rem;
+}
+.cinema-collection-grid .cinema-card { padding: 0; border: 0; background: none; color: inherit; font: inherit; }
+.cinema-collection-grid .cinema-poster-image { opacity: 0; transition: opacity var(--ui-dur-base, .28s) var(--ui-ease-out, ease-out); }
+.cinema-collection-grid .cinema-poster-image.is-loaded { opacity: 1; }
+.cinema-collection-grid .cinema-card[aria-current] small { color: var(--ui-focus-color, var(--accent)); }
+.aster-light .cinema-collection-grid .cinema-card[aria-current] small { color: color-mix(in srgb, var(--accent) 45%, var(--ink)); }
+/* The trailer lies over the picture inside the same frame, so it takes the same fades at the edges. */
+.cinema-hero-trailer { position: absolute; inset: 0; opacity: 0; pointer-events: none; background: #000; transition: opacity .6s cubic-bezier(.333, 0, .667, 1); }
+.cinema-hero-trailer[data-playing] { opacity: 1; }
+/* The player stopped and drew its own mark: the picture underneath is back before that can be seen. */
+.cinema-hero-trailer[data-cut] { transition: none; }
+.cinema-hero-trailer iframe {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  block-size: auto;
+  border: 0;
+  translate: 0 -50%;
+  pointer-events: none;
+}

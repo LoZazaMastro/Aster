@@ -1,0 +1,9 @@
+.iidb-logo {
+  display: inline-block;
+  width: 2.12em;
+  max-width: 100%;
+  aspect-ratio: 761 / 359;
+  vertical-align: middle;
+  background-color: currentColor;
+  mask: url("../assets/iidb.svg") center / contain no-repeat;
+}

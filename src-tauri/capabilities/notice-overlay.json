@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "notice-overlay",
+  "description": "Events for the window that shows notices above a game",
+  "webviews": ["notice-overlay"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

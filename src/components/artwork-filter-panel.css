@@ -1,0 +1,151 @@
+.artpick-products { position: absolute; inset: 0; z-index: 60; }
+/* Andrea, 18 Dec: no keyboard on «Choose a game». Since 16 Dec the keyboard lives in .app > .aster-scene (pagePopupHost),
+   no longer a direct child of .app, so these two rules missed it and the keyboard (58) stayed under this panel (60). */
+.app:has(> .artpick-products) .aster-inline-keyboard { z-index: 61; }
+.app:has(> .artpick-products):has(.aster-inline-keyboard) > .hintbar { z-index: 62; }
+.art-filter-overlay { z-index: 57; }
+.art-filter-panel {
+  --filter-accent: var(--accent);
+  --filter-surface: color-mix(in srgb, var(--bg) 94%, var(--ink));
+  --filter-control: color-mix(in srgb, var(--filter-surface) 94%, var(--ink));
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  width: min(100%, 68rem);
+  height: min(100%, 42rem);
+  padding: clamp(.85rem, 2vw, 1.8rem);
+  color: var(--ink);
+  background: var(--filter-surface);
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-lg); corner-shape: var(--ui-corner);
+  box-shadow: 0 1.4rem 5rem #0008;
+}
+.aster-light .art-filter-panel { --filter-accent: color-mix(in srgb, var(--accent) 42%, var(--ink)); }
+.art-filter-head { display: flex; align-items: center; justify-content: space-between; gap: .85rem; margin-bottom: .8rem; }
+.art-filter-head h2 { margin: 0; font-size: 1.95rem; line-height: 1.08; letter-spacing: -.035em; }
+.art-filter-panel .art-filter-scroll { min-height: 0; flex: 1; }
+.art-filter-groups {
+  display: flex;
+  flex-direction: column;
+  gap: .95rem;
+  padding: .4rem .55rem 1.2rem;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  scroll-padding-block: .6rem;
+}
+.art-filter-panel .art-filter-scroll > .art-filter-groups {
+  --art-filter-focus-bleed: .9rem;
+  --art-filter-focus-bottom-bleed: .7rem;
+  /* Let the glow paint past the list gutter without moving its controls or scrollbar. */
+  margin-inline: calc(-1 * var(--art-filter-focus-bleed));
+  margin-block-end: calc(-1 * var(--art-filter-focus-bottom-bleed));
+  padding-inline: calc(.55rem + var(--art-filter-focus-bleed));
+  padding-block-end: calc(1.2rem + var(--art-filter-focus-bottom-bleed));
+}
+.art-filter-panel .art-filter-scroll > .art-filter-groups:is(.has-before, .has-after) {
+  padding-inline-end: calc(max(18px, 1.65rem) + var(--art-filter-focus-bleed));
+}
+
+.art-filter-group { display: grid; gap: .48rem; }
+.art-filter-panel .art-filter-choice {
+  display: grid;
+  width: 100%;
+  grid-template-columns: max-content minmax(0, 1fr) max-content max-content;
+  align-items: center;
+  gap: .65rem;
+}
+.art-filter-choice > svg { width: 1.15rem; height: 1.15rem; }
+.art-filter-groups > .art-filter-group + .art-filter-group { padding-top: .82rem; border-top: 1px solid var(--stroke); }
+.art-filter-group h3 { margin: 0; color: var(--ink); font-size: 1rem; font-weight: 680; letter-spacing: -.012em; }
+.art-filter-context {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: .75rem;
+  padding: .72rem .78rem;
+  background: color-mix(in srgb, var(--filter-surface) 97%, var(--ink));
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+}
+.art-filter-context .art-filter-group { min-width: 0; align-content: start; }
+.art-filter-context .art-filter-group h3 { color: var(--ink-2); font-size: .88rem; }
+
+.art-filter-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.2rem), 1fr)); gap: .46rem; }
+.art-filter-options.is-source { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13.25rem), 1fr)); gap: .56rem; }
+.art-filter-options.is-row { display: flex; flex-wrap: wrap; }
+
+.art-filter-panel .art-filter-option {
+  display: flex;
+  align-items: center;
+  gap: .56rem;
+  min-width: 0;
+  min-height: 2.23rem;
+  padding: .42rem .68rem;
+  text-align: left;
+  line-height: 1.2;
+  border: 1px solid var(--stroke);
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  background: var(--filter-control);
+  color: var(--ink);
+  font-size: .92rem;
+}
+.art-filter-panel .art-filter-source-option {
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr) .87rem;
+  gap: .58rem;
+  min-height: 3.12rem;
+  padding: .56rem .8rem;
+  border-radius: var(--ui-radius-sm); corner-shape: var(--ui-corner);
+  font-size: .99rem;
+  font-weight: 680;
+}
+.art-filter-brand { width: 1.5rem; height: 1.5rem; display: grid; place-items: center; }
+.art-filter-brand svg,
+.art-filter-brand img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.art-filter-panel .art-filter-source-option[data-artwork-source="iidb"] {
+  grid-template-columns: max(28px, 2.15em) minmax(0, 1fr) .87rem;
+  column-gap: max(8px, .78em);
+}
+.art-filter-source-option[data-artwork-source="iidb"] .art-filter-brand {
+  width: 100%;
+  justify-items: start;
+}
+.art-filter-source-option[data-artwork-source="iidb"] .iidb-logo { width: 100%; }
+.art-filter-label { min-width: 0; overflow-wrap: break-word; }
+.art-filter-source-option:not([data-artwork-source="local"]) .art-filter-label { white-space: nowrap; }
+.art-filter-source-check { width: .87rem; height: .87rem; }
+
+.art-filter-panel .art-filter-option:not(:has(.art-filter-check))[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--filter-accent) 55%, var(--stroke));
+  background: color-mix(in srgb, var(--accent) 11%, var(--filter-control));
+}
+.art-filter-panel .art-filter-option:hover { background: color-mix(in srgb, var(--filter-control) 93%, var(--ink)); }
+.art-filter-panel .art-filter-option:focus-visible,
+[data-pad-cursor] .art-filter-panel .art-filter-option:focus {
+  transform: none;
+  color: var(--ink);
+  outline: 2px solid var(--filter-accent);
+  outline-offset: 2px;
+  box-shadow: var(--ui-focus-halo);
+}
+.art-filter-check {
+  display: grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  border: 1px solid var(--ink-3);
+  border-radius: var(--ui-radius-xs); corner-shape: var(--ui-corner);
+}
+.art-filter-check:has(svg) { border-color: var(--filter-accent); color: var(--filter-accent); }
+.art-filter-source-check svg,
+.art-filter-check svg { display: block; width: .85rem; height: .85rem; }
+.art-filter-reset { align-self: flex-start; }
+@media (max-width: 880px) {
+  .art-filter-options:not(.is-source) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); }
+  .art-filter-head h2 { font-size: 1.64rem; }
+}
+@media (max-width: 440px) {
+  .art-filter-panel .art-filter-source-option { grid-template-columns: 1.1rem minmax(0, 1fr) .68rem; gap: .4rem; }
+  .art-filter-brand { width: 1.05rem; height: 1.05rem; }
+}

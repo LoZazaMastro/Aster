@@ -1,0 +1,98 @@
+{
+    "$schema":  "https://schema.tauri.app/config/2",
+    "productName":  "Aster",
+    "version":  "../package.json",
+    "identifier":  "com.lozazamastro.aster",
+    "build":  {
+                  "beforeDevCommand":  "npm run dev",
+                  "devUrl":  "http://localhost:1420",
+                  "beforeBuildCommand":  "npm run build",
+                  "frontendDist":  "../dist"
+              },
+    "app":  {
+                "windows":  [
+                                {
+                                    "label":  "main", "create": false, "transparent": true,
+                                    "title":  "Aster",
+                                    "width":  1280,
+                                    "height":  800,
+                                    "minWidth":  960,
+                                    "minHeight":  540,
+                                    "fullscreen":  true,
+                                    "decorations":  false,
+                                    "visible": false,
+                                    "backgroundColor":  "#06070b",
+                                    "additionalBrowserArgs":  "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required --disk-cache-size=268435456 --enable-blink-features=AudioVideoTracks --disable-popup-blocking"
+                                }
+                            ],
+                "security":  {
+                                 "csp":  "default-src \u0027self\u0027; img-src \u0027self\u0027 asset: http://asset.localhost aster-thumb: http://aster-thumb.localhost https: data: blob:; media-src \u0027self\u0027 asset: http://asset.localhost cinema-media: http://cinema-media.localhost blob: https:; frame-src https://open.spotify.com https://www.youtube-nocookie.com https://www.tiktok.com https://www.instagram.com https://www.threads.com https://www.threads.net https://platform.twitter.com https://player.vimeo.com https://www.facebook.com https://embed.bsky.app; style-src \u0027self\u0027 \u0027unsafe-inline\u0027; font-src \u0027self\u0027 data:; connect-src 'self' ipc: http://ipc.localhost asset: http://asset.localhost aster-thumb: http://aster-thumb.localhost https://*.steamstatic.com https://cdn.trailers.xboxservices.com https://cdn-dynmedia-1.microsoft.com",
+                                 "assetProtocol":  {
+                                                       "enable":  true,
+                                                       "scope":  [
+
+                                                                 ]
+                                                   }
+                             }
+            },
+    "bundle":  {
+                   "active":  true,
+                   "targets":  [
+                                   "msi"
+                               ],
+                   "icon":  [
+                                "icons/32x32.png",
+                                "icons/128x128.png",
+                                "icons/128x128@2x.png",
+                                "icons/icon.icns",
+                                "icons/icon.ico"
+                            ],
+                   "resources":  {
+                                     "../src/assets/notifications/Achievements-MIT-LICENSE.txt": "Achievements-MIT-LICENSE.txt",
+                                     "../src/assets/notifications/PlayHub-Notifications-LICENSE.txt": "PlayHub-Notifications-LICENSE.txt",
+                                     "../CREDITS.md":  "CREDITS.md",
+                                     "../LICENSE":  "LICENSE",
+                                     "resources/PlayniteCatalog": "PlayniteCatalog",
+                                     "resources/AMDPlayHub": "AMDPlayHub",
+                                     "resources/AMD-ADLX-LICENSE.pdf": "AMD-ADLX-LICENSE.pdf",
+                                     "resources/YouTubeRuntime": "YouTubeRuntime",
+                                     "../../work/package-resources/CemuReady-2.6": "CemuReady",
+                                     "lib/":  "lib/",
+                      "resources/SDL3.dll":  "SDL3.dll",
+                                     "resources/aster-yt-dlp.exe":  "aster-yt-dlp.exe",
+                                     "resources/aster-ffmpeg.exe": "aster-ffmpeg.exe",
+                                     "resources/FFmpeg-LICENSE.txt": "FFmpeg-LICENSE.txt",
+                                     "resources/FFmpeg-NOTICE.txt": "FFmpeg-NOTICE.txt",
+                                     "resources/yt-dlp-NOTICE.txt":  "yt-dlp-NOTICE.txt",
+                                     "resources/SDL3-LICENSE.txt":  "SDL3-LICENSE.txt",
+                                     "vendor/kodi-bitstream/": "licenses/kodi-bitstream/",
+                                     "resources/Lofty-LICENSE.txt":  "Lofty-LICENSE.txt",
+                                     "resources/wasapi-LICENSE.txt": "wasapi-LICENSE.txt",
+                                     "resources/QRCode-LICENSE.txt": "QRCode-LICENSE.txt",
+                                     "resources/Now-Playing-LICENSE.txt":  "Now-Playing-LICENSE.txt",
+                                     "resources/Audible-Visuals-LICENSE.txt":  "Audible-Visuals-LICENSE.txt",
+                                     "resources/three.js-LICENSE.txt":  "three.js-LICENSE.txt",
+                                     "resources/Stremio-Plus-LICENSE.txt":  "Stremio-Plus-LICENSE.txt",
+                                     "resources/librqbit-LICENSE.txt":  "librqbit-LICENSE.txt",
+                                     "resources/sevenz-rust2-LICENSE.txt": "sevenz-rust2-LICENSE.txt",
+                                     "resources/7-Zip/7z.exe": "7-Zip/7z.exe",
+                                     "resources/7-Zip/7z.dll": "7-Zip/7z.dll",
+                                     "resources/7-Zip-LICENSE.txt": "7-Zip-LICENSE.txt",
+                                     "resources/CHD-NOTICES.txt": "CHD-NOTICES.txt",
+                                     "resources/News-LICENSE.txt":  "News-LICENSE.txt",
+                                     "resources/PlayHub-LICENSE.txt":  "PlayHub-LICENSE.txt",
+                                     "../src/assets/shortcuts/NOTICE.txt":  "Shortcuts-NOTICE.txt"
+                                 },
+                   "windows":  {
+                                   "webviewInstallMode":  {
+                                                              "type":  "downloadBootstrapper"
+                                                          },
+                                   "wix":  {
+                                               "language": "en-US", "fragmentPaths": ["wix/shell-safety.wxs"], "componentGroupRefs": ["AsterShellSafety"], "bannerPath": "icons/installer-banner.bmp", "dialogImagePath": "icons/installer-welcome.bmp"
+                                           }
+                               },
+                   "createUpdaterArtifacts":  false,
+                   "publisher":  "LoZazaMastro",
+                   "useLocalToolsDir":  true
+               }
+}

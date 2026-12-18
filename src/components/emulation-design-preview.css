@@ -1,0 +1,74 @@
+.emulation-graphics-preview {
+  --emulation-wipe-duration: calc(2 * var(--ui-dur-base));
+  position: relative;
+  isolation: isolate;
+  width: min(100%, 23rem);
+  margin: 0;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  transition-property: none;
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius-sm);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-canvas);
+}
+
+.emulation-preview-filter {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.emulation-preview-reveal,
+.emulation-preview-adjusted,
+.emulation-preview-picture,
+.emulation-preview-image,
+.emulation-preview-image img {
+  position: absolute;
+  inset: 0;
+}
+
+.emulation-preview-reveal { overflow: hidden; }
+.emulation-preview-picture { background: var(--ui-canvas); }
+
+.emulation-preview-picture:not([data-wide]) .emulation-preview-image { inset-inline: 12.5%; }
+
+.emulation-preview-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+}
+
+.emulation-preview-picture[data-mode="sharp"] img { filter: var(--emulation-sharp); }
+.emulation-preview-picture[data-mode="max"] img { filter: var(--emulation-max); }
+
+.emulation-preview-picture[data-crt] .emulation-preview-image::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(transparent 0 2px, rgb(2 8 21 / .3) 2px 3px);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .emulation-preview-reveal[data-wipe] { animation: emulation-preview-wipe var(--emulation-wipe-duration) var(--ui-ease-out); }
+  .emulation-preview-reveal[data-wipe] .emulation-preview-adjusted {
+    animation: emulation-preview-wipe-content var(--emulation-wipe-duration) var(--ui-ease-out);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .emulation-preview-picture[data-previous] { display: none; }
+}
+
+@keyframes emulation-preview-wipe {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes emulation-preview-wipe-content {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}

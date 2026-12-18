@@ -1,0 +1,23 @@
+@property --apps-brand-tint {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: #4b5870;
+}
+
+/* Aster UI: a flat stage. The selected app only tints the canvas, evenly, with no spotlight;
+   the colour belongs to the tile. */
+.apps-brand-backdrop {
+  --apps-brand-tint-amount: 9%;
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  pointer-events: none;
+  background: color-mix(in oklab, var(--apps-brand-tint) var(--apps-brand-tint-amount), var(--ui-canvas));
+  transition: --apps-brand-tint var(--ui-dur-slow) var(--ui-ease-out);
+}
+.aster-light .apps-brand-backdrop { --apps-brand-tint-amount: 6%; }
+.apps-brand-sample { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .apps-brand-backdrop { transition: none; }
+}

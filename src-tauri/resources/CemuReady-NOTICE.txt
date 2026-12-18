@@ -1,0 +1,11 @@
+Cemu 2.6 with Aster's TV-frame readiness marker
+
+Cemu is copyright Team Cemu and its contributors. The Cemu source code and Aster's changes to that source are available under the Mozilla Public License Version 2.0. The license text accompanies the Cemu executable.
+
+The corresponding Cemu source is the upstream revision a6fb0a48eb437a8a41c13b782ac8ae0433bf8f98 with the accompanying cemu-2.6-guest-tv-frame.patch applied. This is the source form of the TV-frame readiness changes. The upstream revision contains the build instructions and the dependency and submodule references.
+
+Upstream source and build instructions
+https://github.com/cemu-project/Cemu/tree/a6fb0a48eb437a8a41c13b782ac8ae0433bf8f98
+https://github.com/cemu-project/Cemu/blob/a6fb0a48eb437a8a41c13b782ac8ae0433bf8f98/BUILD.md
+
+The executable identifies as Cemu 2.6 and contains the native renderer change that marks the first presented Wii U TV frame. Aster may choose this executable for a compatible Cemu installation. Team Cemu does not publish or support the Aster build. Third-Party-Notices.txt includes the vendored and vcpkg dependencies used by the Windows build. The full Apache License 2.0 referenced by the ih264d notice appears in the Vulkan-Headers section.

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "app-hints",
+  "description": "Events for the window that shows the button hints above an app or a web page",
+  "webviews": ["app-hints"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

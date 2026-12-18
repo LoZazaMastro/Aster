@@ -1,0 +1,7 @@
+.aster-preference-detail {
+  display: block;
+  margin-block-start: .25em;
+  color: var(--ink-2);
+  font-size: .78em;
+  font-weight: 500;
+}

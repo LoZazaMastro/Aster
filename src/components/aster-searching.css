@@ -1,0 +1,19 @@
+/* Aster with a magnifying glass, for searches that take a moment. */
+.aster-searching {
+  --aster-search-size: 4.2rem;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .7rem;
+  color: var(--ink);
+}
+.aster-searching > svg { height: var(--aster-search-size); width: auto; overflow: visible; }
+.aster-searching-ink { fill: currentColor; }
+.aster-searching-dot { fill: var(--accent, #FFCF12); }
+.aster-searching-glass { fill: color-mix(in srgb, var(--bg, #0b0b0c) 55%, transparent); }
+.aster-searching-rim { fill: none; stroke: currentColor; stroke-width: 5; }
+.aster-searching-handle { stroke: currentColor; stroke-width: 9; stroke-linecap: round; }
+.aster-searching-glint { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; opacity: .55; }
+.aster-searching-caption { color: var(--ink-2); font-size: max(14px, 1.15rem); }
+.aster-searching-cut { fill: none; stroke: var(--bg, #0b0b0c); stroke-width: 10; }
+.aster-searching-cut.is-handle { stroke-width: 15; stroke-linecap: round; }

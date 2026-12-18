@@ -1,0 +1,97 @@
+@property --section-label-edge-opacity { syntax: "<number>"; inherits: false; initial-value: 1; }
+.app {
+  --section-label-font: var(--ui-font);
+  --section-label-size: max(16.8px, 1.68rem);
+  --section-label-line-height: 1.25;
+}
+.section-ribbon-spacer { pointer-events: none; }
+.library-browse-heading { margin: 0; }
+.section-ribbon-outlet {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  opacity: 1;
+  transition: opacity var(--ui-dur-base) var(--ui-ease-out);
+}
+.section-ribbon-outlet[data-open="false"] { opacity: 0; pointer-events: none; }
+.section-ribbon-outlet > .filter-rail {
+  --section-ribbon-inset: clamp(.85rem, 1.55vw, 2rem);
+  height: auto;
+  width: 100%;
+  box-sizing: border-box;
+  padding-inline-start: var(--section-ribbon-inset);
+  padding-inline-end: max(0px, calc(var(--section-ribbon-inset) + var(--section-slot-gap) + var(--section-icon-trailing-space, 0px) - var(--section-brand-gap)));
+  gap: clamp(.2rem, .7vw, .75rem);
+  animation: section-ribbon-enter var(--ui-dur-base) var(--ui-ease-out) both;
+}
+.section-ribbon-outlet > .filter-rail > span { flex: none; display: flex; }
+@keyframes section-ribbon-enter {
+  from { opacity: 0; transform: translateX(-.55rem); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.section-ribbon-outlet .filter-track {
+  --section-track-fade: .85rem;
+  --section-track-before: #000;
+  --section-track-after: #000;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: clamp(.5rem, 1.15vw, 1.55rem);
+  overflow: auto hidden;
+  scrollbar-width: none;
+  /* Andrea, 17 Dec: the row scrolls sideways, so it clips whatever leaves its box: the focus
+     halo (--ui-focus-halo, up to 1.25rem) was cut into a rectangle on every section's tabs. The
+     row keeps room for the whole halo on all four sides, given back with an equal negative
+     margin, so its place in the top bar does not move. */
+  --section-track-glow: 1.5rem;
+  scroll-padding-inline: calc(var(--section-track-glow) + var(--section-track-fade));
+  padding: calc(.3rem + var(--section-track-glow)) var(--section-track-glow);
+  margin: calc(-1 * var(--section-track-glow));
+  mask-image: linear-gradient(90deg, var(--section-track-before) var(--section-track-glow), #000 calc(var(--section-track-glow) + var(--section-track-fade)),
+    #000 calc(100% - var(--section-track-glow) - var(--section-track-fade)), var(--section-track-after) calc(100% - var(--section-track-glow)));
+}
+.section-ribbon-outlet .filter-track[data-before] { --section-track-before: transparent; }
+.section-ribbon-outlet .filter-track[data-after] { --section-track-after: transparent; }
+.section-ribbon-outlet .filter {
+  position: relative;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  align-items: center;
+}
+.section-ribbon-outlet .filter[role="tab"] {
+  font-family: var(--section-label-font);
+  font-size: var(--section-label-size);
+  line-height: var(--section-label-line-height);
+}
+.section-ribbon-outlet .filter-track .filter > * { transform-origin: center; }
+.section-ribbon-outlet .filter.is-gone { inset-block-start: 50%; translate: 0 -50%; }
+.section-ribbon-outlet .filter :is(.source-icon, .game-pass-mark, .emulation-console-mark--badge) { width: 1em; height: 1em; }
+.section-ribbon-outlet .filter > .emulation-console-mark--badge { align-self: center; flex: none; }
+.section-navigation > .tab > .btn-label > [data-section-label], .section-ribbon-outlet .filter > [data-section-label] {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: clip;
+  mask-image: linear-gradient(90deg, #000 calc(100% - .8em), rgb(0 0 0 / var(--section-label-edge-opacity)));
+  transition: margin-inline-start .3s var(--ease), --section-label-edge-opacity .14s var(--ui-ease-out);
+}
+.section-navigation > .tab > .btn-label > [data-label-clipped], .section-ribbon-outlet .filter > [data-label-clipped] {
+  --section-label-edge-opacity: 0;
+  transition-duration: .3s, 0s;
+}
+.section-ribbon-outlet .filter-count { font-size: .73em; }
+@keyframes section-ribbon-fade { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .section-ribbon-outlet > .filter-rail { animation-name: section-ribbon-fade; }
+}
+
+/* Andrea (E11): a console's horizontal logo names its tab alone; the name stays for screen readers. */
+.filter .filter-label-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.section-ribbon-outlet .filter .emulation-console-mark--extended { font-size: 1em; }

@@ -1,0 +1,51 @@
+{
+  "data": {
+    "Achievement": {
+      "productAchievementsRecordBySandbox": {
+        "totalAchievements": 5,
+        "achievements": [
+          { "achievement": {
+            "name": "FIRST_WIN", "hidden": false,
+            "unlockedDisplayName": "Prima vittoria", "lockedDisplayName": "Prima vittoria",
+            "unlockedDescription": "Vinci la prima sfida", "lockedDescription": "Vinci la prima sfida",
+            "unlockedIconLink": "https://cdn1.epicgames.com/sandbox/achievements/first_unlocked.png",
+            "lockedIconLink": "https://cdn1.epicgames.com/sandbox/achievements/first_locked.png",
+            "rarity": { "percent": 24.5 } } },
+          { "achievement": {
+            "name": "COLLECTOR", "hidden": false,
+            "unlockedDisplayName": "Collezionista", "lockedDisplayName": "Collezionista",
+            "unlockedDescription": "Hai trovato tutti gli oggetti", "lockedDescription": "Trova tutti gli oggetti",
+            "unlockedIconLink": "https://cdn1.epicgames.com/sandbox/achievements/collector_unlocked.png",
+            "lockedIconLink": "https://cdn1.epicgames.com/sandbox/achievements/collector_locked.png",
+            "rarity": { "percent": 3.2 } } },
+          { "achievement": {
+            "name": "SECRET_ROOM", "hidden": true,
+            "unlockedDisplayName": "La stanza segreta", "lockedDisplayName": "Obiettivo nascosto",
+            "unlockedDescription": "Hai trovato la stanza", "lockedDescription": "Continua a giocare",
+            "unlockedIconLink": "https://cdn1.epicgames.com/sandbox/achievements/secret_unlocked.png",
+            "lockedIconLink": "https://cdn1.epicgames.com/sandbox/achievements/secret_locked.png",
+            "rarity": { "percent": 1.1 } } },
+          { "achievement": {
+            "name": "ENDING", "hidden": true,
+            "unlockedDisplayName": "Il finale", "lockedDisplayName": "Obiettivo nascosto",
+            "unlockedDescription": "Completa la storia", "lockedDescription": "",
+            "unlockedIconLink": "https://images.example.net/ending.png",
+            "lockedIconLink": null,
+            "rarity": { "percent": 140 } } },
+          { "achievement": {
+            "name": "EXPLORER", "hidden": false,
+            "unlockedDisplayName": "", "lockedDisplayName": "Explorer",
+            "unlockedDescription": null, "lockedDescription": "Visit every region",
+            "unlockedIconLink": "https://cdn1.epicgames.com/sandbox/achievements/explorer_unlocked.png",
+            "lockedIconLink": "https://cdn1.epicgames.com/sandbox/achievements/explorer_locked.png",
+            "rarity": null } },
+          { "achievement": {
+            "name": "FIRST_WIN", "hidden": false,
+            "unlockedDisplayName": "Duplicate", "lockedDisplayName": "Duplicate",
+            "unlockedDescription": "Listed again", "lockedDescription": "Listed again",
+            "unlockedIconLink": null, "lockedIconLink": null, "rarity": { "percent": 50 } } }
+        ]
+      }
+    }
+  }
+}

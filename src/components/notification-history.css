@@ -1,0 +1,66 @@
+.notice-categories {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .65rem;
+  margin: .7rem 0 1.2rem;
+}
+
+/* Andrea, 14 Dec: tabs as in the navigation menu. An icon each; the chosen one opens to show its name. */
+.notice-category {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 3.1rem;
+  height: 3.1rem;
+  padding: 0 .95rem;
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-1);
+  color: var(--ui-ink-2);
+  font-weight: 650;
+  transition: background-color var(--ui-dur-instant), color var(--ui-dur-instant), box-shadow var(--ui-dur-base) var(--ui-ease-out);
+}
+
+.notice-category svg { flex: 0 0 auto; width: 1.2rem; height: 1.2rem; }
+
+.notice-category-label {
+  display: grid;
+  grid-template-columns: minmax(0, 0fr);
+  min-width: 0;
+  opacity: 0;
+  transition: grid-template-columns .3s var(--ease), opacity .18s var(--ease);
+}
+.notice-category-label > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: margin-inline-start .3s var(--ease);
+}
+.notice-category[aria-pressed="true"] > .notice-category-label { grid-template-columns: minmax(0, 1fr); opacity: 1; }
+.notice-category[aria-pressed="true"] > .notice-category-label > span { margin-inline-start: .68rem; }
+
+.notice-category[aria-pressed="true"] {
+  color: var(--ui-ink-1);
+  background: var(--ui-veil-2);
+  box-shadow: var(--ui-focus);
+}
+
+.notice-category:hover, .notice-category:focus-visible {
+  outline: none;
+  background: var(--ui-ink-1);
+  color: var(--ui-on-ink);
+  box-shadow: var(--ui-focus-halo);
+}
+
+.notice-history-item { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; }
+/* Same icon geometry as the banners: glyph at 74% of the tile, images inset 8%. */
+.cc-notification-page .cc-notice-icon { --notice-tile: max(27px, 2.65rem); position: relative; overflow: hidden; width: var(--notice-tile); }
+.cc-notification-page .cc-notice-icon svg { width: calc(var(--notice-tile) * .74); height: calc(var(--notice-tile) * .74); }
+.cc-notification-page .cc-notice-icon[data-icon="discord"] svg { width: calc(var(--notice-tile) * .63); height: calc(var(--notice-tile) * .63); }
+.cc-notification-page .cc-notice-icon img { position: absolute; inset: 8%; width: 84%; height: 84%; object-fit: contain; border-radius: var(--ui-radius-xs); corner-shape: var(--ui-corner); }
+.cc-notice-viewport .aster-row-content { gap: max(12px, 1.05rem); }
+.cc-notice-detail { column-gap: max(14px, 1.25rem); }
+.cc-notice-detail p { margin: .45rem 0 .1rem; overflow-wrap: anywhere; }

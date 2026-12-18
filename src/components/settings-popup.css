@@ -1,0 +1,24 @@
+/* Andrea, 10 Dec (E79): option pop-ups in `.app`, over the pages (40) and under the folder picker (47),
+   the icon picker and the text prompt (58), which open over them. */
+.settings-popup.action-confirm { position: fixed; z-index: 45; }
+/* «Add an emulator manually»: its steps, notes and list sit in two wrappers; the list scrolls inside the card. */
+.emulator-profiles-popup .installed-games-card > div,
+.emulator-profiles-popup .installed-games-card > div > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-3);
+  min-height: 0;
+}
+.emulator-profiles-popup .emulator-steps { padding: 0; }
+/* Manage tabs › change icon opens from the pop-up: above it. */
+.keyflow.tab-icon-overlay { position: fixed; z-index: 48; }
+/* Andrea, 10 Dec: the option pop-ups stop well above the command bar. */
+.settings-popup .installed-games-card { max-height: calc(100dvh - clamp(9rem, 24vh, 15rem)); }
+.settings-popup-with-context .installed-games-card {
+  width: min(calc(100vw - 2rem), max(460px, 64rem));
+}
+@media (min-width: 760px) {
+  .settings-popup-with-context .aster-settings-nested {
+    grid-template-columns: minmax(0, 3fr) minmax(10rem, 2fr);
+  }
+}

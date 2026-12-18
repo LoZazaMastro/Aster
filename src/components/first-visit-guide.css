@@ -1,0 +1,48 @@
+.first-guide {
+  position: fixed;
+  inset: 0;
+  z-index: 59;
+  overflow: hidden;
+}
+.first-guide-shade {
+  display: block;
+  /* Dim enough to point the eye, light enough to keep the page readable. */
+  fill: rgb(3 6 13 / .62);
+}
+.aster-light .first-guide-shade { fill: rgb(24 32 48 / .42); }
+/* Aster's bubble: the mascot on the left, the speech card beside it with a small tail pointing at it. */
+.first-guide-callout {
+  position: absolute;
+  display: flex;
+  align-items: flex-end;
+  gap: max(10px, 1rem);
+  width: clamp(280px, 33rem, min(470px, calc(100% - 40px)));
+  max-height: calc(100% - 70px);
+  color: var(--ink);
+  outline: none;
+}
+.first-guide[data-shell-guide] .first-guide-callout { width: min(max(280px, 33rem), calc(100% - 40px)); }
+.first-guide-mascot { flex: none; width: max(46px, 4.6rem); color: var(--ink); filter: drop-shadow(0 6px 14px rgb(0 0 0 / .35)); }
+.aster-light:is(.view-home, .has-page) .first-guide[data-shell-guide] .first-guide-mascot { --ink: #f4f4f1; }
+.first-guide-mascot .aster-eye { width: 100%; height: auto; }
+.first-guide-mascot[data-anchored] { position: relative; align-self: flex-start; translate: 0 -50%; }
+.first-guide-bubble {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: clamp(15px, 1.55rem, 24px);
+  border: 1px solid var(--stroke);
+  border-radius: max(14px, 1.35rem);
+  background: color-mix(in srgb, var(--bg) 94%, var(--ink));
+  box-shadow: 0 8px 32px rgb(0 0 0 / .23);
+  cursor: pointer;
+}
+.first-guide-continue { display: flex; align-items: center; gap: .55rem; margin: 1rem 0 0; color: var(--ink-2); font-size: max(12px, 1.05rem); font-weight: 600; line-height: 1.45; }
+.first-guide-continue:focus-visible { outline: none; box-shadow: var(--ui-focus); }
+.first-guide-steps { display: flex; gap: .42rem; margin-bottom: .8rem; }
+.first-guide-steps span { width: max(13px, 1.35rem); height: max(3px, .25rem); border-radius: 99px; background: var(--stroke); }
+.first-guide-steps .is-lit { background: var(--accent); box-shadow: 0 0 .55rem color-mix(in srgb, var(--accent) 60%, transparent); }
+.first-guide-callout h2 { margin: 0; font-size: max(19px, 1.9rem); line-height: 1.12; letter-spacing: -.025em; }
+.first-guide-callout p { margin: .55rem 0 0; color: var(--ink-2); font-size: max(13px, 1.18rem); line-height: 1.45; }
+.first-guide-callout .glyph-inline[data-key-combination] { align-items: center; gap: var(--ui-space-1); }

@@ -112,8 +112,4 @@ Browse films and series, view title details and select a stream to play in Aster
 
 <br>
 
-<sub>
-
-Thanks to [Mantel](https://github.com/jarto666/mantel) by jarto666 and to [Playhub](https://github.com/LoZazaMastro/Playhub). Everything else Aster builds on is listed in [CREDITS.md](CREDITS.md). Released under [GPL-3.0-or-later](LICENSE). [RetroBIOS](https://github.com/Abdess/retrobios) is an independent project, not affiliated with Aster. Aster is not affiliated with Valve, Microsoft, Epic Games, Amazon, Electronic Arts, Ubisoft, Blizzard, GOG, Sony or Nintendo; their names belong to their owners.
-
-</sub>
+<sub>Thanks to [Mantel](https://github.com/jarto666/mantel) by jarto666 and to [Playhub](https://github.com/LoZazaMastro/Playhub). Everything else Aster builds on is listed in [CREDITS.md](CREDITS.md). Released under [GPL-3.0-or-later](LICENSE). [RetroBIOS](https://github.com/Abdess/retrobios) is an independent project, not affiliated with Aster. Aster is not affiliated with Valve, Microsoft, Epic Games, Amazon, Electronic Arts, Ubisoft, Blizzard, GOG, Sony or Nintendo; their names belong to their owners.</sub>

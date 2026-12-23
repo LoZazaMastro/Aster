@@ -193,6 +193,7 @@ mod system_monitor;
 mod power_settings;
 mod amd_controls;
 mod nvidia_controls;
+mod lossless_scaling;
 mod display_modes;
 mod display_lock;
 #[cfg(windows)]
@@ -3799,6 +3800,11 @@ pub fn run() {
             amd_controls::amd_controls_set,
             nvidia_controls::nvidia_controls_status,
             nvidia_controls::nvidia_controls_set,
+            lossless_scaling::lossless_scaling_status,
+            lossless_scaling::lossless_scaling_set,
+            lossless_scaling::lossless_scaling_launch,
+            lossless_scaling::lossless_scaling_close,
+            lossless_scaling::lossless_scaling_toggle,
             system_monitor::system_monitor_end_process,
             set_volume,
             audio_endpoints,

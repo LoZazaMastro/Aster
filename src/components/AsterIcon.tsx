@@ -101,6 +101,7 @@ const paths: Record<string, string> = {
   micInput: "M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5 M5 10a7 7 0 0 0 14 0 M8 21l8 0 M12 17l0 4",
   micLevel: "M15 12.9a5 5 0 1 0 -3.902 -3.9 M15 12.9l-3.902 -3.899l-7.513 8.584a2 2 0 1 0 2.827 2.83l8.588 -7.515",
   displayBrightness: "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M12 5l0 -2 M17 7l1.4 -1.4 M19 12l2 0 M17 17l1.4 1.4 M12 19l0 2 M7 17l-1.4 1.4 M6 12l-2 0 M7 7l-1.4 -1.4",
+  lossless: "M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 9h8v6H8zM10 12l4-2v4z",
 };
 
 const brands: Record<string, string> = {

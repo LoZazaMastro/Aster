@@ -31,7 +31,8 @@
     "music",
     "discord",
     "notifications",
-    "apps"
+    "apps",
+    "lossless"
   ],
   "showCoverStore": true,
   "showCoverFavorite": false,

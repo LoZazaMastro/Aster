@@ -32,6 +32,7 @@ const invariantKeys = new Map([
   ["ICO", "Image file format abbreviation in the artwork filter."],
   ["JPEG", "Image file format abbreviation in the artwork filter."],
   ["Lenovo", "Manufacturer's logo in the startup screen picker."],
+  ["Lossless Scaling", "Lossless Scaling's application brand."],
   ["LoZazaMastro", "A credited contributor handle."],
   ["Master System", "Sega's Master System platform name."],
   ["Mega Drive", "Sega's Mega Drive platform name."],

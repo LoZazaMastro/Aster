@@ -1,3 +1,4 @@
+import { useLosslessAvailable } from "./components/losslessScaling";
 import { useDiscordSession } from "./discord";
 import { useStore } from "./store";
 import type { WidgetId } from "./types";
@@ -6,6 +7,7 @@ import type { WidgetId } from "./types";
 // choices and layout intact across sign-out, removal and later reinstallation.
 export function useWidgetAvailability() {
   const discord = useDiscordSession();
+  const lossless = useLosslessAvailable();
   const apps = useStore(s => s.games.some(game => game.kind === "app" && !game.hidden));
-  return (id: WidgetId) => id === "discord" ? discord : id === "apps" ? apps : true;
+  return (id: WidgetId) => id === "discord" ? discord : id === "apps" ? apps : id === "lossless" ? lossless : true;
 }

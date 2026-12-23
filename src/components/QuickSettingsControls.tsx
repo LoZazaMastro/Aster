@@ -11,11 +11,12 @@ import { useGridColumns } from "../hooks";
 import { errorText, language, t } from "../i18n";
 import { useInput } from "../input";
 import { sliderJump } from "../rightStick";
-import { saveSettings, toast, useStore } from "../store";
+import { saveSettings, toast, useStore, resumeGameWindow } from "../store";
 import type { AudioDeviceKind, AudioEndpoint, AudioEndpoints, Quick } from "../types";
 import { AsterIcon } from "./AsterIcon";
 import { useNvidiaControls } from "./nvidiaControls";
 import { useRadeonControls, type RadeonScale } from "./amdControls";
+import { lsLabel, useLosslessScaling } from "./losslessScaling";
 import { DisplayModeConfirmation, useDisplayControls } from "./DisplayModePanel";
 import { FilterRibbon } from "./FilterRibbon";
 import { useHints, type Hint } from "./Hints";
@@ -33,7 +34,7 @@ type Toggle = Base & { kind: "toggle"; checked: boolean; run: () => void };
 type Action = Base & { kind: "action"; run: () => void };
 type Choice = Base & { kind: "choice"; value: string; options: readonly PreferenceOption[]; select: (id: string) => void };
 type Control = Level | Toggle | Action | Choice;
-type Group = "display" | "sound" | "performance" | "amd" | "nvidia";
+type Group = "display" | "sound" | "performance" | "amd" | "nvidia" | "lossless";
 export type QuickPage = "speakers" | "system" | "power";
 export type QuickDevice = {
   quick: Quick | null;
@@ -106,6 +107,7 @@ function useOptions({ quick, audio, selectAudio, selectSpatialAudio, setLevel }:
   const savedPins = usePins();
   const radeon = useRadeonControls(details || savedPins.some((id) => id.startsWith("amd:")));
   const nvidia = useNvidiaControls(details || savedPins.some((id) => id.startsWith("nvidia:")));
+  const lossless = useLosslessScaling(details || savedPins.some((id) => id.startsWith("lossless:")));
   const hdr = display.hdr;
   const spatial = audio?.spatial;
   return {
@@ -145,6 +147,37 @@ function useOptions({ quick, audio, selectAudio, selectSpatialAudio, setLevel }:
     amd: radeon.map((control) => control.kind === "toggle"
       ? { ...control, icon: "video", checked: control.value, run: () => control.set(!control.value) }
       : { ...control, icon: "video", kind: "level" }),
+    lossless: lossless.status.installed ? [
+      {
+        id: "lossless:scale",
+        label: lsLabel(lossless.status.scalingActive ? "Stop scaling" : "Scale now"),
+        icon: "lossless",
+        kind: "action",
+        detail: lossless.status.hotkey,
+        run: () => {
+          if (lossless.session?.running.detected) {
+            void resumeGameWindow(lossless.session.game.id);
+            void lossless.toggleScale(300);
+          } else {
+            void lossless.toggleScale(260);
+          }
+        },
+      },
+      {
+        id: "lossless:app",
+        label: lsLabel(lossless.status.running ? "Close app" : "Start app"),
+        icon: "play",
+        kind: "action",
+        detail: lsLabel(lossless.status.scalingActive ? "Scaling active" : lossless.status.running ? "Ready" : "Not running"),
+        run: () => void (lossless.status.running ? lossless.close() : lossless.launch()),
+      },
+      ...lossless.controls.map((control): Control => control.kind === "toggle"
+        ? { id: control.id, label: control.label, icon: "lossless", kind: "toggle", checked: control.value, run: () => control.set(!control.value) }
+        : control.kind === "choice"
+          ? { id: control.id, label: control.label, icon: "lossless", kind: "choice", value: control.value, options: control.options,
+              detail: control.options.find((option) => option.id === control.value)?.label, select: control.select }
+          : { id: control.id, label: control.label, icon: "lossless", kind: "level", value: control.value, scale: control.scale, set: control.set, adjust: control.adjust }),
+    ] : [],
   };
 }
 
@@ -482,14 +515,15 @@ export function QuickSettingsWidget({ back, priority, device, initialPage = null
   const choices = useQuickChoice(options[group], board, priority, !page);
   const columns = useGridColumns(board, group);
   const allGroups = [{ id: "display", label: t("Display") }, { id: "sound", label: t("Audio") },
-    { id: "performance", label: t("Performance") }, { id: "amd", label: "AMD Radeon" }, { id: "nvidia", label: "NVIDIA" }] as const;
+    { id: "performance", label: t("Performance") }, { id: "amd", label: "AMD Radeon" }, { id: "nvidia", label: "NVIDIA" },
+    { id: "lossless", label: "Lossless Scaling" }] as const;
   const groups = allGroups.filter(({ id }) => id === group || options[id].length > 0);
   const controls = options[group];
   const index = Math.max(0, controls.findIndex((control) => control.id === focus));
   const selected = controls[index];
   const editing = selected?.kind === "level" && edit === selected.id;
   const choose = (id: Group) => { setGroup(id); setFocus(""); setEdit(null); setStatus(""); };
-  useEffect(() => { if ((group === "amd" || group === "nvidia") && !options[group].length && !page) choose("performance"); }, [group, options.amd.length, options.nvidia.length, page]);
+  useEffect(() => { if ((group === "amd" || group === "nvidia" || group === "lossless") && !options[group].length && !page) choose("performance"); }, [group, options.amd.length, options.nvidia.length, options.lossless.length, page]);
   const activate = (control: Control) => {
     if (control.kind === "level") setEdit(edit === control.id ? null : control.id);
     else if (control.kind === "choice") return choices.open(control);

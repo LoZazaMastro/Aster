@@ -27,15 +27,18 @@ export const BUILTIN_TABS: { id: BuiltinTab; label: string; icon: string; option
   { id: "settings", label: "Settings", icon: "settings", required: true },
 ];
 
-export const DEFAULT_WIDGETS: WidgetId[] = ["activity", "weather", "news", "music", "audio", "apps", "notifications", "discord"];
-export const widgetSettingsVersion = 2;
+export const DEFAULT_WIDGETS: WidgetId[] = ["activity", "weather", "news", "music", "audio", "apps", "notifications", "discord", "lossless"];
+export const widgetSettingsVersion = 3;
 export function visibleWidgets(widgets?: WidgetId[], version?: number) {
   if (!widgets) return DEFAULT_WIDGETS;
   if ((version ?? 0) >= widgetSettingsVersion) return widgets;
   const olderDefault = DEFAULT_WIDGETS.slice(0, 6).every((id) => widgets.includes(id));
   const updated = new Set(widgets);
-  if (widgets.includes("activity")) updated.add("notifications");
-  if (olderDefault) updated.add("discord");
+  if ((version ?? 0) < 2) {
+    if (widgets.includes("activity")) updated.add("notifications");
+    if (olderDefault) updated.add("discord");
+  }
+  if (olderDefault || widgets.includes("audio")) updated.add("lossless");
   return [...updated];
 }
 

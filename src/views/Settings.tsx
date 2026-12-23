@@ -28,6 +28,7 @@ import { ActionConfirmation } from "../components/ActionConfirmation";
 import { AddGame } from "../components/AddGame";
 import { useNvidiaControls } from "../components/nvidiaControls";
 import { useRadeonControls, type RadeonScale } from "../components/amdControls";
+import { useLosslessScaling } from "../components/losslessScaling";
 import { AsterBackupPanel } from "../components/AsterBackupPanel";
 import { AccentSwatches, appearanceAccents, appearanceThemes, accentChoice, ThemeCards, themeChoice } from "../components/AppearanceChoices";
 import { AmazonGamesIcon } from "../components/AmazonGamesIcon";
@@ -208,7 +209,7 @@ const byteSize = (bytes: number) => new Intl.NumberFormat(locale(), {
   style: "unit", unit: bytes < 1024 ** 2 ? "kilobyte" : "megabyte", unitDisplay: "short", maximumFractionDigits: bytes < 1024 ** 2 ? 0 : 1,
 }).format(bytes < 1024 ** 2 ? Math.max(bytes ? 1 : 0, bytes / 1024) : bytes / 1024 ** 2);
 const WHERE: { category: Category; zone: Zone; rowId: string | null } = { category: "appearance", zone: "categories", rowId: null };
-const WIDGET_NAMES = { activity: "Your game", weather: "Weather", news: "News", music: "Music", audio: "Quick settings", apps: "Apps", notifications: "Notifications", discord: "Discord" };
+const WIDGET_NAMES = { activity: "Your game", weather: "Weather", news: "News", music: "Music", audio: "Quick settings", apps: "Apps", notifications: "Notifications", discord: "Discord", lossless: "Lossless Scaling" };
 const isAction = (row: Row): row is ActionRow => row.kind !== "group";
 const isExternal = (flow: Flow): flow is ExternalStore => EXTERNAL_STORES.some((store) => store.id === flow);
 
@@ -272,6 +273,7 @@ export function Settings({ active }: { active: boolean }) {
   const device = useDeviceControls(active && (category === "audio" || category === "video"), category === "audio");
   const nvidia = useNvidiaControls(active && category === "video");
   const radeon = useRadeonControls(active && category === "video");
+  const lossless = useLosslessScaling(active && category === "video");
   const [, refreshCacheControls] = useState(0);
   const notificationRows = useNotificationSettingsRows();
   const [zone, setZone] = useState<Zone>(WHERE.zone);
@@ -974,6 +976,14 @@ export function Settings({ active }: { active: boolean }) {
         ? { kind: "toggle", id: control.id, label: control.label, value: control.value === "1", set: (next) => control.select(next ? "1" : "0") }
         : choice(control.id, control.label, control.value, control.options.map(option => [option.id, option.label] as const), control.select))] : []),
       ...(radeon.length ? [{ kind: "group", label: "AMD Radeon" } as const, ...radeon] : []),
+      ...(lossless.status.installed && lossless.controls.length ? [
+        { kind: "group", label: "Lossless Scaling" } as const,
+        ...lossless.controls.map((control): Row => control.kind === "toggle"
+          ? { kind: "toggle", id: control.id, label: control.label, value: control.value, set: control.set }
+          : control.kind === "choice"
+            ? choice(control.id, control.label, control.value, control.options.map((option) => [option.id, option.label] as const), control.select)
+            : { kind: "slider", id: control.id, label: control.label, value: control.value, scale: control.scale, set: control.set }),
+      ] : []),
     ],
     center: [
       { kind: "group", label: t("Widgets") },

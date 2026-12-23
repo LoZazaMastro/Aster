@@ -35,6 +35,33 @@ pub(crate) fn steam_client() -> Option<PathBuf> {
     client.is_file().then_some(client)
 }
 
+/// Resolves the installed directory for any Steam app (including tools such as Lossless Scaling).
+pub(crate) fn app_install_dir(appid: u32) -> Option<PathBuf> {
+    let root = steam_root()?;
+    for (lib, _) in library_paths(&root) {
+        let apps = lib.join("steamapps");
+        let manifest_path = apps.join(format!("appmanifest_{appid}.acf"));
+        let Ok(text) = fs::read_to_string(&manifest_path) else { continue };
+        let parsed = vdf::parse(&text);
+        let Some(state) = parsed.get("AppState") else { continue };
+        let flags: u32 = state.str("StateFlags").and_then(|s| s.parse().ok()).unwrap_or(0);
+        if flags & 4 == 0 {
+            continue;
+        }
+        let Some(folder) = state.str("installdir") else { continue };
+        if folder.is_empty() || folder == "." || folder == ".." || folder.contains(['\\', '/', ':'])
+            || folder.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let dir = apps.join("common").join(folder);
+        if dir.is_dir() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
 fn installed_app(state: &Vdf) -> Option<(u32, String)> {
     let appid: u32 = state.str("appid")?.parse().ok()?;
     let name = state.str("name")?.trim().to_string();

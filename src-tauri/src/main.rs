@@ -9,6 +9,8 @@ fn main() {
         Some("--launch-audio") => aster_lib::watch_launch_audio(),
         #[cfg(windows)]
         Some("--setup-pad") => aster_lib::run_setup_pad(),
+        #[cfg(windows)]
+        Some("--lossless-host") => aster_lib::run_lossless_host(),
         Some("--restore-shell-on-exit") => aster_lib::restore_shell_on_parent_exit(),
         #[cfg(windows)]
         Some("--recover-desktop-on-exit") => aster_lib::recover_desktop_on_exit(),

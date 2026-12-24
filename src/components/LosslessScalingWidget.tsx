@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { isControlCenterDetached } from "../controlCenterWindow";
 import { useGridColumns } from "../hooks";
 import { useInput } from "../input";
 import { sliderJump } from "../rightStick";
@@ -7,20 +8,22 @@ import { resumeGameWindow } from "../store";
 import { AsterIcon } from "./AsterIcon";
 import { useHints, type Hint } from "./Hints";
 import { PreferenceDropdown, type PreferenceOption, type PreferenceTrigger } from "./PreferenceDropdown";
-import { SetupScroll } from "./SetupScroll";
 import { VolumeSlider } from "./VolumeSlider";
 import {
+  formatProfileTitle,
   lsLabel,
   profileSummaryText,
+  triggerLosslessToggle,
   useLosslessScaling,
   type LosslessControl,
 } from "./losslessScaling";
+import "./quick-settings-board.css";
 import "./lossless-scaling-widget.css";
 
 type LeaveCenter = (action: () => void, restore?: boolean, showMain?: boolean) => void;
 
 type PageItem =
-  | { id: string; label: string; icon: string; detail?: string; kind: "action"; active?: boolean; run: () => void }
+  | { id: string; label: string; icon: string; detail?: string; kind: "action"; active?: boolean; disabled?: boolean; run: () => void }
   | { id: string; label: string; icon: string; detail?: string; kind: "toggle"; checked: boolean; run: () => void }
   | { id: string; label: string; icon: string; detail?: string; kind: "choice"; value: string; options: readonly PreferenceOption[]; select: (id: string) => void }
   | {
@@ -38,6 +41,7 @@ function controlIcon(control: LosslessControl): string {
   switch (control.field) {
     case "frameGeneration":
     case "lsfgMode":
+    case "lsfg2Mode":
     case "lsfgMultiplier":
     case "lsfgTarget":
     case "lsfgFlowScale":
@@ -47,6 +51,7 @@ function controlIcon(control: LosslessControl): string {
     case "sharpness":
       return "lossless";
     case "drawFps":
+    case "debugHud":
       return "activity";
     case "autoScale":
     case "autoScaleDelay":
@@ -64,78 +69,104 @@ export function LosslessScalingPreview({
   leave: LeaveCenter;
   expand: () => void;
 }) {
-  const { status, session, profile, busy, toggleScale, setField } = useLosslessScaling(true);
+  const { status, session, profile, busy, installDll } = useLosslessScaling(true);
 
   if (!status.installed) {
     return (
-      <div className="cc-widget-state">
-        <p>{lsLabel("Lossless Scaling is not installed")}</p>
+      <div className="cc-ls-preview cc-ls-preview-missing">
+        <div className="cc-ls-info">
+          <p className="cc-ls-summary">{lsLabel("Lossless Scaling is not installed")}</p>
+          <p className="cc-ls-borderless-note">{lsLabel("Requires Borderless Windowed mode (not Fullscreen)")}</p>
+        </div>
+        <button
+          type="button"
+          className="cc-ls-btn cc-ls-btn-primary"
+          data-cc-widget-control="lossless-install"
+          disabled={busy}
+          onClick={() => void installDll()}
+        >
+          <AsterIcon name="lossless" />
+          <span>{lsLabel("Install Lossless.dll")}</span>
+        </button>
       </div>
     );
   }
 
-  const stateLabel = status.scalingActive
-    ? lsLabel("Scaling active")
-    : status.running
-      ? lsLabel("Ready")
-      : lsLabel("Not running");
-  const profileLabel = profile.title === "Default" ? lsLabel("Global") : profile.title;
-  const fgOn = profile.frameGeneration !== "Off";
+  const hasGame = !!session?.running.detected;
+  const canToggle = status.scalingActive || hasGame;
+  const stateLabel = lsLabel(status.scalingActive ? "Active" : "Inactive");
+  const profileLabel = formatProfileTitle(profile.title);
 
   const handleScale = () => {
-    if (session?.running.detected) {
-      const gameId = session.game.id;
+    if (!canToggle) return;
+    const targetActive = !status.scalingActive;
+    const gameId = session?.running.detected ? session.game.id : undefined;
+    if (!targetActive) {
+      // Stop scaling immediately before closing Control Center so restoreGuide(true)
+      // returns focus cleanly to the game without auto-resuming scaling.
+      void triggerLosslessToggle(0, false);
+      leave(() => {}, true);
+      return;
+    }
+    // If Control Center was opened inside Aster's main window (not detached over the game),
+    // switch focus to the running game FIRST so Lossless.dll doesn't see fg=aster.exe.
+    if (!isControlCenterDetached() && gameId) {
       leave(() => {
-        void resumeGameWindow(gameId);
-        void toggleScale(300);
+        void (async () => {
+          await resumeGameWindow(gameId);
+          await triggerLosslessToggle(600, true, gameId);
+        })();
       }, false);
       return;
     }
+    // Restore focus to the running game FIRST (same battle-tested restore=true path as Home/B),
+    // then activate Lossless.dll once the game is foreground and actively presenting frames.
     leave(() => {
-      void toggleScale(260);
-    }, false);
+      void triggerLosslessToggle(500, true, gameId);
+    }, true);
   };
 
   return (
-    <div className="cc-ls-preview">
+    <div className={`cc-ls-preview${status.scalingActive ? " is-scaling" : ""}`}>
       <div className="cc-ls-status-row">
-        <span className={`cc-ls-pill${status.scalingActive ? " is-live" : status.running ? " is-ready" : ""}`}>
+        <span className={`cc-ls-pill${status.scalingActive ? " is-live" : " is-off"}`}>
           <i aria-hidden="true" />
-          {stateLabel}
+          {status.scalingActive && status.captureSize ? `${stateLabel} · ${status.captureSize}` : stateLabel}
         </span>
         <span className="cc-ls-profile-tag" title={profileLabel}>{profileLabel}</span>
       </div>
 
-      <p className="cc-ls-summary" title={profileSummaryText(profile)}>
-        {profileSummaryText(profile)}
-      </p>
-
-      {status.elevatedMismatch && (
-        <p className="cc-ls-warning">{lsLabel("Run without administrator privileges to control scaling from Aster.")}</p>
-      )}
+      <div className="cc-ls-info">
+        <p className="cc-ls-summary" title={profileSummaryText(profile)}>
+          {profileSummaryText(profile)}
+        </p>
+        {status.elevatedMismatch ? (
+          <p className="cc-ls-warning">{lsLabel("Run without administrator privileges to control scaling from Aster.")}</p>
+        ) : status.exclusiveFullscreen ? (
+          <p className="cc-ls-warning">{lsLabel("Game is in Exclusive Fullscreen — switch to Borderless")}</p>
+        ) : (
+          <>
+            <p className="cc-ls-borderless-note" title={lsLabel("Games must run in Borderless Windowed mode (not Exclusive Fullscreen).")}>
+              {lsLabel("Requires Borderless Windowed mode (not Fullscreen)")}
+            </p>
+            {!canToggle ? (
+              <p className="cc-ls-hint">{lsLabel("Launch a game to scale")}</p>
+            ) : null}
+          </>
+        )}
+      </div>
 
       <div className="cc-ls-preview-actions">
         <button
           type="button"
           className={`cc-ls-btn cc-ls-btn-primary${status.scalingActive ? " is-active" : ""}`}
           data-cc-widget-control="lossless-scale"
-          disabled={busy || status.elevatedMismatch}
+          disabled={busy || status.elevatedMismatch || !canToggle}
+          aria-pressed={status.scalingActive}
           onClick={handleScale}
         >
           <AsterIcon name="lossless" />
-          <span>{lsLabel(status.scalingActive ? "Stop scaling" : "Scale now")}</span>
-        </button>
-
-        <button
-          type="button"
-          className={`cc-ls-btn${fgOn ? " is-active" : ""}`}
-          data-cc-widget-control="lossless-fg"
-          disabled={busy || status.elevatedMismatch}
-          aria-pressed={fgOn}
-          onClick={() => setField("frameGeneration", fgOn ? "Off" : "LSFG3")}
-        >
-          <AsterIcon name="refreshRate" />
-          <span>{fgOn ? `${profile.frameGeneration === "LSFG3" ? "LSFG 3" : profile.frameGeneration}` : lsLabel("Off")}</span>
+          <span>{lsLabel(status.scalingActive ? "Disable" : "Enable")}</span>
         </button>
 
         <button
@@ -145,7 +176,7 @@ export function LosslessScalingPreview({
           onClick={expand}
         >
           <AsterIcon name="settings" />
-          <span>{lsLabel("Profile")}</span>
+          <span>{lsLabel("Options")}</span>
         </button>
       </div>
     </div>
@@ -161,62 +192,80 @@ export function LosslessScalingWidget({
   leave: LeaveCenter;
   priority: number;
 }) {
+  const [focus, setFocus] = useState("lossless:scale");
+  const [edit, setEdit] = useState<string | null>(null);
+  const [choiceId, setChoiceId] = useState<string | undefined>();
+  const [optionFocus, setOptionFocus] = useState("");
+  const gridRef = useRef<HTMLDivElement>(null);
+
   const {
     status,
     session,
     profile,
     selectedProfile,
     setSelectedProfile,
-    controls,
+    quickControls,
     busy,
-    toggleScale,
-    launch,
-    close,
-  } = useLosslessScaling(true);
+    installDll,
+  } = useLosslessScaling(true, !!choiceId);
 
-  const [focus, setFocus] = useState("lossless:scale");
-  const [edit, setEdit] = useState<string | null>(null);
-  const [choiceId, setChoiceId] = useState<string | undefined>();
-  const [optionFocus, setOptionFocus] = useState("");
-  const gridRef = useRef<HTMLDivElement>(null);
   const columns = useGridColumns(gridRef, selectedProfile);
+  const hasGame = !!session?.running.detected;
+  const canToggle = status.scalingActive || hasGame;
 
   const items = useMemo<PageItem[]>(() => {
+    if (!status.installed) {
+      return [
+        {
+          id: "lossless:install",
+          label: lsLabel("Install Lossless.dll"),
+          detail: lsLabel("Requires Borderless Windowed mode (not Fullscreen)"),
+          icon: "lossless",
+          kind: "action",
+          run: () => void installDll(),
+        },
+      ];
+    }
+
     const profileOptions: PreferenceOption[] = status.profiles.map((entry) => ({
       id: entry.title,
-      label: entry.title === "Default" ? lsLabel("Global") : entry.title,
+      label: formatProfileTitle(entry.title),
     }));
 
     const base: PageItem[] = [
       {
         id: "lossless:scale",
         label: lsLabel(status.scalingActive ? "Stop scaling" : "Scale now"),
-        detail: status.hotkey,
+        detail: status.scalingActive
+          ? lsLabel("Active")
+          : canToggle
+            ? lsLabel("Inactive")
+            : lsLabel("Launch a game to scale"),
         icon: "lossless",
         kind: "action",
         active: status.scalingActive,
+        disabled: !canToggle,
         run: () => {
-          if (session?.running.detected) {
-            const gameId = session.game.id;
-            leave(() => {
-              void resumeGameWindow(gameId);
-              void toggleScale(300);
-            }, false);
-          } else {
-            leave(() => {
-              void toggleScale(260);
-            }, false);
+          if (!canToggle) return;
+          const targetActive = !status.scalingActive;
+          const gameId = session?.running.detected ? session.game.id : undefined;
+          if (!targetActive) {
+            void triggerLosslessToggle(0, false);
+            leave(() => {}, true);
+            return;
           }
-        },
-      },
-      {
-        id: "lossless:app",
-        label: lsLabel(status.running ? "Close app" : "Start app"),
-        detail: lsLabel(status.scalingActive ? "Scaling active" : status.running ? "Ready" : "Not running"),
-        icon: "play",
-        kind: "action",
-        run: () => {
-          void (status.running ? close() : launch());
+          if (!isControlCenterDetached() && gameId) {
+            leave(() => {
+              void (async () => {
+                await resumeGameWindow(gameId);
+                await triggerLosslessToggle(600, true, gameId);
+              })();
+            }, false);
+            return;
+          }
+          leave(() => {
+            void triggerLosslessToggle(500, true, gameId);
+          }, true);
         },
       },
     ];
@@ -225,7 +274,7 @@ export function LosslessScalingWidget({
       base.push({
         id: "lossless:profile",
         label: lsLabel("Profile"),
-        detail: selectedProfile === "Default" ? lsLabel("Global") : selectedProfile,
+        detail: formatProfileTitle(selectedProfile),
         icon: "gamepad",
         kind: "choice",
         value: selectedProfile,
@@ -234,7 +283,7 @@ export function LosslessScalingWidget({
       });
     }
 
-    const mapped: PageItem[] = controls.map((control) => {
+    const mapped: PageItem[] = quickControls.map((control) => {
       if (control.kind === "toggle") {
         return {
           id: control.id,
@@ -270,7 +319,7 @@ export function LosslessScalingWidget({
     });
 
     return [...base, ...mapped];
-  }, [status, session, selectedProfile, setSelectedProfile, controls, leave, toggleScale, launch, close]);
+  }, [status, session, canToggle, selectedProfile, setSelectedProfile, quickControls, leave, installDll]);
 
   const index = Math.max(0, items.findIndex((item) => item.id === focus));
   const selected = items[index];
@@ -278,15 +327,6 @@ export function LosslessScalingWidget({
   const openChoice = items.find((item): item is Extract<PageItem, { kind: "choice" }> =>
     item.kind === "choice" && item.id === choiceId,
   );
-
-  useEffect(() => {
-    if (!openChoice) return;
-    setOptionFocus(
-      openChoice.options.some((opt) => opt.id === openChoice.value)
-        ? openChoice.value
-        : openChoice.options[0]?.id ?? "",
-    );
-  }, [openChoice]);
 
   const dismissChoice = () => {
     const id = choiceId;
@@ -297,27 +337,37 @@ export function LosslessScalingWidget({
     return "silent" as const;
   };
 
+  const openChoiceMenu = (item: Extract<PageItem, { kind: "choice" }>) => {
+    setChoiceId(item.id);
+    setOptionFocus(
+      item.options.some((opt) => opt.id === item.value)
+        ? item.value
+        : item.options[0]?.id ?? "",
+    );
+    return "silent" as const;
+  };
+
   const applyChoice = (value: string) => {
     openChoice?.select(value);
     return dismissChoice();
   };
 
   const activate = (item: PageItem) => {
-    if (busy) return;
+    if (busy || (item.kind === "action" && item.disabled)) return;
     if (item.kind === "slider") {
       setEdit(edit === item.id ? null : item.id);
     } else if (item.kind === "choice") {
       if (choiceId === item.id) {
         dismissChoice();
       } else {
-        setChoiceId(item.id);
+        openChoiceMenu(item);
       }
     } else {
       item.run();
     }
   };
 
-  // Choice popover input layer
+  // Choice popover input layer (matches QuickSettingsControls' useQuickChoice)
   useInput((action) => {
     if (action === "home") return false;
     if (!openChoice) return "silent";
@@ -382,11 +432,7 @@ export function LosslessScalingWidget({
     : [["a", selected?.kind === "slider" ? "Edit" : "Select"], ["b", "Back"], ["home", "Close"]];
   useHints(hints, priority, !openChoice);
 
-  const stateLabel = status.scalingActive
-    ? lsLabel("Scaling active")
-    : status.running
-      ? lsLabel("Ready")
-      : lsLabel("Not running");
+  const stateLabel = lsLabel(status.scalingActive ? "Active" : "Inactive");
 
   return (
     <section className="cc-widget-page cc-ls-page" aria-label="Lossless Scaling">
@@ -396,112 +442,120 @@ export function LosslessScalingWidget({
           <p className="cc-ls-sub">{profileSummaryText(profile)}</p>
         </div>
         <div className="cc-ls-badges">
-          <span className={`cc-ls-pill${status.scalingActive ? " is-live" : status.running ? " is-ready" : ""}`}>
+          <span className={`cc-ls-pill${status.scalingActive ? " is-live" : " is-off"}`}>
             <i aria-hidden="true" />
-            {stateLabel}
+            {status.scalingActive && status.captureSize ? `${stateLabel} · ${status.captureSize}` : stateLabel}
           </span>
-          <span className="cc-ls-hotkey">{status.hotkey}</span>
+          {status.hotkey && <span className="cc-ls-hotkey">{status.hotkey}</span>}
         </div>
       </div>
 
-      {status.elevatedMismatch && (
+      {status.elevatedMismatch ? (
         <p className="cc-ls-banner" role="alert">
           {lsLabel("Lossless Scaling is running as administrator")}
         </p>
+      ) : status.exclusiveFullscreen ? (
+        <p className="cc-ls-banner" role="alert">
+          {lsLabel("Game is in Exclusive Fullscreen — switch to Borderless")}
+        </p>
+      ) : (
+        <p className="cc-ls-banner is-info">
+          {lsLabel("Games must run in Borderless Windowed mode (not Exclusive Fullscreen).")}
+        </p>
       )}
 
-      <SetupScroll label="Lossless Scaling" className="cc-ls-scroll" frameClassName="is-panel-list">
-        <div className="cc-quick-settings-grid cc-ls-grid" ref={gridRef}>
-          {items.map((item, pos) => {
-            const isFocused = pos === index;
-            const isEditing = item.kind === "slider" && edit === item.id;
-            const valueText = item.kind === "slider" ? item.scale.text(item.value) : undefined;
-            const renderTile = (trigger?: PreferenceTrigger) => (
-              <div
-                className={`cc-quick-tile${item.kind === "slider" ? " is-level" : ""}${isEditing ? " is-editing" : ""}`}
-                data-live-slider={item.kind === "slider" || undefined}
+      <div className="cc-quick-settings-grid cc-ls-grid" ref={gridRef}>
+        {items.map((item, pos) => {
+          const isFocused = pos === index;
+          const isEditing = item.kind === "slider" && edit === item.id;
+          const valueText = item.kind === "slider" ? item.scale.text(item.value) : undefined;
+          const isDisabled = busy
+            || (status.elevatedMismatch && item.id !== "lossless:profile")
+            || (item.kind === "action" && !!item.disabled);
+          const onItemFocus = () => {
+            setFocus(item.id);
+            if (edit !== item.id) setEdit(null);
+          };
+          const onItemActivate = () => {
+            setFocus(item.id);
+            activate(item);
+          };
+          const renderTile = (trigger?: PreferenceTrigger) => (
+            <div
+              className={`cc-quick-tile${item.kind === "slider" ? " is-level" : ""}${isEditing ? " is-editing" : ""}`}
+              data-live-slider={item.kind === "slider" || undefined}
+            >
+              <button
+                type="button"
+                className={`cc-quick-control${isFocused ? " is-focused" : ""}${item.kind === "action" && item.active ? " is-ls-active" : ""}`}
+                data-ls-option={item.id}
+                role={item.kind === "toggle" ? "switch" : undefined}
+                aria-checked={item.kind === "toggle" ? item.checked : undefined}
+                aria-pressed={item.kind === "slider" ? isEditing : item.kind === "action" ? item.active : undefined}
+                disabled={isDisabled}
+                onFocus={onItemFocus}
+                onClick={onItemActivate}
+                {...trigger}
               >
-                <button
-                  type="button"
-                  className={`cc-quick-control${isFocused ? " is-focused" : ""}${item.kind === "action" && item.active ? " is-ls-active" : ""}`}
-                  data-ls-option={item.id}
-                  role={item.kind === "toggle" ? "switch" : undefined}
-                  aria-checked={item.kind === "toggle" ? item.checked : undefined}
-                  aria-pressed={item.kind === "slider" ? isEditing : undefined}
-                  disabled={busy || (status.elevatedMismatch && item.id !== "lossless:profile")}
+                <AsterIcon name={item.icon} />
+                <strong>{item.label}</strong>
+                {item.kind === "slider" ? (
+                  <output>{valueText}</output>
+                ) : item.kind === "toggle" ? (
+                  <span aria-hidden="true" className={`switch${item.checked ? " on" : ""}`}><span /></span>
+                ) : item.detail ? (
+                  <span className="cc-quick-detail" title={item.detail}>{item.detail}</span>
+                ) : null}
+                {item.kind === "choice" && (
+                  <svg className="cc-quick-choice-caret" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                    <path d="m5 7 5 5 5-5" />
+                  </svg>
+                )}
+              </button>
+              {item.kind === "slider" && (
+                <VolumeSlider
+                  className="cc-quick-slider-track"
+                  label={item.label}
+                  onDirectChange={item.set}
+                  data-aster-navigation
+                  value={item.value}
+                  tabIndex={-1}
+                  focused={isEditing}
+                  max={item.scale.max}
+                  step={item.scale.step}
+                  aria-valuetext={valueText}
                   onFocus={() => {
                     setFocus(item.id);
-                    if (edit !== item.id) setEdit(null);
+                    setEdit(item.id);
                   }}
-                  onClick={() => {
-                    setFocus(item.id);
-                    activate(item);
-                  }}
-                  {...trigger}
-                >
-                  <AsterIcon name={item.icon} />
-                  <strong>{item.label}</strong>
-                  {item.kind === "slider" ? (
-                    <output>{valueText}</output>
-                  ) : item.kind === "toggle" ? (
-                    <span aria-hidden="true" className={`switch${item.checked ? " on" : ""}`}><span /></span>
-                  ) : item.detail ? (
-                    <span className="cc-quick-detail" title={item.detail}>{item.detail}</span>
-                  ) : null}
-                  {item.kind === "choice" && (
-                    <svg className="cc-quick-choice-caret" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                      <path d="m5 7 5 5 5-5" />
-                    </svg>
-                  )}
-                </button>
-                {item.kind === "slider" && (
-                  <VolumeSlider
-                    className="cc-quick-slider-track"
-                    label={item.label}
-                    onDirectChange={item.set}
-                    data-aster-navigation
-                    value={item.value}
-                    tabIndex={-1}
-                    focused={isEditing}
-                    max={item.scale.max}
-                    step={item.scale.step}
-                    aria-valuetext={valueText}
-                    onFocus={() => {
-                      setFocus(item.id);
-                      setEdit(item.id);
-                    }}
-                    onChange={(value) => item.set(value)}
-                  />
-                )}
-              </div>
-            );
+                  onChange={(value) => item.set(value)}
+                />
+              )}
+            </div>
+          );
 
-            return item.kind === "choice" ? (
-              <PreferenceDropdown
-                key={item.id}
-                id={item.id}
-                label={item.label}
-                selected={item.value}
-                options={item.options}
-                open={choiceId === item.id}
-                focused={isFocused}
-                optionFocus={optionFocus}
-                onFocusOption={setOptionFocus}
-                onFocus={() => setFocus(item.id)}
-                onOpen={() => {
-                  setFocus(item.id);
-                  activate(item);
-                }}
-                onSelect={applyChoice}
-                onDismiss={dismissChoice}
-                trigger={renderTile}
-              />
-            ) : (
-              <div key={item.id}>{renderTile()}</div>
-            );
-          })}
-        </div>
-      </SetupScroll>
+          return item.kind === "choice" ? (
+            <PreferenceDropdown
+              key={item.id}
+              id={item.id}
+              label={item.label}
+              selected={item.value}
+              options={item.options}
+              open={choiceId === item.id}
+              focused={isFocused}
+              optionFocus={optionFocus}
+              onFocusOption={setOptionFocus}
+              onFocus={onItemFocus}
+              onOpen={onItemActivate}
+              onSelect={applyChoice}
+              onDismiss={dismissChoice}
+              trigger={renderTile}
+            />
+          ) : (
+            <div key={item.id}>{renderTile()}</div>
+          );
+        })}
+      </div>
     </section>
   );
 }

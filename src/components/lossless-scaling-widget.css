@@ -5,7 +5,7 @@
 
 .cc-ls-preview {
   display: grid;
-  grid-template-rows: auto auto 1fr;
+  grid-template-rows: auto 1fr auto;
   gap: .55rem;
   height: 100%;
   margin-top: .5rem;
@@ -22,34 +22,34 @@
 .cc-ls-pill {
   display: inline-flex;
   align-items: center;
-  gap: .4rem;
-  padding: .24rem .62rem;
+  gap: .45rem;
+  padding: .28rem .72rem;
   border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
   background: color-mix(in srgb, var(--ink) 8%, transparent);
   color: var(--ink-2);
   font-size: max(11px, .92rem);
-  font-weight: 560;
+  font-weight: 650;
+  letter-spacing: .02em;
   white-space: nowrap;
 }
 
 .cc-ls-pill i {
-  width: .48rem;
-  height: .48rem;
+  width: .52rem;
+  height: .52rem;
   border-radius: 50%;
   background: var(--ink-3);
 }
 
-.cc-ls-pill.is-ready i {
-  background: #4caf7a;
-}
-
 .cc-ls-pill.is-live {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  color: var(--ink);
+  border-color: color-mix(in srgb, #3ddc84 55%, transparent);
+  background: color-mix(in srgb, #3ddc84 22%, transparent);
+  color: #e9fff2;
 }
 
 .cc-ls-pill.is-live i {
-  background: var(--accent);
+  background: #3ddc84;
+  box-shadow: 0 0 8px color-mix(in srgb, #3ddc84 80%, transparent);
 }
 
 .cc-ls-profile-tag {
@@ -60,11 +60,42 @@
   white-space: nowrap;
 }
 
+.cc-ls-info {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: .2rem;
+  min-width: 0;
+}
+
 .cc-ls-summary {
   margin: 0;
   color: var(--ink);
-  font-size: clamp(13px, 1.25rem, 22px);
+  font-size: clamp(13px, 1.2rem, 21px);
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cc-ls-hint {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: max(11px, .86rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cc-ls-preview-missing {
+  grid-template-rows: 1fr auto;
+}
+
+.cc-ls-borderless-note {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: max(11px, .84rem);
+  line-height: 1.28;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -79,26 +110,26 @@
 
 .cc-ls-preview-actions {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   align-self: end;
-  gap: .45rem;
+  gap: .5rem;
 }
 
 .cc-ls-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: .42rem;
+  gap: .45rem;
   min-width: 0;
-  min-height: max(36px, 3rem);
-  padding: .45rem .65rem;
+  min-height: max(38px, 3.1rem);
+  padding: .48rem .75rem;
   border: 1px solid var(--stroke);
   border-radius: var(--ui-radius-md);
   corner-shape: var(--ui-corner);
   background: var(--glass);
   color: var(--ink);
-  font-size: max(11px, .94rem);
-  font-weight: 580;
+  font-size: max(12px, .96rem);
+  font-weight: 600;
 }
 
 .cc-ls-btn span {
@@ -115,16 +146,17 @@
 }
 
 .cc-ls-btn.is-active {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--stroke));
-  background: color-mix(in srgb, var(--accent) 18%, var(--glass));
+  border-color: color-mix(in srgb, #3ddc84 60%, var(--stroke));
+  background: color-mix(in srgb, #3ddc84 22%, var(--glass));
+  color: #e9fff2;
 }
 
 .cc-ls-btn.is-active .aster-icon {
-  color: var(--accent);
+  color: #3ddc84;
 }
 
 .cc-ls-btn:disabled {
-  opacity: .48;
+  opacity: .42;
   pointer-events: none;
 }
 
@@ -172,12 +204,17 @@
   font-size: max(12px, .96rem);
 }
 
-.cc-ls-scroll {
-  flex: 1;
-  min-height: 0;
+.cc-ls-banner.is-info {
+  border-color: color-mix(in srgb, var(--ink) 14%, transparent);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink-2);
 }
 
 .cc-ls-grid .cc-quick-control.is-ls-active {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--stroke));
-  background: color-mix(in srgb, var(--accent) 16%, var(--glass));
+  border-color: color-mix(in srgb, #3ddc84 60%, var(--stroke));
+  background: color-mix(in srgb, #3ddc84 18%, var(--glass));
+}
+
+.cc-ls-grid .cc-quick-control.is-ls-active .aster-icon {
+  color: #3ddc84;
 }

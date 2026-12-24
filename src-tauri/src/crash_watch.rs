@@ -99,12 +99,19 @@ mod native {
     }
 
     pub(crate) fn watch_processes(webview: &tauri::Webview) {
+        use std::sync::Mutex;
         use webview2_com::ProcessFailedEventHandler;
-        use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2ProcessFailedEventArgs2, COREWEBVIEW2_PROCESS_FAILED_KIND};
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2ProcessFailedEventArgs2, COREWEBVIEW2_PROCESS_FAILED_KIND,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        };
         use windows::core::Interface;
+        static RELOAD_WINDOW: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
         let label = webview.label().to_owned();
         let _ = webview.with_webview(move |view| unsafe {
             let Ok(core) = view.controller().CoreWebView2() else { return };
+            let core_for_reload = core.clone();
             let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
@@ -118,6 +125,26 @@ mod native {
                     detail = format!(" reason={} exit=0x{:08x}", reason.0, code as u32);
                 }
                 crate::log::warn(&format!("webview {label}: a WebView2 process failed, kind={}{detail}", kind.0));
+                if label == "main"
+                    && (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                        || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED)
+                {
+                    let allow = if let Ok(mut guard) = RELOAD_WINDOW.lock() {
+                        let (start, count) = guard.get_or_insert((Instant::now(), 0));
+                        if start.elapsed() > Duration::from_secs(60) {
+                            *start = Instant::now();
+                            *count = 0;
+                        }
+                        *count += 1;
+                        *count <= 4
+                    } else {
+                        false
+                    };
+                    if allow {
+                        let res = core_for_reload.Reload();
+                        crate::log::info(&format!("webview main: auto-reload after crash -> {res:?}"));
+                    }
+                }
                 Ok(())
             }));
             let mut token = Default::default();

@@ -424,7 +424,63 @@ mod native {
         executable.rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case("flycast.exe"))
     }
 
-    fn freeze_under_panel(window: HWND) {
+    fn is_protected_process(executable: &str) -> bool {
+        let Some(name) = executable.rsplit(['\\', '/']).next() else { return true };
+        matches!(
+            name.to_ascii_lowercase().as_str(),
+            "aster.exe"
+                | "losslessscaling.exe"
+                | "explorer.exe"
+                | "dwm.exe"
+                | "csrss.exe"
+                | "steam.exe"
+                | "steamwebhelper.exe"
+                | "discord.exe"
+                | "applicationframehost.exe"
+        )
+    }
+
+    /// Skip `NtSuspendProcess` when a kernel anti-cheat is active so Aster never
+    /// interferes with online matches or triggers anti-cheat warnings.
+    fn anti_cheat_running() -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return false;
+        }
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = false;
+        if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+            loop {
+                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
+                if name.starts_with("easyanticheat")
+                    || name.starts_with("beservice")
+                    || name.starts_with("bedaisy")
+                    || name == "vgc.exe"
+                    || name == "vgtray.exe"
+                    || name.starts_with("faceit")
+                    || name.starts_with("gamemon")
+                    || name == "eaanticheat.gameservice.exe"
+                {
+                    found = true;
+                    break;
+                }
+                if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+        unsafe { CloseHandle(snap) };
+        found
+    }
+
+    fn freeze_under_panel(window: HWND, is_game: bool) {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW};
         let mut pid = 0u32;
@@ -436,9 +492,14 @@ mod native {
             let mut path = [0u16; 1024];
             let mut length = path.len() as u32;
             let named = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length) != 0;
-            if named && reads_pad_from_behind(&String::from_utf16_lossy(&path[..length as usize])) && NtSuspendProcess(process) >= 0 {
-                FROZEN.store(pid, std::sync::atomic::Ordering::Release);
-                crate::log::info("Control Center: Flycast held still while the panel is over it");
+            if named {
+                let exe = String::from_utf16_lossy(&path[..length as usize]);
+                let allow_pause = reads_pad_from_behind(&exe) || (is_game && !anti_cheat_running());
+                if !is_protected_process(&exe) && allow_pause && NtSuspendProcess(process) >= 0 {
+                    FROZEN.store(pid, std::sync::atomic::Ordering::Release);
+                    let short = exe.rsplit(['\\', '/']).next().unwrap_or(&exe);
+                    crate::log::info(&format!("Control Center: paused {short} (pid={pid}) while panel is over it"));
+                }
             }
             CloseHandle(process);
         }
@@ -454,7 +515,7 @@ mod native {
             if process.is_null() { return; }
             let resumed = NtResumeProcess(process) >= 0;
             CloseHandle(process);
-            crate::log::info(if resumed { "Control Center: Flycast let go" } else { "Control Center: Flycast could not be let go" });
+            crate::log::info(if resumed { "Control Center: resumed game under panel" } else { "Control Center: could not resume game under panel" });
         }
     }
     static NEXT_ID: AtomicU32 = AtomicU32::new(0);
@@ -2028,12 +2089,16 @@ mod native {
     }
 
     fn abort_wait(app: &AppHandle, pending: Presentation) {
+        thaw_under_panel();
+        crate::lossless_scaling::on_panel_closed(false);
         take_waiting(pending.id);
         if let Some(window) = app.get_webview_window(PANEL_WINDOW) { let _ = window.destroy(); }
         restore_main_visibility(app, pending);
     }
 
     pub(super) fn panel_destroyed(app: &AppHandle, hwnd: Option<isize>) {
+        thaw_under_panel();
+        crate::lossless_scaling::on_panel_closed(false);
         let pending = {
             let mut state = PRESENTATION.lock().unwrap();
             if state.is_some_and(|item| item.detached && (hwnd == Some(item.surface)
@@ -2798,6 +2863,7 @@ mod native {
             if change.detached {
                 crate::window_previews::clear();
                 if let Some(popup) = app.get_webview_window(PANEL_WINDOW) { let _ = popup.as_ref().set_focus(); }
+                freeze_under_panel(pending.previous as HWND, pending.game.is_some());
                 crate::log::info("Control Center shown in separate window");
             } else if let Some(view) = app.get_webview("main") {
                 let _ = view.set_focus();
@@ -2916,6 +2982,7 @@ mod native {
             return detached_refused("foreground changed");
         }
         let activation = last_user_input().map(|input| (Instant::now(), input));
+        crate::lossless_scaling::on_panel_opening();
         let focused = unsafe { SetForegroundWindow(hwnd.0) != 0 || GetForegroundWindow() == hwnd.0 };
         if !focused && !retry_panel_focus(hwnd.0, previous, request, activation.map(|(_, input)| input)) {
             *deferred = yield_game_frame(app, hwnd.0, request, true, activation.map(|(_, input)| input));
@@ -2937,7 +3004,7 @@ mod native {
         *PRESENTATION.lock().unwrap() = Some(pending);
         crate::native_cursor::hide_on_entry(hwnd.0);
         finish_exclusive_activation(app.clone(), pending);
-        freeze_under_panel(previous);
+        freeze_under_panel(previous, pending.game.is_some());
         crate::log::info("Control Center shown in separate window");
         true
     }
@@ -3182,9 +3249,14 @@ mod native {
     }
 
     fn restore_panel(app: &AppHandle, state: Option<Presentation>, restore_foreground: bool, retry: bool) -> bool {
-        let Some(mut request) = state else { thaw_under_panel(); return true };
+        let Some(mut request) = state else {
+            thaw_under_panel();
+            crate::lossless_scaling::on_panel_closed(false);
+            return true;
+        };
         // B is up by now (the caller waited for it), so the game gets nothing of the press that closed the panel.
         thaw_under_panel();
+        crate::lossless_scaling::on_panel_closed(restore_foreground);
         if request.phase == Phase::Waiting {
             take_waiting(request.id);
             abort_wait(app, request);

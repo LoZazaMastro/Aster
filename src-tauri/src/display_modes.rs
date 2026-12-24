@@ -202,6 +202,14 @@ mod native {
         unsafe { DisplayConfigSetDeviceInfo(&packet.header) == 0 }
     }
 
+    pub fn primary_hdr_enabled() -> bool {
+        let list = screens();
+        list.first()
+            .and_then(|screen| screen.hdr_target)
+            .and_then(|target| hdr_state(&target))
+            .is_some_and(|(enabled, _)| enabled)
+    }
+
     /// Virtual displays that Apollo-style streaming hosts attach for the length of a session.
     pub fn virtual_display_attached() -> bool {
         const DRIVERS: [&str; 4] = ["sudomaker", "sudovda", "virtual display", "iddsampledriver"];
@@ -464,4 +472,15 @@ pub fn revert() {
 #[cfg(windows)]
 pub(crate) fn virtual_display_attached() -> bool {
     native::virtual_display_attached()
+}
+
+pub(crate) fn primary_hdr_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        native::primary_hdr_enabled()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }

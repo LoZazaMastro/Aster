@@ -29,6 +29,8 @@ mod game_dialog;
 mod setup_pad;
 #[cfg(windows)]
 pub use setup_pad::run_setup_pad;
+#[cfg(windows)]
+pub use lossless_scaling::run_lossless_host;
 mod window_dashboard;
 mod window_previews;
 mod shell_mode;
@@ -3427,6 +3429,7 @@ pub fn run() {
             emulator_portable::update_in_background(app.handle().clone());
             bios_folder::watch(app.handle().clone());
             if !isolated_qa { guide::start(app.handle().clone()); }
+            lossless_scaling::start_debug_hud();
             startup_trace::mark("setup-complete");
             Ok(())
         })
@@ -3805,6 +3808,9 @@ pub fn run() {
             lossless_scaling::lossless_scaling_launch,
             lossless_scaling::lossless_scaling_close,
             lossless_scaling::lossless_scaling_toggle,
+            lossless_scaling::lossless_scaling_install_dll,
+            lossless_scaling::lossless_scaling_remove_dll,
+            lossless_scaling::lossless_scaling_set_debug_hud,
             system_monitor::system_monitor_end_process,
             set_volume,
             audio_endpoints,

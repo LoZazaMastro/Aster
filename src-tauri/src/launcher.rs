@@ -2293,6 +2293,11 @@ fn finish(app: &AppHandle, id: &str, session: &Session, native_exit: Option<Inst
     GAME_CLOSE_PROCESSES.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     let what = if an_app { "app closed" } else { "session end" };
     crate::log::info(&format!("{what} {id} after {seconds}s"));
+    if session.game
+        && app.state::<AppState>().running.lock().unwrap_or_else(|e| e.into_inner()).iter().all(|other| !other.detected)
+    {
+        crate::lossless_scaling::on_game_exited();
+    }
     let _ = app.emit("game-stopped", Stopped { id: id.to_string(), seconds });
     // E92: RPCS3 makes its trophy folder on its first run; the first game after that links it.
     if !an_app { crate::achievement_links::auto_link_rpcs3(app.clone()); }

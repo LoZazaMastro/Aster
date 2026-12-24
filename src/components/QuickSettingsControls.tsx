@@ -16,7 +16,7 @@ import type { AudioDeviceKind, AudioEndpoint, AudioEndpoints, Quick } from "../t
 import { AsterIcon } from "./AsterIcon";
 import { useNvidiaControls } from "./nvidiaControls";
 import { useRadeonControls, type RadeonScale } from "./amdControls";
-import { lsLabel, useLosslessScaling } from "./losslessScaling";
+import { lsLabel, triggerLosslessToggle, useLosslessScaling } from "./losslessScaling";
 import { DisplayModeConfirmation, useDisplayControls } from "./DisplayModePanel";
 import { FilterRibbon } from "./FilterRibbon";
 import { useHints, type Hint } from "./Hints";
@@ -153,25 +153,26 @@ function useOptions({ quick, audio, selectAudio, selectSpatialAudio, setLevel }:
         label: lsLabel(lossless.status.scalingActive ? "Stop scaling" : "Scale now"),
         icon: "lossless",
         kind: "action",
-        detail: lossless.status.hotkey,
+        detail: lossless.status.scalingActive
+          ? lsLabel("Active")
+          : lossless.session?.running.detected
+            ? lsLabel("Inactive")
+            : lsLabel("Launch a game to scale"),
         run: () => {
-          if (lossless.session?.running.detected) {
-            void resumeGameWindow(lossless.session.game.id);
-            void lossless.toggleScale(300);
-          } else {
-            void lossless.toggleScale(260);
+          const targetActive = !lossless.status.scalingActive;
+          const gameId = lossless.session?.running.detected ? lossless.session.game.id : undefined;
+          if (targetActive && !gameId) return;
+          if (!targetActive) {
+            void triggerLosslessToggle(0, false);
+            return;
           }
+          void (async () => {
+            if (gameId) await resumeGameWindow(gameId);
+            await triggerLosslessToggle(600, true, gameId);
+          })();
         },
       },
-      {
-        id: "lossless:app",
-        label: lsLabel(lossless.status.running ? "Close app" : "Start app"),
-        icon: "play",
-        kind: "action",
-        detail: lsLabel(lossless.status.scalingActive ? "Scaling active" : lossless.status.running ? "Ready" : "Not running"),
-        run: () => void (lossless.status.running ? lossless.close() : lossless.launch()),
-      },
-      ...lossless.controls.map((control): Control => control.kind === "toggle"
+      ...lossless.quickControls.map((control): Control => control.kind === "toggle"
         ? { id: control.id, label: control.label, icon: "lossless", kind: "toggle", checked: control.value, run: () => control.set(!control.value) }
         : control.kind === "choice"
           ? { id: control.id, label: control.label, icon: "lossless", kind: "choice", value: control.value, options: control.options,

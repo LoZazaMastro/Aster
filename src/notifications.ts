@@ -1,8 +1,9 @@
 import { create } from "zustand";
+import { NoticeClocks } from "./noticeQueue";
 import { t } from "./i18n";
 import type { ControllerBattery, PadProfile } from "./padProfiles";
 
-export type NotificationCategory = "system" | "installs" | "achievements" | "discord" | "stremio";
+export type NotificationCategory = "system" | "installs" | "achievements" | "discord" | "steamFriends" | "stremio";
 export type NoticeTheme = "glass" | "xbox" | "playstation" | "gog" | "epic" | "android16";
 export const NOTICE_THEMES: Record<NoticeTheme, string> = {
   glass: "Aster", xbox: "XBOX", playstation: "PlayStation", gog: "GOG Galaxy", epic: "Epic Games", android16: "Android",
@@ -25,6 +26,10 @@ export type NoticeMedia = {
   silent?: boolean;
   /** A fixed time on screen instead of the category's (the controller notice lasts three seconds). */
   duration?: number;
+  /** Shown above the game or app in front as well, like an achievement: the answer to a pad shortcut made there. */
+  overGame?: boolean;
+  /** The pad's mouse and keyboard shortcut was used: whether the pad is now a mouse and keyboard. */
+  padControl?: { mouse: boolean };
   /** Where selecting the notice leads, besides a game: «aster-update» opens Settings → Aster updates. */
   open?: "aster-update";
   icon?: string | null; /** An app the notice comes from (an AsterIcon brand, e.g. "stremio"): shown instead of the category's icon. */ brand?: string; detail?: string; eventId?: string; /** The game the notice is about: opening it in the history goes to that game. */ gameId?: string; kind?: "achievement" | "message" | "friend" | "invite" | "controller"; provider?: AchievementProvider };
@@ -40,7 +45,10 @@ export interface NotificationPreference {
   duration: number;
   volume: number | null;
 }
-type NotificationGlobal = { theme: NoticeTheme; volume: number; position: NotificationPosition };
+/** Andrea, 19 Dec: banners at 100 % (as before), 75 % or 50 % of their size, in Aster and over a game. */
+export const NOTIFICATION_SIZES = [100, 75, 50] as const;
+export type NotificationSize = typeof NOTIFICATION_SIZES[number];
+type NotificationGlobal = { theme: NoticeTheme; volume: number; position: NotificationPosition; size: NotificationSize };
 export type NoticeMessage = { key: string; vars?: Record<string, string | number> };
 export const TEXTURE_SERVER_UNREACHABLE = "Cannot reach the Texture Pack server. If you use a VPN, try turning it off.";
 export interface Notice {
@@ -57,12 +65,12 @@ export interface Notice {
 type Banner = Notice & { theme: NoticeTheme; position?: NotificationPosition };
 type Preferences = Record<NotificationCategory, NotificationPreference>;
 
-export const NOTIFICATION_CATEGORIES: NotificationCategory[] = ["system", "installs", "achievements", "discord", "stremio"];
+export const NOTIFICATION_CATEGORIES: NotificationCategory[] = ["system", "installs", "achievements", "discord", "steamFriends", "stremio"];
 export const NOTIFICATION_LABELS: Record<NotificationCategory, string> = {
-  system: "System", installs: "Installs and downloads", achievements: "Achievements", discord: "Discord", stremio: "Stremio",
+  system: "System", installs: "Installs and downloads", achievements: "Achievements", discord: "Discord", steamFriends: "Steam Friends", stremio: "Stremio",
 };
 export const NOTICE_ICONS: Record<NotificationCategory, string> = {
-  system: "notifications", installs: "download", achievements: "trophy", discord: "discord", stremio: "stremio",
+  system: "notifications", installs: "download", achievements: "trophy", discord: "discord", steamFriends: "steam", stremio: "stremio",
 };
 export const NOTIFICATION_POSITIONS: NotificationPosition[] = ["top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right"];
 export const POSITION_LABELS: Record<NotificationPosition, string> = {
@@ -128,6 +136,7 @@ function readGlobal(): NotificationGlobal {
     theme: data?.theme && Object.prototype.hasOwnProperty.call(NOTICE_THEMES, data.theme) ? data.theme : "glass",
     volume: volumeLevel(data?.volume) ?? DEFAULT_NOTIFICATION_VOLUME,
     position: position ?? (saved ? "bottom-right" : "top-right"),
+    size: NOTIFICATION_SIZES.find((size) => size === data?.size) ?? 100,
   };
 }
 
@@ -138,6 +147,7 @@ function readPreferences(): Preferences {
     installs: {},
     achievements: { duration: 6000 },
     discord: { duration: 6000, volume: 100 },
+    steamFriends: { duration: 6000 },
     stremio: { keepHistory: false },
   };
   return Object.fromEntries(NOTIFICATION_CATEGORIES.map((id) => {
@@ -271,14 +281,14 @@ async function playNotice(theme: NoticeTheme, kind: string, volume: number) {
 // A provider can report many unlocks in one snapshot. Save history immediately,
 // but give each banner its own time on screen, even above a game.
 const unlockQueue: Array<{ entry: Notice; position?: NotificationPosition }> = [];
+export const noticeClocks = new NoticeClocks();
 let showingUnlock = false;
 function nextUnlock() {
   if (showingUnlock) return;
   const next = unlockQueue.shift();
   if (!next) return;
   showingUnlock = true;
-  const duration = showNotice(next.entry, false, next.position);
-  setTimeout(() => { showingUnlock = false; nextUnlock(); }, duration);
+  showNotice(next.entry, false, next.position, () => { showingUnlock = false; nextUnlock(); });
 }
 
 export function notify(content: string | NoticeMessage, tone: NotificationTone = "info", category: NotificationCategory = "system", preview = false,
@@ -299,13 +309,14 @@ export function notify(content: string | NoticeMessage, tone: NotificationTone =
     && latest.media?.gameId === media?.gameId && latest.media?.provider === media?.provider && latest.media?.detail === media?.detail
     && latest.media?.eventId === media?.eventId) return;
   const padId = media?.controller?.padId;
-  const id = padId === undefined ? `${at.toString(36)}-${++sequence}` : `controller-${padId}`;
+  // One banner for the pad's shortcut as well: pressed again, it changes in place.
+  const id = media?.padControl ? "pad-control" : padId === undefined ? `${at.toString(36)}-${++sequence}` : `controller-${padId}`;
   const entry: Notice = { id, text: cleaned, message, tone, category, at, media };
   if (category === "discord") entry.discordAccount = discordNoticeAccount;
-  // A controller coming on is a passing sign, not something to find later in the history.
+  // A controller coming on, or changing what it works as, is a passing sign, not something to find later in the history.
   const preference = current.preferences[category];
   const required = !preview && requiredNotice(entry);
-  if (!preview && !media?.controller && (preference.keepHistory || required) && visibleNotice(entry)) {
+  if (!preview && !media?.controller && !media?.padControl && (preference.keepHistory || required) && visibleNotice(entry)) {
     // The update notice comes back at every start: the history keeps only the latest one.
     const kept = required ? noticeArchive.filter((item) => !requiredNotice(item)) : noticeArchive;
     noticeArchive = [entry, ...kept].slice(0, LIMIT);
@@ -320,39 +331,82 @@ export function notify(content: string | NoticeMessage, tone: NotificationTone =
   showNotice(entry, preview, position);
 }
 
-function showNotice(entry: Notice, preview: boolean, position?: NotificationPosition) {
-  const { media, category, tone, id } = entry;
-  const padId = media?.controller?.padId;
+/** An achievement that waited while a game held the screen in exclusive fullscreen (notice_overlay.rs),
+ *  shown in Aster's own window now that the player is back. It is already in the history. */
+export function showWaitingAchievement(payload: unknown) {
+  const value = payload as Partial<Notice> | null;
+  if (!value || value.category !== "achievements" || typeof value.text !== "string" || !value.text.trim()) return;
+  const entry: Notice = {
+    id: `${Date.now().toString(36)}-${++sequence}`, text: value.text.trim().slice(0, 450), tone: "good",
+    category: "achievements", at: typeof value.at === "number" ? value.at : Date.now(), media: value.media,
+  };
+  const position = NOTIFICATION_POSITIONS.find(item => item === (value as { position?: unknown }).position);
+  // Its sound already played at the unlock, from the first banner: shown now without it.
+  unlockQueue.push({ entry: { ...entry, media: { ...entry.media, overGame: false, silent: true } }, position });
+  nextUnlock();
+}
+
+function showNotice(entry: Notice, preview: boolean, position?: NotificationPosition, done?: () => void) {
+  const { media, category, tone } = entry;
   const current = useNotifications.getState();
   const preference = current.preferences[category];
   const kind = media?.kind ?? (category === "achievements" ? "achievement" : tone === "warn" ? "warning" : category === "installs" ? "download" : "system");
-  if (!media?.silent) void playNotice(current.global.theme, kind, preference.volume ?? current.global.volume);
-  if (!preview && !preference.showBanner && !requiredNotice(entry)) return 0;
-  useNotifications.setState((state) => {
-    const next = { ...entry, theme: current.global.theme, position };
-    return { banners: padId !== undefined && state.banners.some((banner) => banner.id === id)
-      ? state.banners.map((banner) => banner.id === id ? next : banner)
-      : [...state.banners.slice(-5), next] };
-  });
+  if (!preview && category === "achievements" && !preference.showBanner) {
+    if (done) queueMicrotask(done);
+    return;
+  }
+  const sound = media?.silent ? undefined
+    : () => void playNotice(current.global.theme, kind, preference.volume ?? current.global.volume);
+  // Without a banner the sound is the whole notice. With one, it plays as the banner comes in.
+  if (!preview && !preference.showBanner && !requiredNotice(entry)) return sound?.();
   const reduceMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const [entrance, exit] = NOTICE_TIMING[current.global.theme];
-  const duration = media?.duration ?? preference.duration;
-  const untilExit = reduceMotion ? duration : Math.max(entrance + 220, duration - exit);
+  const duration = category === "achievements" ? preference.duration : media?.duration ?? preference.duration;
+  // Achievement duration is time to read the fully opened banner, for every provider.
+  const untilExit = reduceMotion ? duration : category === "achievements"
+    ? entrance + duration : Math.max(entrance + 220, duration - exit);
   // An achievement, or a controller switched on, arrives while the game is in front and Aster's window is
   // behind it: the same banner is handed to the window that stays above the game. Aster in front keeps its own.
-  if (!preview && (category === "achievements" || media?.controller || media?.brand === "battery") && "__TAURI_INTERNALS__" in globalThis) {
-    void import("@tauri-apps/api/core").then(({ invoke }) => invoke("notice_overlay_show", {
-      notice: { ...entry, theme: current.global.theme, position: position ?? current.global.position, stay: untilExit },
-      stay: untilExit,
-    })).catch(() => {});
-  }
-  setTimeout(() => useNotifications.setState((state) => ({ banners: state.banners.filter((banner) => banner.id !== entry.id || banner.media !== entry.media) })),
-    untilExit);
-  return duration;
+  const handover = !preview && (category === "achievements" || !!media?.controller || media?.brand === "battery" || !!media?.overGame);
+  publishBanner({ ...entry, theme: current.global.theme, position }, untilExit, handover,
+    done ? () => setTimeout(done, reduceMotion ? 0 : exit) : undefined, sound,
+    preview || category === "achievements" || requiredNotice(entry));
 }
 
+/** A banner still waiting for room after this long is no longer news. It is dropped unseen and unheard;
+ *  the history keeps it. Achievements and the notices Aster must show wait as long as it takes. */
+const BANNER_WAIT_LIMIT = 10_000;
+
 const VOLUME_NOTICE = "volume";
-let volumeLeaves: ReturnType<typeof setTimeout> | undefined;
+let lastMeterSample = 0;
+
+function publishBanner(entry: Banner, stay: number, handover: boolean, done?: () => void, sound?: () => void, patient = true) {
+  const remove = () => useNotifications.setState(state => ({
+    banners: state.banners.filter(banner => banner !== entry),
+  }));
+  const relay = () => {
+    if (!handover || !("__TAURI_INTERNALS__" in globalThis)) return;
+    const { global } = useNotifications.getState();
+    // Two changes can share a millisecond and reach the overlay out of order.
+    // Order them before the asynchronous bridge without changing history dates.
+    const meter = !!entry.media?.volume || !!entry.media?.padControl || entry.media?.controller?.padId !== undefined;
+    if (meter) lastMeterSample = Math.max(lastMeterSample + 1, Math.trunc((performance.timeOrigin + performance.now()) * 1000));
+    const sample = meter ? lastMeterSample : undefined;
+    void import("@tauri-apps/api/core").then(({ invoke }) => invoke("notice_overlay_show", {
+      notice: { ...entry, position: entry.position ?? global.position, stay, size: global.size, sample }, stay,
+    })).catch(() => {});
+  };
+  // The sound belongs to the moment the banner comes in, not to the moment the notice was sent: several
+  // at once used to ring together while their banners came one screen at a time.
+  let entered = false;
+  noticeClocks.put(entry.id, stay, remove, () => { entered = true; sound?.(); relay(); }, done);
+  useNotifications.setState(state => ({ banners: state.banners.some(banner => banner.id === entry.id)
+    ? state.banners.map(banner => banner.id === entry.id ? entry : banner)
+    : [...state.banners, entry] }));
+  if (!patient) setTimeout(() => {
+    if (!entered && useNotifications.getState().banners.includes(entry)) remove();
+  }, BANNER_WAIT_LIMIT);
+}
 
 /** Gaming Mode's volume, in the chosen notice theme: one banner that follows the level while it moves,
  *  silent and never kept in the history. Aster's own sliders never come here (volume_watch.rs). */
@@ -363,19 +417,9 @@ export function notifyVolume(level: number, muted: boolean) {
   const volume = { level: Math.round(Math.max(0, Math.min(100, level))), muted: muted === true };
   const entry: Notice = { id: VOLUME_NOTICE, text: "Volume", tone: "info", category: "system", at: Date.now(),
     media: { volume, silent: true } };
-  useNotifications.setState((state) => ({ banners: state.banners.some((banner) => banner.id === VOLUME_NOTICE)
-    ? state.banners.map((banner) => banner.id === VOLUME_NOTICE ? { ...banner, ...entry, theme } : banner)
-    : [...state.banners.slice(-5), { ...entry, theme }] }));
   // Long enough to be read after its entrance, counted again from every change.
   const stay = Math.max(NOTICE_TIMING[theme][0] + 900, 2000);
-  if ("__TAURI_INTERNALS__" in globalThis) {
-    void import("@tauri-apps/api/core").then(({ invoke }) => invoke("notice_overlay_show", {
-      notice: { ...entry, theme, position: current.global.position, stay }, stay,
-    })).catch(() => {});
-  }
-  clearTimeout(volumeLeaves);
-  volumeLeaves = setTimeout(() => useNotifications.setState((state) => ({
-    banners: state.banners.filter((banner) => banner.id !== VOLUME_NOTICE) })), stay);
+  publishBanner({ ...entry, theme }, stay, true);
 }
 
 export function noticeCategoryText(notice: Pick<Notice, "category" | "media">) {
@@ -384,17 +428,25 @@ export function noticeCategoryText(notice: Pick<Notice, "category" | "media">) {
   return provider ? `${category} · ${provider}` : category;
 }
 
+let systemPreview = 0;
 export function previewNotification(category: NotificationCategory) {
   switch (category) {
     case "achievements":
       return notify({ key: "Example achievement" }, "good", category, true, { kind: "achievement", detail: t("Example of what the achievement is for") });
     case "discord":
       return notify({ key: "Example Discord message" }, "info", category, true, { kind: "message" });
+    case "steamFriends":
+      return notify({ key: "{name} invited you to play", vars: { name: "Giulia" } }, "info", category, true, { kind: "invite" });
     case "installs":
     case "stremio":
       return notify({ key: "Download complete" }, "good", category, true);
     default:
-      return notify({ key: "Example notification" }, "info", category, true);
+      // Repeated tests also preview controller and error sounds without adding another setting.
+      switch (systemPreview++ % 3) {
+        case 1: return notify({ key: "Controller connected" }, "info", category, true, { kind: "controller" });
+        case 2: return notify({ key: "Example notification" }, "warn", category, true);
+        default: return notify({ key: "Example notification" }, "info", category, true);
+      }
   }
 }
 

@@ -4,8 +4,8 @@
   backdrop-filter: blur(6px);
   animation-duration: .16s;
 }
-.app:has(.aster-display-confirm) > .hintbar { display: flex; z-index: 63; }
-.app:has(.aster-display-confirm) .cc-control-band .hintbar { visibility: hidden; }
+.app[data-shows~="aster-display-confirm"] > .hintbar { display: flex; z-index: 63; }
+.app[data-shows~="aster-display-confirm"] .cc-control-band .hintbar { visibility: hidden; }
 
 .aster-display-confirm-card {
   display: grid;

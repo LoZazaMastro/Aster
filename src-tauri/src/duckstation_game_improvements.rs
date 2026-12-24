@@ -1,8 +1,8 @@
 //! DuckStation 0.1-12777 keeps descriptions in the native .cht files and
 //! selections in the actual per-game INI, under [Patches] and [Cheats].
 use super::{
-    change_pnach_list, emulator_ini, pnach_list, ppsspp, read_optional, section_header, select_cheat,
-    write_game_config, Compatibility, Improvement, Target, MAX_TEXT, READ,
+    change_pnach_list, emulator_ini, pnach_list, ppsspp, read_optional, section_header,
+    select_cheat, write_game_config, Compatibility, Improvement, Target, MAX_TEXT, READ,
     UNAVAILABLE, WRITE,
 };
 use sha1::{Digest, Sha1};
@@ -16,6 +16,7 @@ const PATCHES: &str = "Patches";
 
 #[derive(Default)]
 struct Code {
+    import: Option<super::sony_catalog::Import>,
     name: String,
     aspect: Option<String>,
     activation: Option<bool>,
@@ -245,6 +246,27 @@ impl DiscConfig {
             }
         }
         codes.extend(local_codes);
+        if !cheat && folder.starts_with(&self.root) {
+            for (name, text) in super::sony_catalog::sections(&self.serial, true) {
+                if codes.contains_key(&name) || pnach_list(ini, PATCHES, "Enable", &name) {
+                    continue;
+                }
+                let mut parsed = catalog(&text);
+                if parsed.len() != 1 {
+                    continue;
+                }
+                let mut code = parsed.remove(0);
+                if code.name != name || code.aspect.is_some() {
+                    continue;
+                }
+                code.import = Some(super::sony_catalog::Import {
+                    folder: folder.clone(),
+                    stem: self.serial.clone(),
+                    text,
+                });
+                codes.insert(name, Some((code, false)));
+            }
+        }
         Ok(codes.into_values().flatten().collect())
     }
 
@@ -301,6 +323,12 @@ impl DiscConfig {
             else {
                 continue;
             };
+            if let Some(import) = &code.import {
+                if !enabled {
+                    return Err(UNAVAILABLE.into());
+                }
+                import.publish(&self.root, "cht")?;
+            }
             if section == PATCHES && code.aspect.is_some() {
                 // A fixed aspect patch replaces DuckStation's automatic choice for this game.
                 // Only one aspect patch can safely be applied at a time.

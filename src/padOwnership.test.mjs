@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { browserPadProfile, nativePadProfile, padButtonLabel, padSystemLabel } from "./padProfiles.ts";
-import { claimPad, initialPadOwnership, settlePadClaim } from "./padOwnership.ts";
+import { claimPad, initialPadOwnership, onlyRealPad, settlePadClaim } from "./padOwnership.ts";
 
 const xbox = { key: "native:1", profile: browserPadProfile("Xbox Wireless Controller (Vendor: 045e Product: 0b13)") };
 const playstation = { key: "native:2", profile: browserPadProfile("Wireless Controller (Vendor: 054c Product: 0ce6)") };
@@ -15,6 +15,14 @@ test("the last distinct pad takes ownership after a short overlap", () => {
   assert.equal(settlePadClaim(competing, 140).owner, playstation);
   assert.equal(claimPad(competing, xbox, 120).pending, null);
   assert.equal(claimPad(started, nintendo, 150).owner, nintendo);
+});
+
+test("the real pad left alone keeps its prompts, a virtual one or two pads don't", () => {
+  const real = { id: 1, virtual: false };
+  assert.equal(onlyRealPad([real]), real);
+  assert.equal(onlyRealPad([{ id: 2, virtual: true }]), undefined);
+  assert.equal(onlyRealPad([real, { id: 3 }]), undefined);
+  assert.equal(onlyRealPad([]), undefined);
 });
 
 test("additional contenders do not prolong the overlap", () => {

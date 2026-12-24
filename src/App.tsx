@@ -1,5 +1,6 @@
 import { SuspendedSurface } from "./surface";
 import { AsterLoader } from "./components/AsterLoader";
+import { SteamLicense, useSteamLicense } from "./components/SteamLicense";
 import { AsterListening } from "./components/AsterListening";
 import { syncNativePadIdentity } from "./nativePadIdentity";
 import { applyControllerBatteries } from "./controllerBatteryState";
@@ -8,43 +9,51 @@ import { controllerNoticesReady, controllersChanged } from "./controllerNotice";
 import { measureStartup, startupMark } from "./startupTrace";
 import { useShellBootUsable } from "./shellBootUsable";
 import { syncProviderSpeakerLevels, watchAsterWebviewAudio } from "./speakerCalibration";
-import { useCinemaPlayerOpen, watchCinemaDownloadActivity, watchCinemaDownloadCompletions } from "./cinemaState";
+import { useCinemaPlayerOpen, useCinemaDownloadActivity, watchCinemaDownloadActivity, watchCinemaDownloadCompletions } from "./cinemaState";
 import { openAsterSettings } from "./settingsRoute";
 import { endScreensaverPreview, onScreensaverPreview } from "./screensaverPreview";
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "motion/react";
 import { flushSync } from "react-dom";
-import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { logDashboard, WindowDashboard, type AsterDashboardFrame, type DashboardTrace } from "./components/WindowDashboard";
 import { Background, preloadBackground } from "./components/Background";
 import { Boundary, ViewBoundary } from "./components/Boundary";
 import { CancelPrompt } from "./components/CancelPrompt";
+import { StoreAccountPrompt } from "./components/StoreAccountPrompt";
 import { HintBar } from "./components/Hints";
 import { GameQuickMenu } from "./components/GameQuickMenu";
 import { GameTheme } from "./components/GameTheme";
 import { Img } from "./components/Img";
 import { InterfaceMusic } from "./components/InterfaceMusic";
 import { useDiscordMusicHold } from "./discord";
+// Steam friends notifications are watched from start, not only when Settings or the widget is open.
+import "./steamFriendNotices";
+import "./musicLastSource";
 import { diveIntoEye, HomeIntro } from "./components/HomeIntro";
 import { homeIntroPlaying, introPupil, useHomeIntroPlaying } from "./homeIntro";
 import { ModeTransition } from "./components/GamingSplash";
 import "./components/startup-welcome.css";
 import { AsterIntro, INTRO_DURATION, STARTUP_INTRO_VARIANT } from "./components/AsterIntro";
 import { LaunchOverlay } from "./components/LaunchOverlay";
+import { SaveConflictSheet } from "./components/SaveConflict";
 import { YouTubeSite } from "./components/YouTubeSite";
 import { holdSiteMusic } from "./gameThemePreviewAudio";
 import { QuickMenu } from "./components/QuickMenu";
-import { clearControlCenterWindow, controlCenterPresented, closePanelOverlay, handlingPanelExit, reversePanelExit, makeControlCenterWindow, requestControlCenterWindowClose } from "./controlCenterWindow";
+import { clearControlCenterWindow, controlCenterWindowTarget, ownsControlCenterWindow, controlCenterPresented, closePanelOverlay, handlingPanelExit, reversePanelExit, makeControlCenterWindow, requestControlCenterWindowClose } from "./controlCenterWindow";
 import { markControlCenterRequest, markControlCenterStep } from "./controlCenterTrace";
 import { NewsWidget } from "./components/ControlCenterWidgets";
 import { Search } from "./components/Search";
 import { ControlCenterFirstVisit, NavigationFirstVisit, ShellGuideContext, useGuidePending, WindowDashboardFirstVisit } from "./components/FirstVisitGuide";
 import { SectionRibbonProvider } from "./components/SectionRibbon";
 import { useNewsReaderOpen } from "./newsReaderPresence";
-import { TextPrompt } from "./components/TextPrompt";
 import { Toasts } from "./components/Toasts";
 import { UpdateOffer, UpdateScreen } from "./components/Update";
 import { NewConsoleOffer } from "./components/NewConsoleOffer";
-import { XemuFirstRun } from "./components/XemuFirstRun";
+import { XboxSavesNotice } from "./components/XboxSavesNotice";
+import { SetupPadPermission } from "./components/SetupPadPermission";
+import { SteamQrOffer } from "./components/SteamQrOffer";
+import { XboxSignInOffer } from "./components/XboxSignInOffer";
+import { PadShortcutsNote } from "./components/PadShortcuts";
 import { tabOrder, timeText, TopBar, useClock } from "./components/TopBar";
 import { useShellWeather, type ShellWeather } from "./components/TopBarWeather";
 import { WeatherMark } from "./components/WeatherMark";
@@ -55,13 +64,15 @@ import { dateText } from "./clock";
 import { updateRuntimeIcon } from "./runtimeIcon";
 import { useFocusedTileAccent, useInterfaceAccent } from "./artworkAccent";
 import { setPadLight } from "./padLight";
-import { invoke, presentGuide, restoreGuide, stremioStatus } from "./asterApi";
+import { beginGuideExit, invoke, presentGuide, restoreGuide, stremioStatus } from "./asterApi";
 import { spotifyConnectStatus, spotifyProfileStatus, spotifyWebStatus } from "./spotifyConnect";
 import { watchSpotifySession } from "./spotifyCatalog";
 import { youtubeMusicStatus } from "./youtubeMusic";
+import { watchYouTubeMusicSession } from "./youtubeMusicCatalog";
+import { watchInstalledGameThemes } from "./components/GameThemeBatch";
 import { useServiceLinks } from "./serviceLinks";
 import { usePageHidden } from "./hooks";
-import { configureGamingCursor, homeFromNative, idleFor, Layer, markNativeGuidePresentation, screensaverInputBlocked, setBackgroundInput, setHomeHandler, setPadHaptics, setWakeHandler, startInput, textEntryBlocksHome, useInput, useScreensaverInputBlocked, useTextEntryActive } from "./input";
+import { configureGamingCursor, configureHomeShortcut, homeFromNative, idleFor, Layer, markNativeGuidePresentation, screensaverInputBlocked, setBackgroundInput, setHomeHandler, setPadHaptics, setWakeHandler, startInput, textEntryBlocksHome, useInput, useScreensaverInputBlocked, useTextEntryActive } from "./input";
 import { sound, wakeSound, warmUpSound } from "./sound";
 import { closeMusicStage, useMusic } from "./music";
 import { errorText, languageReady, loadLanguage, setLanguage, t } from "./i18n";
@@ -70,6 +81,7 @@ import { cachedGameInfo, fetchGameInfo } from "./gameInfo";
 import { youtubeVideoId } from "./gameMedia";
 import { backgroundTrailer, isStoreTrailer, preferredTrailer } from "./trailerPreference";
 import { asterFocused, boot, flushSettings, gameById, gamesRunning, hasEmulatedGames, isGame, padIsFree, toast, useStore, wireEvents } from "./store";
+import { activeDownload, downloadLease } from "./downloadActivity";
 import { useActivityRows } from "./activityRows";
 import { logoViewBox } from "./util";
 import { weatherConditionName } from "./weatherLocations";
@@ -717,27 +729,25 @@ function OnDemandView({ selected, lazy = true, keepAlive = false, warm = false, 
   </div>;
 }
 
-function GameRenamePrompt() {
-  const game = useStore((state) => state.renaming ? state.games.find((entry) => entry.id === state.renaming) : undefined);
-  if (!game) return null;
+const keepDownloadsAwake = downloadLease(active => invoke<void>("set_download_activity", { active }));
 
-  return <TextPrompt key={game.id} title={t("Rename")} hint="" initial={game.name} maxLength={180} onDone={async (name) => {
-    useStore.setState({ renaming: null });
-    if (name === null || name === game.name) return;
-    try {
-      useStore.setState({ games: await api.renameGame(game.id, name) });
-      toast(t("Renamed to {name}", { name }), "good");
-    } catch (error) {
-      toast(errorText(error), "warn");
-    }
-  }} />;
+function DownloadActivity() {
+  const rows = useActivityRows();
+  const active = rows.some(row => row.kind !== "stremio" && activeDownload(row));
+  const downloading = active || rows.some(row => row.kind === "stremio" && activeDownload(row));
+  // RS keeps the last known film on screen during an outage. Only renew with recent evidence.
+  const confirmed = useEffectEvent(() =>
+    active || performance.now() - useCinemaDownloadActivity.getState().confirmedAt < 75_000);
+  useEffect(() => downloading ? keepDownloadsAwake(() => confirmed()) : undefined, [downloading]);
+  return null;
 }
 
 export function App() {
   useEffect(() => isTauri ? syncProviderSpeakerLevels() : undefined, []);
   useEffect(() => isTauri ? watchAsterWebviewAudio() : undefined, []);
   // Spotify's Home and Library load as soon as Spotify is linked, before its tab is opened.
-  useEffect(() => { if (isTauri) watchSpotifySession(); }, []);
+  useEffect(() => { if (isTauri) { watchSpotifySession(); watchYouTubeMusicSession(); } }, []);
+  useEffect(() => isTauri ? watchInstalledGameThemes() : undefined, []);
   useEffect(() => isTauri ? watchCinemaDownloadCompletions() : undefined, []);
   useEffect(() => watchCinemaDownloadActivity(), []);
   // What the page is drawn on, written at the start and after every change of screen (a stream, another monitor):
@@ -768,6 +778,17 @@ export function App() {
   const previousPopupFocus = useRef<HTMLElement | null>(null);
   const [controlCenterTarget, setControlCenterTarget] = useState<HTMLElement>();
   const [dashboardReady, setDashboardReady] = useState(true);
+  const promotion = useRef<HTMLElement | undefined>(undefined);
+  const holdingCenter = dashboard && !dashboardReady && !!controlCenterTarget;
+  // Keep the portal on its own surface until the native handoff succeeds.
+  // The pending dashboard and its outgoing popup must not respond to the same press.
+  useLayoutEffect(() => {
+    if (!holdingCenter || !controlCenterTarget || promotion.current !== controlCenterTarget) return;
+    const body = controlCenterTarget.ownerDocument.body;
+    const previous = body.inert;
+    body.inert = true;
+    return () => { body.inert = previous; };
+  }, [controlCenterTarget, holdingCenter]);
   const [dashboardEntry, setDashboardEntry] = useState<{ fromAster: boolean; trace?: DashboardTrace }>({ fromAster: false });
   const [asterDashboardFrame, setAsterDashboardFrame] = useState<AsterDashboardFrame | null>(null);
   const [youtubeDashboardFrame, setYouTubeDashboardFrame] = useState<AsterDashboardFrame | null>(null);
@@ -841,10 +862,11 @@ export function App() {
     let opening = false;
     const openDashboard = async (payload: number | null) => {
       const s = useStore.getState();
-      if (!live || !s.loaded || s.updating || s.setupStep !== null || s.emulationLoadingCount || shellGuideActive.current) {
+      if (!live || !s.loaded || s.updating) {
         if (payload != null) await restoreGuide(false, payload).catch(() => {});
         return;
       }
+      if (promotion.current && (payload == null || promotion.current === controlCenterWindowTarget())) return;
       // Home held again with the window manager open: back to what was in front.
       if (payload == null && dashboardOpen.current) {
         if (returningPanel.current) return;
@@ -864,10 +886,13 @@ export function App() {
       const navigation = waitForNavigation();
       if (navigation) await navigation;
       opening = false;
-      if (!live || useStore.getState().updating || useStore.getState().emulationLoadingCount) {
+      if (!live || useStore.getState().updating) {
         if (payload != null) await restoreGuide(false, payload).catch(() => {});
         return;
       }
+      if (payload != null && controlCenterWindowTarget() && !ownsControlCenterWindow(payload)) return;
+      const popup = payload == null ? undefined : controlCenterWindowTarget();
+      promotion.current = popup;
       flushSync(() => {
         closeMusicStage();
         markNativeGuidePresentation();
@@ -884,6 +909,14 @@ export function App() {
       logDashboard(trace, "mounted");
       if (payload == null) return setDashboardReady(true);
       const presented = await presentGuide(payload).catch(() => false);
+      if (promotion.current !== popup) return;
+      promotion.current = undefined;
+      const current = controlCenterWindowTarget();
+      if (current && current !== popup) {
+        if (live) setDashboard(false);
+        return;
+      }
+      if (presented && popup) clearControlCenterWindow(payload);
       logDashboard(trace, "foreground", `ready=${presented}`);
       if (!live) return;
       // Aster is in front now, under the live picture of what was: the previews can be laid out.
@@ -891,7 +924,9 @@ export function App() {
       else if (dashboardOpen.current) {
         setDashboard(false);
         // Not the overlay of before: if it was the Control Center's own, it came back empty, holding the pad.
-        useStore.setState({ overlay: s.overlay === "menu" ? null : s.overlay });
+        if (!popup || !ownsControlCenterWindow(payload)) {
+          useStore.setState({ overlay: s.overlay === "menu" ? null : s.overlay });
+        }
       }
     };
     const fallback = () => { void openDashboard(null); };
@@ -1033,17 +1068,19 @@ export function App() {
   const updateState = useStore((s) => s.updating !== null ? "running"
     : s.updateOffer !== null && s.setupStep === null && s.launching === null && gamesRunning(s).length === 0 ? "offer" : null);
   const updateShown = updateState !== null;
+  const license = useSteamLicense();
   const ambientReady = loaded && welcomePhase === "finished" && !startupError && !setup;
   const watchingTrailer = useStore((s) => s.watching);
   const emulationSetupOpen = useStore((s) => !!s.emulationSetupCount);
   // Andrea, 11 Dec: from every tab and every game page, except while a film or a series plays (Stremio, or a local
   // file from its downloads), with music full screen, the window manager or the Control Center open, and during
   // the onboarding (ambientReady) or an emulation setup: moments of waiting where something could break.
+  // A notice neither ends it nor puts it off (Andrea, 23 Dec): it shows over it. A ringing call still does.
   const ambientAllowed = !idle && !gameRunning && prefs?.ambient !== false && !overlay && !dashboard &&
-    !navigationOpen && !navigationClosing && !navigationGuidePending && !controlCenterGuidePending && !noticesVisible && !incomingCall &&
-    !musicFullscreen && !launching && hasGames && !updateShown && !youtubeInFront &&
+    !navigationOpen && !navigationClosing && !navigationGuidePending && !controlCenterGuidePending && !incomingCall &&
+    !musicFullscreen && !launching && !license.request && hasGames && !updateShown && !youtubeInFront &&
     !cinemaPlayerOpen && !watchingTrailer && !emulationSetupOpen;
-  const ambientInterrupted = setup || emulationSetupOpen || emulationLoading || newsReaderOpen || !!menuGame;
+  const ambientInterrupted = setup || emulationSetupOpen || emulationLoading || newsReaderOpen || !!menuGame || !!license.request;
   const ambient = useAmbient(ambientReady, ambientAllowed, (prefs?.ambientSeconds ?? AMBIENT_AFTER / 1000) * 1000, ambientInterrupted);
   useShowcase(ambient);
   const warm = useWarmTabs(ambientReady && !gameRunning && !idle && !launching && !updateShown);
@@ -1057,15 +1094,15 @@ export function App() {
   }, [view, prefs, sources, accounts, links, mediaFromHome, loaded, startupServicesReady, navigationGuidePending, emulationAvailable]);
 
   useEffect(() => {
-    let restoringGuide = false;
     let mainFocused = document.hasFocus();
     let nativeHomeAt = -Infinity;
     const handleHome = () => {
+      if (dashboardOpen.current && promotion.current) return;
       // The Home composing itself after setup takes no input at all, the guide button included.
       if (homeIntroPlaying() || shellGuideActive.current || textEntryBlocksHome()) return;
       const state = useStore.getState();
       if (!state.loaded || !state.settings || state.updating || state.setupStep !== null || state.emulationLoadingCount) return;
-      if (restoringGuide || returningPanel.current || reversePanelExit()) return;
+      if (returningPanel.current || reversePanelExit()) return;
       sound.open();
       if (useStore.getState().gameMenu) useStore.setState({ gameMenu: null });
       // The Control Center opens in its own window, as from Home (request 103); inside Aster's
@@ -1079,11 +1116,6 @@ export function App() {
           if (!requested && current.overlay !== "menu" && !current.emulationLoadingCount && !textEntryBlocksHome()) useStore.setState({ overlay: "menu" });
         });
       };
-      if (useMusic.getState().fullscreen) {
-        closeMusicStage();
-        openPanel();
-        return;
-      }
       // Home over the window manager: the Control Center comes over it, and Home again goes back to it.
       if (dashboardOpen.current) {
         useStore.setState({ centerOverDashboard: !state.centerOverDashboard });
@@ -1091,18 +1123,20 @@ export function App() {
       }
       if (state.overlay === "menu") {
         if (requestControlCenterWindowClose(true)) return;
-        restoringGuide = true;
-        void restoreGuide().then(async (restored) => {
+        const exit = beginGuideExit();
+        if (!exit) return;
+        void exit.restore(true).catch(() => false).then(async (restored) => {
           // As with B: a game that won't come back in front must not hold the panel open.
+          if (!exit.current()) return;
           if (!restored) {
             toast(t("Could not return to the game"), "warn");
-            await restoreGuide(false).catch(() => false);
+            await exit.release();
           }
-          if (useStore.getState().overlay === "menu") {
+          if (exit.current() && useStore.getState().overlay === "menu") {
             setDashboard(false);
-            useStore.setState({ overlay: null });
+            closePanelOverlay();
           }
-        }).catch(() => toast(t("Could not return to the game"), "warn")).finally(() => { restoringGuide = false; });
+        }).finally(exit.finish);
       } else {
         openPanel();
       }
@@ -1126,7 +1160,7 @@ export function App() {
     // E94: the panel's sounds are heard from its first move, even after a game stopped the sound engine.
     const wakePanelSound = useStore.subscribe((state, previous) => { if (state.overlay === "menu" && previous.overlay !== "menu") wakeSound(); });
     const releaseGuide = isTauri ? useStore.subscribe((state, previous) => {
-      if (previous.overlay === "menu" && state.overlay !== "menu" && !restoringGuide && !handlingPanelExit() && !requestControlCenterWindowClose(false)) {
+      if (previous.overlay === "menu" && state.overlay !== "menu" && !handlingPanelExit() && !requestControlCenterWindowClose(false)) {
         void restoreGuide(false).catch(() => {});
       }
     }) : undefined;
@@ -1163,7 +1197,19 @@ export function App() {
     let guideTicket: number | null = null;
     let visibleTicket: number | null = null;
     let closeOnReady: number | null = null;
-    if (isTauri) void import("@tauri-apps/api/event").then(({ listen }) => listen<number | null | { windowsKey: number | null } | { closeTicket: number }>("aster-guide", async ({ payload: event }) => {
+    if (isTauri) void import("@tauri-apps/api/event").then(({ listen }) => listen<number | null | { windowsKey: number | null } | { closeTicket: number } | { lostTicket: number }>("aster-guide", async ({ payload: event }) => {
+      if (event && typeof event === "object" && "lostTicket" in event) {
+        const ticket = event.lostTicket;
+        if (cancelled || !ownsControlCenterWindow(ticket)) return;
+        if (guideTicket === ticket) guideTicket = null;
+        if (visibleTicket === ticket) visibleTicket = null;
+        if (closeOnReady === ticket) closeOnReady = null;
+        flushSync(() => {
+          if (!dashboardOpen.current) closePanelOverlay();
+          clearControlCenterWindow(ticket);
+        });
+        return;
+      }
       if (event && typeof event === "object" && "closeTicket" in event) {
         // This is an explicit close, never a toggle that could reopen another screen.
         if (cancelled || useStore.getState().overlay !== "menu") return;
@@ -1209,9 +1255,24 @@ export function App() {
       guideTicket = payload;
       visibleTicket = closeOnReady = null;
       // Cover Home before a fullscreen game can minimize and expose the main window.
-      const target = !overAster
-        ? await makeControlCenterWindow(payload, () => { if (!cancelled) setControlCenterTarget(undefined); })
-        : undefined;
+      let target: HTMLElement | undefined;
+      if (!overAster) {
+        target = await makeControlCenterWindow(payload, () => {
+          if (cancelled) return;
+          setControlCenterTarget(current => current === target ? undefined : current);
+          // pagehide can beat the native lostTicket event. The child has already been
+          // removed, so a generic release here could dismiss the next Home press.
+          if (visibleTicket === payload && !dashboardOpen.current && !ownsControlCenterWindow(payload)
+              && useStore.getState().overlay === "menu") {
+            visibleTicket = null;
+            closePanelOverlay();
+            void restoreGuide(false, payload).catch(() => {});
+          }
+        }, () => !!target && dashboardOpen.current && promotion.current === target).catch(() => {
+          api.log("warn", "[ui] control center popup unavailable, using the main window");
+          return undefined;
+        });
+      }
       markControlCenterStep(target ? "popup-ready" : "no-popup");
       if (cancelled || guideTicket !== payload || useStore.getState().updating || useStore.getState().emulationLoadingCount || textEntryBlocksHome()) {
         clearControlCenterWindow(payload);
@@ -1220,17 +1281,24 @@ export function App() {
       }
       flushSync(() => {
         setControlCenterTarget(target);
-        closeMusicStage();
         useStore.setState({ overlay: "menu", gameMenu: null, ...(!overAster ? { gameVeil: true } : {}) });
       });
       let presented = target
         ? await invoke<Parameters<typeof controlCenterPresented>[1]>("guide_present", { requestId: payload, detached: true }).catch(() => false)
         : await presentGuide(payload).catch(() => false);
-      if (target && presented) await controlCenterPresented(target, presented);
+      if (target && presented) {
+        await controlCenterPresented(target, presented);
+        // Waiting for the child's viewport can itself end in a close or a switch
+        // to the window manager. Never treat a completed wait as proof of visibility.
+        if (!ownsControlCenterWindow(payload) || dashboardOpen.current || useStore.getState().overlay !== "menu") {
+          if (guideTicket === payload) guideTicket = closeOnReady = null;
+          return;
+        }
+      }
       if (target && !presented && !cancelled && guideTicket === payload && useStore.getState().overlay === "menu") {
         api.log("warn", "[ui] control center trace popup refused by guide_present: falling back inside Aster's window");
         markControlCenterRequest("home-fallback");
-        flushSync(() => { clearControlCenterWindow(); useStore.setState({ gameVeil: true }); });
+        flushSync(() => { clearControlCenterWindow(payload); useStore.setState({ gameVeil: true }); });
         presented = await presentGuide(payload).catch(() => false);
       }
       if (cancelled || guideTicket !== payload) return;
@@ -1240,7 +1308,10 @@ export function App() {
         closeOnReady = null;
         handleHome();
       }
-      if (!presented && useStore.getState().overlay === "menu") useStore.setState({ overlay: null });
+      if (!presented && !dashboardOpen.current && useStore.getState().overlay === "menu") {
+        closePanelOverlay();
+        void restoreGuide(false, payload).catch(() => {});
+      }
     })).then((remove) => { if (cancelled) remove(); else unlisten = remove; }).catch(() => {});
     // Gaming Mode opens on the same Aster animation as any other start: one seamless arrival after sign-in.
     const modeListener = isTauri ? import("@tauri-apps/api/event").then(({ listen }) =>
@@ -1334,6 +1405,8 @@ export function App() {
     setPadLight(accent);
   }, [accent]);
 
+  // Emulator updates run in the background from the start: their RS menu rows follow them from here.
+  useEffect(() => { if (isTauri) void import("./emulatorUpdates").then(({ followEmulatorUpdates }) => followEmulatorUpdates()); }, []);
   // Andrea, 14 Dec: Texture Pack downloads the last session left halfway go on by themselves, once the
   // library is there to say which game each one is for.
   useEffect(() => {
@@ -1351,9 +1424,29 @@ export function App() {
     return () => { void event.then((off) => off(), () => {}); };
   }, []);
 
+  // A headset unplugged or plugged in, a default output changed in Windows: the music mix, the speaker
+  // layout and the soundtrack follow it as they do when the output is picked in Aster.
+  useEffect(() => {
+    if (!isTauri) return;
+    const event = Promise.all([import("@tauri-apps/api/event"), import("./interfaceMusic")]).then(([{ listen }, { AUDIO_ENDPOINT_CHANGE }]) =>
+      listen("aster-audio-endpoint", () => window.dispatchEvent(new Event(AUDIO_ENDPOINT_CHANGE))));
+    return () => { void event.then((off) => off(), () => {}); };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    const event = import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<boolean>("aster:steam-guide-conflict", ({ payload }) => {
+        toast({ key: payload
+          ? "If Home opens Steam, turn off “Guide button focuses Steam” in Steam › Settings › Controller."
+          : "Steam took focus when you pressed Home. You can change the Home shortcut in Aster › Settings › System." }, "warn");
+      }));
+    return () => { void event.then((off) => off(), () => {}); };
+  }, []);
+
   const viewActive =!detailsId && !overlay && !musicFullscreen && !menuGame && !youtubeInFront;
   useFocusedTileAccent(view, viewActive && ["apps", "music", "spotify", "youtubeMusic", "streaming"].includes(view));
-  const navigationAvailable = loaded && !setup && !launching && !updateShown && !welcomeVisible &&
+  const navigationAvailable = loaded && !setup && !launching && !license.request && !updateShown && !welcomeVisible &&
     !introPlaying && !cinemaPlayerOpen && !newsReaderOpen && !incomingCall && !emulationLoading && !textEntry;
   const shellShortcuts = navigationAvailable && viewActive;
   const guidesReady = shellShortcuts && !dashboard && !navigationOpen && !navigationClosing;
@@ -1364,7 +1457,9 @@ export function App() {
   shellGuideActive.current = shellGuide;
   const controlCenterShortcut = loaded && !setup && !welcomeVisible && !introPlaying && !updateShown && overlay !== "menu" &&
     !shellGuide && !controlCenterGuidePending && !emulationLoading && !textEntry;
-  const guideInputAvailable = loaded && !setup && !welcomeVisible && !introPlaying && !updateShown && !shellGuide && !emulationLoading && !textEntryBlocksHome();
+  // Long Home is the way out of any active screen. Short Home still checks
+  // the current editor, setup step and tutorial before opening the Control Center.
+  const guideInputAvailable = loaded && !welcomeVisible && !introPlaying && !updateShown;
   const mainSurface = useRef<HTMLDivElement>(null);
   const bootSurfaceReady = welcomePhase === "finished" && !startupError && !updateShown && !launching && !ambient &&
     (setup ? overlay !== "menu" : navigationAvailable && viewActive);
@@ -1372,8 +1467,15 @@ export function App() {
     : startupError ? "boot-error" : bootSurfaceReady ? setupStep ?? view : null;
   useShellBootUsable(startupSurface === "boot-error" ? welcomeSurface : mainSurface, startupSurface);
   useEffect(() => {
-    if (isTauri) void invoke("guide_set_input_available", { available: guideInputAvailable }).catch(() => {});
-  }, [guideInputAvailable]);
+    configureHomeShortcut(prefs?.homeShortcut);
+    if (isTauri) void invoke("guide_set_input_available", {
+      available: guideInputAvailable, homeShortcut: prefs?.homeShortcut ?? 0,
+    }).catch(() => {});
+  }, [guideInputAvailable, prefs?.homeShortcut]);
+  // Item 52: Windows 10 IoT ships with Windows animations off; Aster's screens always animate (motion.rs).
+  useEffect(() => {
+    if (isTauri) void invoke("set_interface_motion").catch(() => {});
+  }, []);
 
   const openNavigation = () => {
     if (!navigationAvailable || navigationOpen || navigationClosing) return;
@@ -1399,7 +1501,7 @@ export function App() {
     }
     useStore.setState({
       ...(section === "settings" ? {} : { view: section }),
-      overlay: null, gameMenu: null, installAsk: null, cancelAsk: null, youtubeSiteOpen: false,
+      overlay: null, gameMenu: null, installAsk: null, cancelAsk: null, accountAsk: null, youtubeSiteOpen: false,
       detailsId: null, detailsBackToSearch: false, resumeSearch: false, mediaFromHome: false, mediaFolderId: null,
     });
     if (section === "settings") openAsterSettings();
@@ -1413,9 +1515,6 @@ export function App() {
   useEffect(() => {
     if (!navigationAvailable && navigationOnScreen.current) void waitForNavigation();
   }, [navigationAvailable, waitForNavigation]);
-  useEffect(() => useNotifications.subscribe((state, previous) => {
-    if (state.banners.some((banner) => !previous.banners.some((entry) => entry.id === banner.id))) void waitForNavigation();
-  }), [waitForNavigation]);
   useEffect(() => {
     if (!navigationOpen) return;
     const selector = ".aster-inline-keyboard, .aster-text-prompt";
@@ -1469,13 +1568,15 @@ export function App() {
   }, Layer.shortcuts, shellShortcuts && !navigationOpen);
   // The screensaver shows its games the way the Home does, whatever tab or page it came up over.
   const bgMode = ambient ? "home" : detailsId ? "page" : view === "home" || view === "apps" || view === "tonight" ? "home" : "dim";
-  const pageSuspended = dashboardPresent || overlay === "menu";
+  const panelOpen = dashboardPresent || overlay === "menu";
+  const pageSuspended = panelOpen || !!license.request;
   const sceneFrame = dashboard ? asterDashboardFrame : null;
   const sceneTransform = sceneFrame ? `translate(${sceneFrame.left}px, ${sceneFrame.top}px) scale(${
     sceneFrame.width / Math.max(1, window.innerWidth)}, ${sceneFrame.height / Math.max(1, window.innerHeight)})` : undefined;
 
   return (
     <MotionConfig reducedMotion="user">
+    {isTauri && (prefs?.keepAwakeForDownloads ?? prefs?.keepAwakeForSteamDownloads) !== false && <DownloadActivity />}
     {/* After setup's last A neither starts until the Home has composed itself (homeIntro.ts); then they fade in. */}
     <GameTheme blocked={welcomeVisible || youtubeInFront} callHold={discordMusicHold} />
     <InterfaceMusic blocked={cinemaPlayerOpen || welcomeVisible || youtubeInFront || !!launching || updateShown} idle={idle} callHold={discordMusicHold} />
@@ -1490,7 +1591,8 @@ export function App() {
         navigationOpen={navigationAvailable && navigationOpen} navigationClosing={navigationClosing} selection={selectedSection.current} openNavigation={openNavigation}
         closeNavigation={closeNavigation} selectSection={selectSection} navigationExit={navigationExit} />
       <RetainedTab selected={view === "home"}>
-        <HomeTab active={viewActive && view === "home"} />
+        <HomeTab active={viewActive && view === "home"}
+          measureMotion={view === "home" && guidesReady && !shellGuide && !pageSuspended && !ambient && !idle && !gameVeil} />
       </RetainedTab>
       <RetainedTab selected={view === "apps"} warm={warm.has("apps")}>
         <AppsTab active={viewActive && view === "apps"} />
@@ -1525,7 +1627,9 @@ export function App() {
       <OnDemandView keepAlive warm={warm.has("spotify")} selected={view === "spotify"} homeLoader="spotify" loaderActive={viewActive}>
         {(selected, setWaiting) => <SpotifyTab active={viewActive && selected} setHomeWaiting={setWaiting} />}
       </OnDemandView>
-      <OnDemandView keepAlive warm={warm.has("youtubeMusic")} selected={view === "youtubeMusic"}>{(selected) => <YouTubeMusicTab active={viewActive && selected} />}</OnDemandView>
+      <OnDemandView keepAlive warm={warm.has("youtubeMusic")} selected={view === "youtubeMusic"} homeLoader="spotify" loaderActive={viewActive}>
+        {(selected, setWaiting) => <YouTubeMusicTab active={viewActive && selected} setHomeWaiting={setWaiting} />}
+      </OnDemandView>
       <OnDemandView keepAlive warm={warm.has("streaming")} selected={view === "streaming"} homeLoader="default" loaderActive={viewActive}>
         {(selected, setWaiting) => <StreamingTab active={viewActive && selected} setHomeWaiting={setWaiting} />}
       </OnDemandView>
@@ -1533,7 +1637,7 @@ export function App() {
       <AnimatePresence>{!setup && detailsId && <Page key="details-page" />}</AnimatePresence>
       </div>
       </SuspendedSurface.Provider>
-      <Menu target={dashboard ? undefined : controlCenterTarget} hidden={dashboard && !centerOverDashboard} onPanelExited={panelExited} />
+      <Menu target={dashboard && !holdingCenter ? undefined : controlCenterTarget} hidden={dashboard && !holdingCenter && !centerOverDashboard} onPanelExited={panelExited} />
       <AnimatePresence onExitComplete={() => { if (!dashboardOpen.current) setDashboardPresent(false); }}>{dashboard && <WindowDashboard key="window-dashboard" ready={dashboardReady} {...dashboardEntry} covered={centerOverDashboard || uncovering}
         panelClosing={uncovering && !centerOverDashboard && !returningPanel.current}
         returnAfterPanel={returnAfterPanel} onPanelReturnDone={resetPanelReturn}
@@ -1552,20 +1656,26 @@ export function App() {
       <Suspense fallback={null}><AnimatePresence>{!setup && musicFullscreen && <MusicStageHost key="music-stage" />}</AnimatePresence></Suspense>
       </SuspendedSurface.Provider>
       <LaunchOverlay />
+      <SaveConflictSheet />
+      {license.request && <SteamLicense key={license.request.ticket} {...license} paused={panelOpen} />}
       {/* E25: the window manager has its own opaque canvas. The sheet (z 57) over it (z 40) hid Aster's card, the
           title and the options, while Windows still drew the previews above everything. */}
       <div className={`game-veil${gameVeil && !launching && !dashboard ? " is-on" : ""}${launching ? " is-cut" : ""}`} aria-hidden="true" />
       <SuspendedSurface.Provider value={pageSuspended}>
-      {!setup && <GameRenamePrompt />}
       {!setup && <CancelPrompt />}
+      {!setup && <StoreAccountPrompt />}
       <Setup paused={overlay === "menu"} />
       <UpdateOffer />
       <NewConsoleOffer />
-      <XemuFirstRun />
+      <XboxSavesNotice ready={ambientReady && !setup} />
+      <SetupPadPermission />
+      <SteamQrOffer ready={ambientReady && !setup} />
+      <XboxSignInOffer ready={ambientReady && !setup} />
+      <PadShortcutsNote ready={ambientReady && !setup} />
       <UpdateScreen />
       {ambient && <AmbientCaption weather={weather} />}
       </SuspendedSurface.Provider>
-      <Toasts target={controlCenterTarget} inControlCenter={overlay === "menu"} onIncomingCall={waitForNavigation} onCallPresence={setIncomingCall}
+      <Toasts target={controlCenterTarget} aboveNavigation={navigationOpen || navigationClosing} inControlCenter={overlay === "menu"} onIncomingCall={waitForNavigation} onCallPresence={setIncomingCall}
         canAnswerCall={!navigationOpen && !navigationClosing}
         onRenderedNoticesChange={dashboard && youtubeDashboardFrame ? setRenderedNotices : undefined} />
       {youtubeSiteOpen && <YouTubeSite suspended={youtubeSuspended} preview={youtubePreview} />}
@@ -1573,7 +1683,8 @@ export function App() {
       {controlCenterGuideVisible && <ControlCenterFirstVisit />}
       {windowDashboardGuideVisible && <WindowDashboardFirstVisit />}
       {/* Andrea, 10 Dec (E24): no «Control Center» hint over the launch window. */}
-      {!showingLaunch && youtubeSuspended && !navigationOpen && !navigationClosing && !shellGuide && <HintBar shellShortcuts={shellShortcuts}
+      {(!showingLaunch || dashboard) && !(controlCenterTarget && gameVeil && !dashboard && !launching) &&
+        youtubeSuspended && !navigationOpen && !navigationClosing && !shellGuide && <HintBar shellShortcuts={shellShortcuts}
         navigationShortcut={navigationAvailable} controlCenterShortcut={controlCenterShortcut} />}
       </SectionRibbonProvider></ShellGuideContext.Provider></Boundary>
     </div>

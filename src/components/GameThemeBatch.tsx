@@ -1,10 +1,12 @@
 import { useLayoutEffect, useState } from "react";
-import { isTauri } from "../api";
+import { api, isTauri } from "../api";
+import { justInstalled } from "../autoGameThemes";
 import { downloadYouTubeAudio, onThemeDownloadProgress, type YouTubeResult } from "../asterApi";
 import { searchCurtainSoundbites, downloadCurtainSoundbite } from "../curtainMediaApi";
 import { cancelBatch, enqueueBatch, hideBatch, isBatchPending, queuedDescription, showBatch, updateBatch, useBatchQueue, type Batch } from "../backgroundBatches";
 import { assignMissingGameTheme, persistGameMedia, rememberStream, resolveGameAudioSrc, verifyAudioSource, withThemeDownload, youtubeVideoId, type GameTrack } from "../gameMedia";
 import { findGameThemes, knownThemeMiss, rankGameThemes, rememberThemeMiss } from "../gameThemeBatch";
+import { carriesFailure } from "../failureCodes";
 import { errorText, t } from "../i18n";
 import { useStore } from "../store";
 import type { Game } from "../types";
@@ -25,7 +27,14 @@ type Scope = "installed" | "all";
 const visibleGame = (game: Game) => !game.hidden && game.kind !== "app";
 const lastScope: Partial<Record<Delivery, Scope>> = {};
 const liveGames = (scope: Scope = "all") => useStore.getState().games.filter(game => visibleGame(game) && (scope === "all" || game.installed));
-const themesLimited = (error: unknown) => String(error).includes("YouTube is limiting requests.") || /iiDB (API key|request limit)/i.test(String(error));
+const themesLimited = (error: unknown) => (["youtube.rate_limited", "iidb.key_required", "iidb.key_invalid", "iidb.rate_limited"] as const)
+  .some((code) => carriesFailure(error, code));
+/** Andrea, 19 Dec: the log showed 45 themes in a row refused with «Sign in to confirm you're not a bot», one every
+ *  two seconds. YouTube asks that of a single video now and then, but once it asks of every video it is the
+ *  connection being checked, and every further request only makes the check stricter. After a few refusals in a
+ *  row the batch stops, the games left stay to retry, as with the request limit. */
+const verificationRequired = (error: unknown) => carriesFailure(error, "youtube.verification");
+const VERIFICATION_STOP = 3;
 function hasAsset(id: string, delivery: Delivery) {
   const media = useStore.getState().settings?.aster?.gameMedia?.[id];
   if (delivery === "soundbite") return !!media?.curtain?.track;
@@ -103,13 +112,15 @@ function changeEntry(delivery: Delivery, id: string, patch: Partial<Entry>) {
   }));
 }
 
-/** `fresh` asks the service again for the games it had nothing for: «Retry» does, an automatic pass does not. */
-export function startGameThemeBatch(delivery: Delivery, scope: Scope, origin?: ActivityOrigin, fresh = false) {
+/** `fresh` asks the service again for the games it had nothing for: «Retry» does, an automatic pass does not.
+ *  `only`: the games just installed, looked after in the background and without a notice. */
+export function startGameThemeBatch(delivery: Delivery, scope: Scope, origin?: ActivityOrigin, fresh = false, only?: readonly string[]) {
   const id = ids[delivery];
   lastScope[delivery] = scope;
   enqueueBatch<Entry[]>(id, gameThemeBatchTitle[delivery], [], async ({ signal, update }) => {
     if (!isTauri) throw new Error("Theme downloads are available in the desktop app");
-    const games = liveGames(scope);
+    const games = liveGames(scope).filter(g => !only || only.includes(g.id));
+    if (only) update({ onComplete: () => {} });
     const queue: Entry[] = games.filter(g => !hasAsset(g.id, delivery)).map(({ id, name }) => ({ id, name, status: "queued" }));
     update({ data: queue, done: 0, total: queue.length });
     const titles = liveGames().map(g => g.name);
@@ -168,6 +179,7 @@ export function startGameThemeBatch(delivery: Delivery, scope: Scope, origin?: A
         else void found.catch(() => undefined);
       }
     };
+    let refusedInRow = 0;
     try {
       for (const [position, entry] of queue.entries()) {
         if (signal.aborted) break;
@@ -199,21 +211,48 @@ export function startGameThemeBatch(delivery: Delivery, scope: Scope, origin?: A
             return { src: path, folder, title, kind: "local", loop: true, downloaded: true };
           });
           if (applied === undefined || signal.aborted) break;
+          refusedInRow = 0;
           change({ status: applied ? "applied" : "skipped" });
         } catch (error) {
           if (signal.aborted) break;
           change({ status: "failed", reason: errorText(error) });
           // The service limit applies to the whole batch. Keep later items available for retry.
           if (themesLimited(error)) break;
+          refusedInRow = verificationRequired(error) ? refusedInRow + 1 : 0;
+          if (refusedInRow >= VERIFICATION_STOP) break;
         } finally {
           update({ done: ++index });
         }
       }
       const entries = useBatchQueue.getState().jobs[id]!.data as Entry[];
       update({ detail: summary(entries) });
+      if (only && !signal.aborted) {
+        void api.log("info", `game themes after installation: ${entries.map(e => `${e.id} ${e.status}${e.reason ? ` (${e.reason})` : ""}`).join(", ") || "nothing missing"}`);
+        return "complete";
+      }
       return signal.aborted ? "cancelled" : entries.some(e => e.status === "failed") ? "warning" : "complete";
     } finally { off?.(); clearDownload(); }
-  }, origin);
+  }, origin, only && { background: true });
+}
+
+/** Settings › Game themes › «Download themes for new games». One pass at a time: a game installed while themes are
+ *  being downloaded waits for its own. */
+export function watchInstalledGameThemes() {
+  const waiting = new Set<string>();
+  const start = () => {
+    if (!waiting.size || isBatchPending(useBatchQueue.getState().jobs.gameThemesDownload?.phase)) return;
+    const games = [...waiting];
+    waiting.clear();
+    startGameThemeBatch("download", "installed", undefined, false, games);
+  };
+  const offGames = useStore.subscribe((state, previous) => {
+    if (state.games === previous.games || !state.settings?.aster?.gameThemeAfterInstall) return;
+    for (const id of justInstalled(previous.games, state.games, Date.now() / 1000)) waiting.add(id);
+    start();
+  });
+  // The queue frees the finished job right after saying so.
+  const offQueue = useBatchQueue.subscribe(() => { if (waiting.size) window.setTimeout(start, 0); });
+  return () => { offGames(); offQueue(); };
 }
 
 export function GameThemeBatch({ onClose, delivery, ask, origin }: {

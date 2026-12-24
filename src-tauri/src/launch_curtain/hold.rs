@@ -17,23 +17,46 @@ static BACK: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct BackSample {
     pad: Option<u32>,
     sequence: u32,
+    setup_press: bool,
 }
 
 impl BackSample {
     pub(crate) fn update(&mut self, read: impl FnOnce() -> Option<u32>) {
-        if WATCH.load(Ordering::Acquire) == 0 {
+        let ticket = WATCH.load(Ordering::Acquire);
+        if ticket == 0 {
             if self.pad.take().is_some() { BACK.store(0, Ordering::Release); }
             return;
         }
         let now = crate::guide::uptime_ms() as u32;
-        let pad = read();
+        let stamp = self.sample(read(), now, || setup_owns_back(ticket));
+        BACK.store(stamp, Ordering::Release);
+    }
+
+    fn sample(&mut self, pad: Option<u32>, now: u32, owns_back: impl FnOnce() -> bool) -> u64 {
         if self.pad != pad {
             self.sequence = self.sequence.wrapping_add(1).max(1);
             self.pad = pad;
+            // SDL samples Back before the controller sends Escape. The page can
+            // close before the hold timer wakes, so keep its press until release.
+            self.setup_press = pad.is_some() && owns_back();
         }
-        let stamp = if pad.is_some() { (u64::from(self.sequence) << 32) | u64::from(now) } else { 0 };
-        BACK.store(stamp, Ordering::Release);
+        if self.setup_press || pad.is_none() { return 0; }
+        (u64::from(self.sequence) << 32) | u64::from(now)
     }
+}
+
+fn setup_owns_back(ticket: u64) -> bool {
+    use crate::app_controller::Scope;
+    let front = unsafe { super::GetForegroundWindow() };
+    let current = || ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .filter(|r| r.serial == ticket && r.cover && !r.revealed)
+        .and_then(|r| r.configuration).filter(|c| c.handle == front as isize);
+    let Some(setup) = current() else { return false; };
+    // The controller checks the launch window, process birth and input access.
+    // Elevated pages without active assistance still need the hold gesture.
+    super::configuration_navigation_window(front)
+        && matches!(Scope::configuration(front), Scope::LaunchConfiguration | Scope::AssistedSetup)
+        && current() == Some(setup) && unsafe { super::GetForegroundWindow() } == front
 }
 
 fn fresh(stamp: u64, now: u32) -> Option<u32> {
@@ -104,10 +127,21 @@ impl Timing {
         }
         tauri::async_runtime::spawn(async move {
             let mut timer = Timer::default();
+            let mut wait_for_release = false;
             while WATCH.load(Ordering::Acquire) == ticket && visible(ticket, false) {
                 let esc = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) } < 0;
                 let pad = fresh(BACK.load(Ordering::Acquire), crate::guide::uptime_ms() as u32);
-                if let Some(signal) = timer.tick(Instant::now(), esc, pad) {
+                // Back belongs to the panel until the physical key is released. A held
+                // press used to leave Window Management must never dismiss the game.
+                wait_for_release = crate::guide::presented() || wait_for_release && (esc || pad.is_some());
+                let signal = if wait_for_release {
+                    let reset = timer.held.is_some();
+                    timer = Timer::default();
+                    reset.then_some("reset")
+                } else {
+                    timer.tick(Instant::now(), esc, pad)
+                };
+                if let Some(signal) = signal {
                     if signal == "dismiss" && !visible(ticket, true) { break; }
                     let credit = timer.held.map_or(0, |(_, start)| start.elapsed().as_millis() as u64);
                     if channel.send((signal.to_owned(), credit)).is_err() || signal == "dismiss" { break; }
@@ -122,6 +156,37 @@ impl Timing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closing_a_setup_never_transfers_its_back_press_to_the_cover() {
+        let start = Instant::now();
+        let mut sample = BackSample::default();
+        let mut timer = Timer::default();
+        assert_eq!(sample.sample(None, 0, || panic!("idle")), 0);
+        assert_eq!(sample.sample(Some(7), 1, || true), 0);
+        for ms in [12, 120, 2001, 4000] {
+            let pad = fresh(sample.sample(Some(7), ms, || panic!("already routed")), ms);
+            assert_eq!(pad, None);
+            assert_eq!(timer.tick(start + Duration::from_millis(ms.into()), false, pad), None);
+        }
+        assert_eq!(sample.sample(None, 4012, || panic!("release")), 0);
+        let press = fresh(sample.sample(Some(7), 4024, || false), 4024);
+        assert_eq!(timer.tick(start + HOLD * 3, false, press), Some("pad"));
+        let held = fresh(sample.sample(Some(7), 6024, || panic!("held")), 6024);
+        assert_eq!(timer.tick(start + HOLD * 4, false, held), Some("dismiss"));
+    }
+
+    #[test]
+    fn a_setup_press_leaves_keyboard_escape_and_another_pad_independent() {
+        let mut sample = BackSample::default();
+        let start = Instant::now();
+        let mut timer = Timer::default();
+        let pad = fresh(sample.sample(Some(4), 10, || true), 10);
+        assert_eq!(timer.tick(start, true, pad), Some("keys"));
+        let pad = fresh(sample.sample(Some(4), 2010, || panic!("held")), 2010);
+        assert_eq!(timer.tick(start + HOLD, true, pad), Some("dismiss"));
+        assert!(fresh(sample.sample(Some(5), 2020, || false), 2020).is_some());
+    }
+
     #[test]
     fn a_fully_retracted_hold_restarts_from_zero() {
         let start = Instant::now();

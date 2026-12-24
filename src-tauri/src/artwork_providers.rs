@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
+use crate::failure::{Code, Failure};
 use crate::store::{secret, AppState};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -189,8 +190,9 @@ fn candidate(raw: &str, thumb: Option<&str>, image_hosts: &[&str], width: Option
         content_kind: if screenshot { "screenshot" } else { "artwork" }, label: label.into() })
 }
 
-async fn read(mut response: reqwest::Response, limit: usize, partial: bool) -> Result<Vec<u8>, String> {
-    if !response.status().is_success() { return Err(format!("HTTP {}", response.status().as_u16())); }
+async fn read(mut response: reqwest::Response, limit: usize, partial: bool) -> Result<Vec<u8>, Failure> {
+    let status = response.status().as_u16();
+    if !response.status().is_success() { return Err(Failure::new(Code::ArtworkHttp, format!("HTTP {status}")).with_http(status)); }
     if !partial && response.content_length().is_some_and(|size| size > limit as u64) { return Err(UNAVAILABLE.into()); }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
@@ -215,7 +217,7 @@ async fn fetch(request: RequestBuilder) -> Result<Value, String> {
     Ok(value)
 }
 
-async fn page(request: RequestBuilder) -> Result<Option<String>, String> {
+async fn page(request: RequestBuilder) -> Result<Option<String>, Failure> {
     let response = crate::art::send_art_read(request).await.map_err(|_| UNAVAILABLE)?;
     if response.status() == reqwest::StatusCode::NOT_FOUND { return Ok(None); }
     let body = read(response, MAX_BODY, false).await?;
@@ -1178,7 +1180,7 @@ fn nintendo_choices(markup: &str, game: &ProviderGame, kind: Kind) -> Vec<Provid
     found
 }
 
-async fn nintendo(http: &Client, query: &str, selected: Option<&str>) -> Result<Vec<(ProviderGame, String)>, String> {
+async fn nintendo(http: &Client, query: &str, selected: Option<&str>) -> Result<Vec<(ProviderGame, String)>, Failure> {
     let id = slug(query);
     let ids = if let Some(value) = selected {
         vec![provider_id(value).ok_or("Unknown artwork game")?.to_owned()]
@@ -1202,7 +1204,7 @@ async fn nintendo(http: &Client, query: &str, selected: Option<&str>) -> Result<
             release_year(&Value::String(raw.to_owned()))
         });
         let game = ProviderGame { platform: None, id, title: name.into(), release_year, page_url: Some(href) };
-        Ok::<_, String>(Some((game, markup)))
+        Ok::<_, Failure>(Some((game, markup)))
     });
     let mut found = Vec::new();
     let mut error = None;
@@ -1315,8 +1317,8 @@ pub(crate) async fn batch_urls(http: &Client, state: &AppState, provider: &str, 
             Ok(hits) => hits,
             // Nintendo US serves a generic HTTP 406 for unknown product slugs.
             // Only the independent, successful catalog lookup establishes no match.
-            Err(reason) if reason == "HTTP 406" && catalog.is_ok() => return Ok(vec![]),
-            Err(reason) => return Err(reason),
+            Err(reason) if reason.http == Some(406) && catalog.is_ok() => return Ok(vec![]),
+            Err(reason) => return Err(reason.into()),
         };
         if hits.is_empty() { catalog?; }
         let Some(idx) = crate::art_match::unique(&hits, |(game,_)| Some((crate::art_match::score(title, &game.title),game.id.clone()))) else {return Ok(vec![])};

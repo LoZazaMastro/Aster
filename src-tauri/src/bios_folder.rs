@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::store::AppState;
+use crate::retrobios::catalog;
 
 const ARCHIVE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const UNPACKED_LIMIT: u64 = 6 * 1024 * 1024 * 1024;
@@ -36,8 +37,9 @@ pub struct EmulatorReport {
     found: Vec<String>,
     missing: Vec<String>,
     required_missing: bool,
-    download_file: Option<&'static str>,
-    download_state: Option<&'static str>,
+    downloads: std::collections::BTreeMap<String, &'static str>,
+    #[serde(skip)]
+    local_only: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Serialize, PartialEq, Eq)]
@@ -281,7 +283,7 @@ fn place(source: &Path, target: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-fn publish_bios(target: &Path, bytes: &[u8], check: impl FnOnce() -> io::Result<bool>) -> io::Result<()> {
+pub(crate) fn publish_bios(target: &Path, bytes: &[u8], check: impl FnOnce() -> io::Result<bool>) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
     let temporary = target.with_file_name(format!(".aster-bios-{}-{nonce}.tmp", std::process::id()));
@@ -304,12 +306,97 @@ fn version_numbers(text: &str) -> Vec<u32> {
         .max_by_key(|part| part.len()).unwrap_or_default().split('.').filter_map(|part| part.parse().ok()).collect()
 }
 
-/// A Switch firmware: a folder holding the system's `.nca` files (238 for 22.1.0), named after its version.
+// Shape check only. Eden validates package contents. Keep the existing size threshold
+// for unmarked sets and never replace them on the strength of a file count.
+const EDEN_MIN_FILES: usize = 80;
+
+#[derive(Default)]
+struct EdenInventory {
+    files: Vec<PathBuf>,
+    label: Option<String>,
+    other_entries: bool,
+}
+
+impl EdenInventory {
+    fn ready(&self) -> bool { self.files.len() >= EDEN_MIN_FILES }
+
+    fn accepts(&self, label: &str) -> bool {
+        if self.other_entries { return false; }
+        if self.files.is_empty() { return true; }
+        self.ready() && self.label.as_deref().is_some_and(|prior| {
+            let current = version_numbers(prior);
+            !current.is_empty() && version_numbers(label) > current
+        })
+    }
+}
+
+// Eden scans registered and 000000XX buckets for 32-digit content IDs. Aster
+// copies flat files only. A local directory-style NCA is never flattened.
+fn eden_inventory(root: &Path) -> io::Result<EdenInventory> {
+    let invalid = || io::Error::other("invalid Eden firmware inventory");
+    let mut result = EdenInventory::default();
+    match fs::symlink_metadata(root) {
+        Ok(meta) if meta.is_dir() && !crate::replaced_media::reparse_point(&meta) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(result),
+        _ => return Err(invalid()),
+    }
+    let mut marker = None;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|s| s.to_str()).ok_or_else(invalid)?.to_ascii_lowercase();
+            let meta = fs::symlink_metadata(&path)?;
+            if crate::replaced_media::reparse_point(&meta) { return Err(invalid()); }
+            if dir == root && name == ".aster-firmware" {
+                if !meta.is_file() || meta.len() > 4096 { return Err(invalid()); }
+                marker = Some(fs::read_to_string(path)?);
+                continue;
+            }
+            if dir == root && meta.is_dir() && name.len() == 8 && name.starts_with("000000")
+                && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                result.other_entries = true;
+                pending.push(path);
+                continue;
+            }
+            let Some(id) = name.strip_suffix(".cnmt.nca").or_else(|| name.strip_suffix(".nca")) else {
+                result.other_entries = true;
+                continue;
+            };
+            if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) || !seen.insert(id.to_owned()) {
+                return Err(invalid());
+            }
+            if meta.is_dir() {
+                result.other_entries = true;
+                let part = fs::symlink_metadata(path.join("00"))?;
+                if !part.is_file() || crate::replaced_media::reparse_point(&part) || part.len() == 0 {
+                    return Err(invalid());
+                }
+            } else if !meta.is_file() || meta.len() == 0 {
+                return Err(invalid());
+            }
+            result.files.push(path);
+        }
+    }
+    if let Some(mark) = marker.filter(|_| !result.files.is_empty()) {
+        let (label, count) = mark.rsplit_once('|').ok_or_else(invalid)?;
+        if count.parse().ok() != Some(result.files.len()) { return Err(invalid()); }
+        result.label = Some(label.to_owned());
+    }
+    Ok(result)
+}
+
+/// Candidate firmware copied from a local folder or a user-selected archive.
 fn switch_firmware(folders: &[PathBuf]) -> Option<(PathBuf, Vec<PathBuf>, String)> {
     folders.iter().filter_map(|folder| {
-        let files: Vec<_> = fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path())
-            .filter(|path| path.is_file() && extension(path) == "nca").collect();
-        if files.len() < 80 { return None; }
+        // Do not mistake a single bucket for its parent set.
+        if folder.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            n.len() == 8 && n.starts_with("000000") && n.bytes().all(|b| b.is_ascii_hexdigit())
+        }) { return None; }
+        let set = eden_inventory(folder).ok()?;
+        if !set.ready() || set.files.iter().any(|path| !path.is_file()) { return None; }
+        let files = set.files;
         let own = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         // An archive unpacked into the cache is named after itself («Firmware 22.1.0.zip»), not its cache key.
         let unpacked_from = folder.ancestors().find(|dir| dir.join(".done").is_file())
@@ -353,34 +440,38 @@ fn eden(executable: &Path, files: &[PathBuf], folders: &[PathBuf]) -> Option<Emu
         }
     }
     let registered = user.join("nand").join("system").join("Contents").join("registered");
-    match switch_firmware(folders) {
-        Some((_, ncas, label)) => {
-            let mark = registered.join(".aster-firmware");
-            let wanted = format!("{label}|{}", ncas.len());
-            if fs::read_to_string(&mark).ok().as_deref() != Some(wanted.as_str()) {
-                match install_switch_firmware(&registered, &ncas, &wanted) {
-                    Ok(()) => { report.copied = true; crate::log::info(&format!("bios folder: Switch firmware {label} installed for Eden")); }
-                    Err(error) => {
-                        crate::log::warn(&format!("bios folder: Switch firmware for Eden: {error}"));
-                        if !fs::read_dir(&registered).is_ok_and(|entries| entries.flatten().any(|entry| extension(&entry.path()) == "nca")) {
-                            report.required_missing = true;
-                            report.missing.push("Switch firmware".into());
-                        }
-                        return Some(report);
-                    }
+    let mut inventory = eden_inventory(&registered);
+    if let Some((_, ncas, label)) = switch_firmware(folders) {
+        if inventory.as_ref().is_ok_and(|set| set.accepts(&label)) {
+            match install_switch_firmware(&registered, &ncas, &label) {
+                Ok(()) => {
+                    report.copied = true;
+                    crate::log::info(&format!("bios folder: Switch firmware {label} installed for Eden"));
                 }
+                Err(error) => crate::log::warn(&format!("bios folder: Switch firmware for Eden: {error}")),
             }
-            let version = version_numbers(&label).iter().map(u32::to_string).collect::<Vec<_>>().join(".");
+            inventory = eden_inventory(&registered);
+        }
+    }
+    if !inventory.as_ref().is_ok_and(|set| set.files.is_empty() && !set.other_entries) {
+        report.local_only.insert("Switch firmware".into());
+    }
+    match inventory {
+        Ok(set) if set.ready() => {
+            let version = version_numbers(set.label.as_deref().unwrap_or_default())
+                .iter().map(u32::to_string).collect::<Vec<_>>().join(".");
             report.found.push(if version.is_empty() { "Switch firmware".into() } else { format!("Switch firmware {version}") });
         }
-        None if fs::read_dir(&registered).is_ok_and(|mut entries| entries.next().is_some()) => report.found.push("Switch firmware".into()),
-        None => { report.required_missing = true; report.missing.push("Switch firmware".into()); }
+        _ => {
+            report.required_missing = true;
+            report.missing.push("Switch firmware".into());
+        }
     }
     Some(report)
 }
 
 /// Prepare the replacement beside Eden's active firmware and retain the prior directory.
-fn install_switch_firmware(registered: &Path, ncas: &[PathBuf], mark: &str) -> io::Result<()> {
+fn install_switch_firmware(registered: &Path, ncas: &[PathBuf], label: &str) -> io::Result<()> {
     let parent = registered.parent().ok_or_else(|| io::Error::other("invalid Eden firmware directory"))?;
     fs::create_dir_all(parent)?;
     let mut nonce = [0; 8];
@@ -400,7 +491,10 @@ fn install_switch_firmware(registered: &Path, ncas: &[PathBuf], mark: &str) -> i
                 return Err(io::Error::other("incomplete NCA copy"));
             }
         }
-        fs::write(staging.join(".aster-firmware"), mark)?;
+        fs::write(staging.join(".aster-firmware"), format!("{label}|{}", ncas.len()))?;
+        if !eden_inventory(&staging)?.ready() || !eden_inventory(registered)?.accepts(label) {
+            return Err(io::Error::other("incomplete or changed Eden firmware"));
+        }
         let had_firmware = match fs::symlink_metadata(registered) {
             Ok(metadata) if metadata.is_dir() && !crate::replaced_media::reparse_point(&metadata) => {
                 fs::rename(registered, &previous)?;
@@ -558,13 +652,95 @@ fn vita3k(executable: &Path, files: &[PathBuf]) -> Option<EmulatorReport> {
 impl EmulatorReport {
     fn new(preset: &str) -> Self {
         Self { profile_id: String::new(), preset: preset.into(), name: String::new(), copied: false, pending_emulator: false,
-            found: Vec::new(), missing: Vec::new(), required_missing: false, download_file: None, download_state: None }
+            found: Vec::new(), missing: Vec::new(), required_missing: false, downloads: Default::default(), local_only: Default::default() }
     }
 }
 
 fn official_folder() -> PathBuf { crate::paths::get().cache().join("bios-official") }
 
-fn sweep_now(settings: &crate::store::Settings, profile_ids: Option<&[String]>) -> Report {
+// Snapshot explicit .scummvm bindings alongside settings. Never read a game
+// directory under the user lock, or infer a game from its display title.
+type ScummGames = Vec<(String, PathBuf, bool)>;
+
+fn snapshot(app: &AppHandle) -> (crate::store::Settings, ScummGames) {
+    let state = app.state::<AppState>();
+    let user = state.user.lock().unwrap();
+    let games = user.custom.iter().filter_map(|game| {
+        let file = Path::new(game.rom_path.as_deref()?);
+        if !game.id.starts_with("emu-") || !file.extension()?.eq_ignore_ascii_case("scummvm") { return None; }
+        let cjk = catalog::scummvm::cjk_title(&game.name)
+            || file.file_stem().and_then(|stem| stem.to_str()).is_some_and(catalog::scummvm::cjk_title);
+        Some((game.emulator_profile.clone()?, file.to_owned(), cjk))
+    }).collect();
+    (user.settings.clone(), games)
+}
+
+fn needs_sky_data(path: &Path) -> bool {
+    use crate::emulators::rom_discovery::{network_rom_path, plain_path};
+    let Some(folder) = path.parent() else { return false; };
+    if !path.is_absolute() || network_rom_path(path) || !path.ancestors().all(plain_path)
+        || !path.is_file() || extension(path) != "scummvm"
+        || !matches!(folder.join("sky.cpt").try_exists(), Ok(false))
+        || !["sky.dsk", "sky.dnr"].iter().all(|name| folder.join(name).is_file()) { return false; }
+    let mut line = String::new();
+    if !fs::File::open(path).and_then(|f| f.take(401).read_to_string(&mut line)).is_ok_and(|n| n <= 400) {
+        return false;
+    }
+    matches!(line.lines().next().unwrap_or_default().trim().to_ascii_lowercase().as_str(), "sky" | "sky:sky")
+}
+
+fn scummvm_data(target: &crate::emulators::BiosTarget, language: &str, games: &ScummGames,
+    files: &[PathBuf], downloads: &Downloads, report: &mut Option<EmulatorReport>) {
+    use crate::emulators::rom_discovery::plain_path;
+    use catalog::scummvm::{self, Status};
+    let Some(system) = crate::emulator_bios::scummvm_system(target) else { return; };
+    // Theme and translation formats vary with the core version. Check the managed
+    // DLL on both passes, including after any asynchronous downloads.
+    if target.core.as_deref().is_some_and(|core| scummvm::compatible(Path::new(core))) {
+        let cjk = scummvm::cjk_language(language) || games.iter().any(|(id, _, cjk)| id == &target.id && *cjk);
+        let row = report.get_or_insert_with(|| EmulatorReport::new("retroarch"));
+        for key in [scummvm::COMMON, scummvm::CJK] {
+            if key == scummvm::CJK && !cjk { continue; }
+            let paths = downloads.jobs.get(&(target.preset.clone(), key.to_owned()))
+                .filter(|job| job.profiles.contains(&target.id))
+                .and_then(|job| job.result.as_ref()?.as_ref().ok());
+            match scummvm::prepare(&system, key, paths.map(Vec::as_slice)) {
+                Status::Present => row.found.push(key.into()),
+                Status::Added => { row.copied = true; row.found.push(key.into()); }
+                Status::Missing => row.missing.push(key.into()),
+                Status::Protected => { row.local_only.insert(key.into()); row.missing.push(key.into()); }
+            }
+        }
+    }
+    if !games.iter().any(|(id, path, _)| id == &target.id && needs_sky_data(path)) { return; }
+    if !matches!(fs::symlink_metadata(&system), Err(ref e) if e.kind() == io::ErrorKind::NotFound)
+        && (!plain_path(&system) || !system.is_dir()) { return; }
+    let file = system.join("sky.cpt");
+    let row = report.get_or_insert_with(|| EmulatorReport::new("retroarch"));
+    if !matches!(fs::symlink_metadata(&file), Err(ref e) if e.kind() == io::ErrorKind::NotFound) {
+        if catalog::sky_bytes(&file).is_some() { row.found.push("sky.cpt".into()); }
+        else {
+            row.local_only.insert("sky.cpt".into());
+            row.missing.push("sky.cpt".into());
+        }
+        return;
+    }
+    let bytes = files.iter().filter(|f| f.file_name().is_some_and(|name| name.eq_ignore_ascii_case("sky.cpt")))
+        .find_map(|f| catalog::sky_bytes(f));
+    if let Some(bytes) = bytes {
+        let safe = || system.ancestors().all(plain_path) && system.is_dir();
+        if (system.is_dir() || fs::create_dir(&system).is_ok()) && safe()
+            && publish_bios(&file, &bytes, || if safe() { Ok(false) } else { Err(io::ErrorKind::InvalidInput.into()) }).is_ok() {
+            row.copied = true;
+            row.found.push("sky.cpt".into());
+            return;
+        }
+    }
+    // This game needs engine data, not a mandatory BIOS for every ScummVM title.
+    row.missing.push("sky.cpt".into());
+}
+
+fn sweep_now(settings: &crate::store::Settings, games: &ScummGames, profile_ids: Option<&[String]>, downloads: &Downloads) -> Report {
     let inbox = location(settings);
     let targets = crate::emulators::bios_targets_for(settings, profile_ids, true);
     if targets.is_empty() { return Report { folder: inbox.to_string_lossy().into_owned(), emulators: Vec::new() }; }
@@ -579,24 +755,27 @@ fn sweep_now(settings: &crate::store::Settings, profile_ids: Option<&[String]>) 
     for target in targets {
         let executable = Path::new(&target.executable);
         let mut target_folders = folders.clone();
+        let mut target_files = files.clone();
+        downloads.sources(&target.preset, &target.id, &mut target_files, &mut target_folders);
         for package in crate::retrobios::PACKAGES.iter().filter(|package| package.preset == target.preset) {
             if let Some(path) = crate::retrobios::package_path(&official_folder(), package) {
-                if let Some(parent) = path.parent() { target_folders.push(parent.to_path_buf()); }
+                target_folders.push(path);
             }
         }
-        let report = match target.preset.as_str() {
-            "eden" => eden(executable, &files, &folders),
-            "mednafen" => mednafen(executable, &files),
-            "cemu" => cemu(executable, &files),
-            "azahar" => azahar(executable, &files),
-            "vita3k" => vita3k(executable, &files),
+        let mut report = match target.preset.as_str() {
+            "eden" => eden(executable, &target_files, &target_folders),
+            "mednafen" => mednafen(executable, &target_files),
+            "cemu" => cemu(executable, &target_files),
+            "azahar" => azahar(executable, &target_files),
+            "vita3k" => vita3k(executable, &target_files),
             preset => crate::emulator_bios::import_from_folders(preset, &target.executable, target.bios_folder.as_deref(),
-                &target.arguments, &inbox, &target_folders, &files).map(|outcome| EmulatorReport {
+                &target.arguments, target.platform.as_deref(), target.core.as_deref(), &inbox, &target_folders, &target_files).map(|outcome| EmulatorReport {
                     profile_id: String::new(), preset: preset.into(), name: String::new(), copied: outcome.copied, pending_emulator: outcome.pending_emulator,
                     found: outcome.found, missing: outcome.missing, required_missing: outcome.required_missing,
-                    download_file: None, download_state: None,
+                    downloads: Default::default(), local_only: Default::default(),
                 }),
         };
+        scummvm_data(&target, &settings.language, games, &target_files, downloads, &mut report);
         if let Some(mut report) = report {
             report.profile_id = target.id;
             report.name = target.name;
@@ -607,43 +786,123 @@ fn sweep_now(settings: &crate::store::Settings, profile_ids: Option<&[String]>) 
     Report { folder: inbox.to_string_lossy().into_owned(), emulators }
 }
 
+// A profile may need several independent files. Two profiles can share a download,
+// but each only sees the groups it actually requested after checking local files.
+#[derive(Default)]
+struct Downloads {
+    jobs: std::collections::BTreeMap<(String, String), Job>,
+}
+
+struct Job {
+    profiles: std::collections::BTreeSet<String>,
+    result: Option<Result<Vec<PathBuf>, &'static str>>,
+}
+
+impl Downloads {
+    fn plan(report: &Report) -> Self {
+        let mut plan = Self::default();
+        for row in &report.emulators {
+            if row.pending_emulator { continue; }
+            for missing in &row.missing {
+                if row.local_only.contains(missing) { continue; }
+                if package(&row.preset, missing).is_none() && catalog::find(&row.preset, missing).is_none() { continue; }
+                plan.jobs.entry((row.preset.clone(), missing.clone()))
+                    .or_insert_with(|| Job { profiles: Default::default(), result: None })
+                    .profiles.insert(row.profile_id.clone());
+            }
+        }
+        plan
+    }
+
+    fn annotate(&self, report: &mut Report) {
+        for row in &mut report.emulators {
+            row.downloads.clear();
+            for missing in &row.missing {
+                let Some(job) = self.jobs.get(&(row.preset.clone(), missing.clone())) else { continue; };
+                if !job.profiles.contains(&row.profile_id) || row.local_only.contains(missing) { continue; }
+                let state = match job.result {
+                    None => "downloading",
+                    Some(Err(_)) => "failed",
+                    Some(Ok(_)) => "waiting",
+                };
+                row.downloads.insert(missing.clone(), state);
+            }
+        }
+    }
+
+    fn sources(&self, preset: &str, profile: &str, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>) {
+        for ((target, name), job) in &self.jobs {
+            if target != preset || !job.profiles.contains(profile) { continue; }
+            // These have their own ordered, versioned importer. Never give the
+            // resources to a different core after a profile edit during transfer.
+            if target == "retroarch" && matches!(name.as_str(), catalog::scummvm::COMMON | catalog::scummvm::CJK) { continue; }
+            if let Some(Ok(paths)) = &job.result {
+                for file in paths {
+                    if let Some(parent) = file.parent() {
+                        if !folders.iter().any(|folder| folder == parent) { folders.push(parent.to_owned()); }
+                    }
+                    files.push(file.clone());
+                }
+            }
+        }
+    }
+}
+
+fn package(preset: &str, name: &str) -> Option<&'static crate::retrobios::Package> {
+    crate::retrobios::PACKAGES.iter().find(|item| item.preset == preset && item.filename.eq_ignore_ascii_case(name))
+}
+
+async fn resolve_missing(preset: &str, name: &str) -> Result<Vec<PathBuf>, &'static str> {
+    if let Some(item) = package(preset, name) {
+        // xemu has separate pinned packages including the empty disk. The importer
+        // looks them up directly in the official folder on its next pass.
+        crate::retrobios::download(&official_folder(), item).await?;
+        return Ok(Vec::new());
+    }
+    let group = catalog::find(preset, name).ok_or("Unknown system file")?;
+    let root = crate::paths::get().cache().join("bios-catalog");
+    fs::create_dir_all(&root).map_err(|_| "Could not create the firmware cache")?;
+    catalog::resolve(group, &root).await
+}
+
 async fn sweep(app: &AppHandle, profile_ids: Option<Vec<String>>) -> Report {
     let _running = SWEEP.lock().await;
-    let settings = app.state::<AppState>().user.lock().unwrap().settings.clone();
-    let first = settings.clone();
+    let (first, games) = snapshot(app);
     let first_ids = profile_ids.clone();
-    let mut report = tauri::async_runtime::spawn_blocking(move || sweep_now(&first, first_ids.as_deref())).await
+    let mut report = tauri::async_runtime::spawn_blocking(move ||
+        sweep_now(&first, &games, first_ids.as_deref(), &Downloads::default())).await
         .unwrap_or_else(|_| Report { folder: String::new(), emulators: Vec::new() });
-
-    let wanted: Vec<_> = crate::retrobios::PACKAGES.iter().filter(|item| {
-        report.emulators.iter().any(|emulator| emulator.preset == item.preset
-            && emulator.missing.iter().any(|entry| entry.eq_ignore_ascii_case(item.filename)))
-    }).collect();
-    for row in &mut report.emulators {
-        if let Some(item) = wanted.iter().find(|item| item.preset == row.preset
-            && row.missing.iter().any(|entry| entry.eq_ignore_ascii_case(item.filename))) {
-            row.download_file = Some(item.filename);
-            row.download_state = Some("downloading");
-        }
-    }
+    let mut plan = Downloads::plan(&report);
+    plan.annotate(&mut report);
     let _ = app.emit_to("main", "aster:bios-folder", &report);
-    if wanted.is_empty() { return report; }
+    if plan.jobs.is_empty() { return report; }
 
-    let mut failed = std::collections::BTreeSet::new();
-    for item in &wanted {
-        if let Err(error) = crate::retrobios::download(&official_folder(), item).await {
-            crate::log::info(&format!("bios folder: could not download {} ({error})", item.filename));
-            failed.insert(item.preset);
+    for ((preset, name), job) in &mut plan.jobs {
+        let result = resolve_missing(preset, name).await;
+        if let Err(error) = &result {
+            crate::log::info(&format!("bios folder: {preset} could not download {name} ({error})"));
         }
+        job.result = Some(result);
     }
-    report = tauri::async_runtime::spawn_blocking(move || sweep_now(&settings, profile_ids.as_deref())).await
-        .unwrap_or_else(|_| Report { folder: String::new(), emulators: Vec::new() });
-    for row in &mut report.emulators {
-        if let Some(item) = wanted.iter().find(|item| item.preset == row.preset
-            && row.missing.iter().any(|entry| entry.eq_ignore_ascii_case(item.filename)))
-        {
-            row.download_file = Some(item.filename);
-            row.download_state = Some(if failed.contains(row.preset.as_str()) { "failed" } else { "waiting" });
+    // A profile may have been removed or its paths changed during a long download.
+    let (settings, games) = snapshot(app);
+    match tauri::async_runtime::spawn_blocking(move || {
+        let mut next = sweep_now(&settings, &games, profile_ids.as_deref(), &plan);
+        plan.annotate(&mut next);
+        next
+    }).await {
+        Ok(mut next) => {
+            for row in &mut next.emulators {
+                row.copied |= report.emulators.iter().any(|prior| prior.copied &&
+                    prior.profile_id == row.profile_id && prior.preset == row.preset);
+            }
+            report = next;
+        }
+        Err(_) => {
+            crate::log::warn("bios folder: could not check the downloaded files");
+            for row in &mut report.emulators {
+                for state in row.downloads.values_mut() { *state = "failed"; }
+            }
         }
     }
     let _ = app.emit_to("main", "aster:bios-folder", &report);
@@ -651,9 +910,15 @@ async fn sweep(app: &AppHandle, profile_ids: Option<Vec<String>>) -> Report {
 }
 
 /// What changes the outcome: the BIOS folder's files and the emulators set up.
-fn signature(settings: &crate::store::Settings) -> String {
+fn signature(settings: &crate::store::Settings, games: &ScummGames) -> String {
     let inbox = location(settings);
     let mut hasher = Sha256::new();
+    hasher.update([catalog::scummvm::cjk_language(&settings.language) as u8]);
+    for (profile, file, cjk) in games {
+        hasher.update([*cjk as u8]);
+        hasher.update(profile.as_bytes());
+        hasher.update(file.to_string_lossy().as_bytes());
+    }
     let mut files = Vec::new();
     let mut folders = Vec::new();
     plain_entries(&inbox, 4, &mut files, &mut folders);
@@ -666,9 +931,21 @@ fn signature(settings: &crate::store::Settings) -> String {
         }
     }
     for target in crate::emulators::bios_targets_for(settings, None, true) {
-        hasher.update(target.id.as_bytes());
-        hasher.update(target.preset.as_bytes());
-        hasher.update(target.executable.as_bytes());
+        // A core can be installed or switched without replacing retroarch.exe.
+        // Include explicit config overrides and the firmware destination as well.
+        let fields = [
+            target.id.as_str(),
+            target.preset.as_str(),
+            target.executable.as_str(),
+            target.platform.as_deref().unwrap_or_default(),
+            target.core.as_deref().unwrap_or_default(),
+            target.bios_folder.as_deref().unwrap_or_default(),
+        ];
+        hasher.update(target.arguments.len().to_le_bytes());
+        for value in fields.into_iter().chain(target.arguments.iter().map(String::as_str)) {
+            hasher.update(value.len().to_le_bytes());
+            hasher.update(value.as_bytes());
+        }
     }
     format!("{:x}", hasher.finalize())
 }
@@ -679,11 +956,11 @@ pub(crate) fn watch(app: AppHandle) {
         let mut last = String::new();
         let mut retry_at = None;
         loop {
-            let settings = app.state::<AppState>().user.lock().unwrap().settings.clone();
-            let current = tauri::async_runtime::spawn_blocking(move || signature(&settings)).await.unwrap_or_default();
+            let (settings, games) = snapshot(&app);
+            let current = tauri::async_runtime::spawn_blocking(move || signature(&settings, &games)).await.unwrap_or_default();
             if current != last || retry_at.is_some_and(|at| std::time::Instant::now() >= at) {
                 let report = sweep(&app, None).await;
-                retry_at = report.emulators.iter().any(|row| matches!(row.download_state, Some("failed" | "waiting")))
+                retry_at = report.emulators.iter().any(|row| !row.downloads.is_empty())
                     .then(|| std::time::Instant::now() + std::time::Duration::from_secs(120));
                 last = current;
             }
@@ -722,12 +999,145 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_local_sky_game_without_its_own_data_needs_the_engine_table() {
+        let mut nonce = [0; 8];
+        getrandom::getrandom(&mut nonce).unwrap();
+        let dir = std::env::temp_dir().join(format!("aster-sky-test-{}-{}", std::process::id(), u64::from_ne_bytes(nonce)));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("Title.scummvm");
+        fs::write(&file, "sky:sky\n").unwrap();
+        assert!(!needs_sky_data(&file));
+        fs::write(dir.join("sky.dsk"), b"fixture").unwrap();
+        fs::write(dir.join("sky.dnr"), b"fixture").unwrap();
+        for id in ["sky:sky\r\n", " sky ", "SKY:SKY"] {
+            fs::write(&file, id).unwrap();
+            assert!(needs_sky_data(&file));
+        }
+        let oversized = "x".repeat(401);
+        for id in ["", "scumm:monkey", "sky:sky-other", "other\nsky", oversized.as_str()] {
+            fs::write(&file, id).unwrap();
+            assert!(!needs_sky_data(&file));
+        }
+        fs::write(&file, "sky").unwrap();
+        fs::write(dir.join("sky.cpt"), b"do not replace").unwrap();
+        assert!(!needs_sky_data(&file));
+        assert!(catalog::sky_bytes(&dir.join("sky.cpt")).is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn switch_keys_are_told_apart_from_shader_caches_and_cemu_keys() {
         assert!(switch_keys("header_key = 0011aabb\nkey_area_key_application_00 = ffee\n"));
         assert!(!switch_keys("\u{1}\u{2}GLideN64 binary cache"));
         assert!(!switch_keys(""));
         assert!(cemu_keys("# Wii U common key\nd7b00402659ba2abd2cb0db27fa2b656 # common\n"));
         assert!(!cemu_keys("header_key = 0011"));
+    }
+
+    #[test]
+    fn eden_distinguishes_empty_partial_and_installed_directories() {
+        let root = std::env::temp_dir().join(format!("aster-eden-{}-{}", std::process::id(), std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let marker = root.join(".aster-firmware");
+        fs::write(&marker, "Firmware 22.1.0|80").unwrap();
+        let empty = eden_inventory(&root).unwrap();
+        assert!(!empty.ready() && empty.accepts("22.1.0"));
+        let file = |i: usize| root.join(format!("{i:032x}.nca"));
+        fs::write(file(0), [1; 4096]).unwrap();
+        assert!(eden_inventory(&root).is_err());
+        fs::remove_file(&marker).unwrap();
+        let partial = eden_inventory(&root).unwrap();
+        assert!(!partial.ready() && !partial.accepts("22.2.0"));
+        for i in 1..EDEN_MIN_FILES { fs::write(file(i), [1; 4096]).unwrap(); }
+        let local = eden_inventory(&root).unwrap();
+        assert!(local.ready() && !local.accepts("22.2.0"));
+        fs::write(&marker, "Firmware 22.1.0|80").unwrap();
+        let managed = eden_inventory(&root).unwrap();
+        assert!(managed.ready() && managed.accepts("22.2.0") && !managed.accepts("22.0.0"));
+        let bucket = root.join("000000AF");
+        fs::create_dir(&bucket).unwrap();
+        fs::rename(file(0), bucket.join(format!("{:032X}.cnmt.nca", 0))).unwrap();
+        let nested = eden_inventory(&root).unwrap();
+        assert!(nested.ready() && !nested.accepts("22.2.0"));
+        fs::write(file(0), [1; 4096]).unwrap();
+        assert!(eden_inventory(&root).is_err());
+        fs::remove_file(file(0)).unwrap();
+        fs::write(file(1), []).unwrap();
+        assert!(eden_inventory(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Downloads the pinned firmware into an isolated QA directory"]
+    fn live_firmware_catalog_round_trip() {
+        let root = PathBuf::from(std::env::var_os("ASTER_FIRMWARE_TEST").expect("isolated QA root"));
+        assert!(root.is_absolute() && root.ends_with("v101-firmware-roundtrip"));
+        fs::create_dir_all(&root).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build().unwrap();
+        runtime.block_on(async {
+            let group = catalog::find("eden", "Switch firmware").unwrap();
+            let files = catalog::resolve(group, &root).await.unwrap();
+            assert_eq!(files.len(), 229);
+            let folder = files[0].parent().unwrap().to_owned();
+            let (_, parts, label) = switch_firmware(&[folder]).unwrap();
+            assert_eq!(parts.len(), files.len());
+            let target = root.join("portable/user/nand/system/Contents/registered");
+            if !target.exists() {
+                install_switch_firmware(&target, &parts, &label).unwrap();
+            }
+            let installed = eden_inventory(&target).unwrap();
+            assert_eq!(installed.files.len(), files.len());
+            assert!(!installed.accepts(&label));
+            for source in files {
+                let destination = target.join(source.file_name().unwrap());
+                assert_eq!(Sha256::digest(fs::read(source).unwrap()), Sha256::digest(fs::read(destination).unwrap()));
+            }
+            println!("Eden: all 229 files installed and verified");
+            let collection = catalog::xbox_collection(&root).await.unwrap();
+            assert_eq!(fs::read_dir(collection.join("Xbox")).unwrap().count(), 3);
+            println!("xemu: 19 pinned files verified");
+            let official = root.join("official");
+            for package in crate::retrobios::PACKAGES {
+                crate::retrobios::download(&official, package).await.unwrap();
+                assert!(crate::retrobios::package_path(&official, package).is_some());
+            }
+            println!("xemu: 3 default packages verified");
+        });
+    }
+
+    #[test]
+    fn download_scope_is_the_profile_and_requirement() {
+        let mut a = EmulatorReport::new("retroarch");
+        a.profile_id = "a".into();
+        a.missing = vec!["bios7.bin".into(), "bios9.bin".into(), "manual".into()];
+        let mut b = a.clone();
+        b.profile_id = "b".into();
+        b.local_only.insert("bios9.bin".into());
+        let mut c = a.clone();
+        c.profile_id = "c".into();
+        c.pending_emulator = true;
+        let mut report = Report { folder: String::new(), emulators: vec![a, b, c] };
+        let mut plan = Downloads::plan(&report);
+        assert_eq!(plan.jobs.len(), 2);
+        plan.annotate(&mut report);
+        assert_eq!(report.emulators[0].downloads["bios7.bin"], "downloading");
+        assert_eq!(report.emulators[1].downloads.len(), 1);
+        assert!(report.emulators[2].downloads.is_empty());
+        for ((_, name), job) in &mut plan.jobs {
+            job.result = Some(if name == "bios9.bin" { Ok(vec![PathBuf::from("cache/bios9.bin")]) } else { Err("offline") });
+        }
+        plan.annotate(&mut report);
+        assert_eq!(report.emulators[0].downloads["bios7.bin"], "failed");
+        assert_eq!(report.emulators[0].downloads["bios9.bin"], "waiting");
+        let (mut files, mut folders) = (Vec::new(), Vec::new());
+        plan.sources("retroarch", "b", &mut files, &mut folders);
+        plan.sources("retroarch", "c", &mut files, &mut folders);
+        plan.sources("mgba", "a", &mut files, &mut folders);
+        assert!(files.is_empty() && folders.is_empty());
+        plan.sources("retroarch", "a", &mut files, &mut folders);
+        assert_eq!(folders, [PathBuf::from("cache")]);
+        assert_eq!(files, [PathBuf::from("cache/bios9.bin")]);
     }
 
     #[test]

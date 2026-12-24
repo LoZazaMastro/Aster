@@ -49,13 +49,17 @@ pub(super) fn prepare(
     for key in ["confirmClose", "confirmClose\\default"] {
         set_or_add_windows(&mut launch_config, "UI", key, "false").ok_or(CONFIG_ERROR)?;
     }
-    let sony = super::emulator_motion::sony_guid(false);
+    // Which SDL this Azahar is built with, read from the program: never assumed (emulator_motion::uses_sdl3).
+    let sdl3 = binary.parent().zip(binary.file_name().and_then(|name| name.to_str()))
+        .is_some_and(|(folder, program)| super::emulator_motion::uses_sdl3(folder, program));
+    if sdl3 { crate::log::info("azahar: built with SDL 3, pads named its way"); }
+    let sony = super::emulator_motion::sony_guid(false, sdl3);
     if let Some(next) = motion_config(&launch_config, sony.as_deref()) {
         launch_config = next;
     }
     // Andrea, 17 Dec: «Azahar assegna i pad solo ai controller Sony» → «sistema».
-    let pad = super::emulator_motion::azahar_pad_guid();
-    if let Some(next) = buttons_config(&launch_config, pad.as_deref()) {
+    let pad = super::emulator_motion::azahar_pad_guid(sdl3);
+    if let Some(next) = buttons_config_for(&launch_config, pad.as_deref(), sdl3) {
         launch_config = next;
     }
     store_firmware_config(&file, original.as_deref(), &launch_config, CONFIG_ERROR)?;
@@ -128,9 +132,16 @@ const PAD_BUTTONS: [(&str, &str); 15] = [
     ("button_home", "button:5"), ("button_zl", "axis:4,direction:+,threshold:0.5"), ("button_zr", "axis:5,direction:+,threshold:0.5"),
 ];
 
-fn pad_bindings(guid: &str) -> Vec<(String, String)> {
-    let mut bindings: Vec<(String, String)> = PAD_BUTTONS.iter()
-        .map(|(key, input)| (key.to_string(), format!("\"{input},engine:sdl,guid:{guid},port:0\""))).collect();
+/// The D-pad of a pad read through HIDAPI (driver «h» in its identifier): a hat in SDL 3, four buttons in SDL 2.
+const PAD_HAT: [(&str, &str); 4] = [("button_up", "hat:0,direction:up"), ("button_down", "hat:0,direction:down"),
+    ("button_left", "hat:0,direction:left"), ("button_right", "hat:0,direction:right")];
+
+fn pad_bindings(guid: &str, sdl3: bool) -> Vec<(String, String)> {
+    let hat = sdl3 && guid.len() == 32 && guid.get(28..30) == Some("68");
+    let mut bindings: Vec<(String, String)> = PAD_BUTTONS.iter().map(|(key, input)| {
+        let input = PAD_HAT.iter().find(|(name, _)| hat && name == key).map_or(*input, |(_, hat)| *hat);
+        (key.to_string(), format!("\"{input},engine:sdl,guid:{guid},port:0\""))
+    }).collect();
     for (key, x, y) in [("circle_pad", 0, 1), ("c_stick", 2, 3)] {
         bindings.push((key.into(), format!("\"axis_x:{x},axis_y:{y},deadzone:0.100000,engine:sdl,guid:{guid},port:0\"")));
     }
@@ -143,7 +154,10 @@ const ABSENT: &str = "<absent>";
 /// Andrea, 17 Dec: «sovrascrive la tastiera solo nel momento in cui vede che c'è un controller collegato. Se non
 /// c'è un controller collegato, il controllo rimane alla tastiera.» Aster saves the keyboard bindings it replaces
 /// and puts them back when no pad is connected; a mapping made in Azahar is never touched.
-fn buttons_config(text: &str, guid: Option<&str>) -> Option<String> {
+#[cfg(test)]
+fn buttons_config(text: &str, guid: Option<&str>) -> Option<String> { buttons_config_for(text, guid, false) }
+
+fn buttons_config_for(text: &str, guid: Option<&str>, sdl3: bool) -> Option<String> {
     const CONTROLS: &str = "Controls";
     let number = |key| optional_windows_value(text, CONTROLS, key).map(|value| {
         value.and_then(|number| number.parse::<i32>().ok()).unwrap_or_default()
@@ -154,20 +168,25 @@ fn buttons_config(text: &str, guid: Option<&str>) -> Option<String> {
     let index = if default_profile == Some("true") { 0 } else { number("profile")? };
     let slot = index.clamp(0, count - 1) + 1;
     let ownership = format!("buttonsProfile{slot}");
-    let owner = optional_windows_value(text, "Aster", &ownership)?.map(|value| pad_bindings(value.trim_matches('"')));
-    let keys: Vec<String> = pad_bindings("").into_iter().map(|(key, _)| key).collect();
-    let (mut stock, mut owned) = (true, owner.is_some());
+    // What Aster wrote for the pad it noted, as either SDL names it: after Azahar changes SDL the old
+    // lines are still Aster's, and are rewritten the new way instead of being taken for the player's.
+    let owners: Vec<Vec<(String, String)>> = optional_windows_value(text, "Aster", &ownership)?.into_iter()
+        .flat_map(|value| [false, true].map(|way| pad_bindings(value.trim_matches('"'), way))).collect();
+    let keys: Vec<String> = pad_bindings("", false).into_iter().map(|(key, _)| key).collect();
+    let mut stock = true;
+    let mut same = vec![true; owners.len()];
     for (index, key) in keys.iter().enumerate() {
         let current = optional_windows_value(text, CONTROLS, &format!("profiles\\{slot}\\{key}"))?;
-        owned &= owner.as_ref().is_some_and(|owner| current == Some(owner[index].1.as_str()));
+        for (owner, same) in owners.iter().zip(same.iter_mut()) { *same &= current == Some(owner[index].1.as_str()); }
         stock &= current.is_none_or(|current| current.contains("engine:keyboard") || current.contains("engine$0keyboard"));
     }
+    let owned = same.iter().any(|same| *same);
     let saved_key = |key: &str, suffix: &str| format!("keyboard{slot}_{key}{suffix}");
     let mut next = text.to_owned();
     match guid {
         Some(guid) => {
-            let bindings = pad_bindings(guid);
-            if owned && owner.as_ref() == Some(&bindings) { return None; }
+            let bindings = pad_bindings(guid, sdl3);
+            if owners.iter().zip(&same).any(|(owner, same)| *same && *owner == bindings) { return None; }
             if !(stock || owned) { return None; }
             for (key, value) in &bindings {
                 let field = format!("profiles\\{slot}\\{key}");
@@ -309,7 +328,13 @@ mod tests {
             profiles\\1\\button_a=\"code:65,engine:keyboard\"\nprofiles\\1\\button_b=\"code:83,engine:keyboard\"\n";
         let written = buttons_config(stock, Some(GUID)).unwrap();
         assert!(written.contains(&format!("profiles\\1\\button_a=\"button:1,engine:sdl,guid:{GUID},port:0\"")));
-        assert!(written.contains(&format!("profiles\\1\\circle_pad=\"axis_x:0,axis_y:1,deadzone:0.100000,engine:sdl,guid:{GUID},port:0\"")));
+        // New INI fields can have spaces around '='. Check the effective profile values.
+        for (key, x, y) in [("circle_pad", 0, 1), ("c_stick", 2, 3)] {
+            let field = format!("profiles\\1\\{key}");
+            let expected = format!("\"axis_x:{x},axis_y:{y},deadzone:0.100000,engine:sdl,guid:{GUID},port:0\"");
+            assert_eq!(optional_windows_value(&written, "Controls", &field), Some(Some(expected.as_str())));
+            assert_eq!(optional_windows_value(&written, "Controls", &format!("{field}\\default")), Some(Some("false")));
+        }
         assert!(buttons_config(&written, Some(GUID)).is_none());
         let other = "050000004c050000e60c000000016800";
         assert!(buttons_config(&written, Some(other)).unwrap().contains(&format!("guid:{other}")));
@@ -323,6 +348,14 @@ mod tests {
         assert!(!back.contains("profiles\\1\\circle_pad"));
         assert!(!back.contains("keyboard1_"));
         assert!(buttons_config(&mine, None).is_none());
+        // Azahar moves to SDL 3: Aster's own lines follow (new name, D-pad as a hat), a player's mapping does not.
+        let renamed = buttons_config_for(&written, Some(other), true).unwrap();
+        assert!(renamed.contains(&format!("profiles\\1\\button_up=\"hat:0,direction:up,engine:sdl,guid:{other},port:0\"")));
+        assert!(renamed.contains(&format!("profiles\\1\\button_a=\"button:1,engine:sdl,guid:{other},port:0\"")));
+        assert!(buttons_config_for(&renamed, Some(other), true).is_none());
+        assert!(buttons_config_for(&mine, Some(other), true).is_none());
+        // And back, if a build returns to SDL 2.
+        assert!(buttons_config_for(&renamed, Some(GUID), false).unwrap().contains(&format!("profiles\\1\\button_up=\"button:11,engine:sdl,guid:{GUID},port:0\"")));
         // A pad that is not Sony's: the first pad Azahar sees, and from it back to a DualSense.
         let xbox = buttons_config(stock, Some("0")).unwrap();
         assert!(xbox.contains("profiles\\1\\button_a=\"button:1,engine:sdl,guid:0,port:0\""));

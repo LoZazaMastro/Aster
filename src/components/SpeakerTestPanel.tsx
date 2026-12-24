@@ -6,7 +6,7 @@ import { t } from "../i18n";
 import { Layer, useInput, type Action } from "../input";
 import { sliderJump } from "../rightStick";
 import { useHints } from "./Hints";
-import { playSpeakerTest, setSpeakerTestVolume, SPEAKERS, stopSpeakerTest, type Layout } from "./controlCenterAudio";
+import { LAYOUT_UNSUPPORTED, playSpeakerTest, setSpeakerTestVolume, SPEAKERS, stopSpeakerTest, type Layout } from "./controlCenterAudio";
 import { SpeakerRoom } from "./SpeakerRoom";
 import { PreferenceDropdown } from "./PreferenceDropdown";
 
@@ -165,8 +165,8 @@ export function SpeakerTestPanel({ back, priority = Layer.modal + 2 }: { back: (
       if (revision.current !== request) return;
       sequenceRequested.current = false;
       setSequencing(false);
-      const message = reason instanceof Error ? reason.message : "";
-      setError(message === "The current device cannot output this speaker layout" ? message : "Audio test is unavailable");
+      const unsupported = reason instanceof Error && (reason as Error & { code?: string }).code === "audio.layout_unsupported";
+      setError(unsupported ? LAYOUT_UNSUPPORTED : "Audio test is unavailable");
     });
   };
 

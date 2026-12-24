@@ -74,6 +74,13 @@ pub(super) struct Object {
     pub read: Option<SignedUrl>,
 }
 
+impl Object {
+    /// When Epic stored it (Unix seconds), as its server says; nothing when it doesn't say.
+    pub(super) fn modified(&self) -> Option<i64> {
+        self.last_modified.as_deref().and_then(server_stamp).map(|(seconds, _)| seconds)
+    }
+}
+
 pub(super) struct Listing {
     files: BTreeMap<String, Object>,
 }

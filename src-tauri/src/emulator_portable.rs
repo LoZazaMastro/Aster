@@ -9,13 +9,16 @@ use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::emulators::rom_discovery::plain_path;
+use crate::failure::{Code, Failure};
 
 #[path = "xenia_patches.rs"]
 pub(crate) mod xenia_patches;
+#[path = "melonds_core.rs"]
+pub(crate) mod melonds_core;
 
 const FAILED: &str = "The emulator installation did not finish successfully";
 const INVALID: &str = "The emulator package could not be verified";
-const DOWNLOAD_INTERRUPTED: &str = "The emulator download was interrupted";
+const DOWNLOAD_INTERRUPTED: Failure = Failure::fixed(Code::EmulatorDownloadInterrupted, "The emulator download was interrupted");
 const MAX_EXTRACTED: u64 = 512 * 1024 * 1024;
 static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -55,12 +58,16 @@ const RETROARCH_CORES: DownloadSource = DownloadSource {
     bytes: 229_761_684,
 };
 const RETROARCH_PLATFORMS: &[(&str, &str, &[&str])] = &[
+    ("sega-cd", "genesis_plus_gx_libretro.dll", &["chd", "cue"]),
+    ("fbneo", "fbneo_libretro.dll", &["zip", "7z"]),
+    ("dos", "dosbox_pure_libretro.dll", &["dosz", "zip"]),
+    ("scummvm", "scummvm_libretro.dll", &["scummvm"]),
     ("nes", "fceumm_libretro.dll", &["nes", "unif", "unf"]),
     ("fds", "fceumm_libretro.dll", &["fds"]),
     ("snes", "snes9x_libretro.dll", &["sfc", "smc", "swc", "fig"]),
     ("gb", "mgba_libretro.dll", &["gb"]),
     ("gbc", "mgba_libretro.dll", &["gbc"]),
-    ("gba", "mgba_libretro.dll", &["gba", "zip"]),
+    ("gba", "mgba_libretro.dll", &["gba", "zip", "7z"]),
     ("n64", "mupen64plus_next_libretro.dll", &["n64", "v64", "z64"]),
     ("nds", "melondsds_libretro.dll", &["nds"]),
     ("master-system", "genesis_plus_gx_libretro.dll", &["sms"]),
@@ -96,14 +103,16 @@ pub(crate) fn package(preset: &str) -> Option<Package> {
             },
             executable: "flycast.exe",
         },
-        "xemu" => Package {
-            id: "xemu",
+        // Original Xbox. xbased emulates the console's kernel itself, so it needs no BIOS, MCPX or hard
+        // disk image, and it reads ISO, XISO, CHD, CCI and game folders.
+        "xbased" => Package {
+            id: "xbased",
             source: DownloadSource {
-                url: "https://github.com/xemu-project/xemu/releases/download/v0.8.139/xemu-win-x86_64-release.zip",
-                sha256: "fbb14dd7ea08120ca9ec99c955758786645af16a5058250553b3b7d7592e8701",
-                bytes: 11_420_991,
+                url: "https://github.com/crazyriddler/xbased/releases/download/v1.4.4/xbased-1.4.4-windows-x64.zip",
+                sha256: "3b213011c77807c34ee3ba1ba19909be7e7a39c186d1d0ea794a9799229c6eb0",
+                bytes: 12_366_578,
             },
-            executable: "xemu.exe",
+            executable: "xbased.exe",
         },
         "ppsspp" => Package {
             id: "ppsspp",
@@ -203,6 +212,34 @@ pub(crate) fn package(preset: &str) -> Option<Package> {
                 bytes: 75_137_257,
             },
             executable: "duckstation-qt-x64-ReleaseLTCG.exe",
+        },
+        // mGBA's releases carry no checksum on GitHub: this one is the file's own SHA-256, as Scoop publishes it.
+        "mgba" => Package {
+            id: "mgba",
+            source: DownloadSource {
+                url: "https://github.com/mgba-emu/mgba/releases/download/0.10.5/mGBA-0.10.5-win64.7z",
+                sha256: "b497a57c7d9093834dadc64f33a90f7c411439c21fdb8a0143255a45ea37563a",
+                bytes: 14_156_919,
+            },
+            executable: "mGBA.exe",
+        },
+        "mesen" => Package {
+            id: "mesen",
+            source: DownloadSource {
+                url: "https://github.com/nesdev-org/MesenCE/releases/download/2.2.1/Mesen_2.2.1_Windows.zip",
+                sha256: "c19e10b3b3865eb0e86e4d01bf09a5027a4452081c04b5bd5b6cbbf76e346fd6",
+                bytes: 34_259_023,
+            },
+            executable: "Mesen.exe",
+        },
+        "melonds" => Package {
+            id: "melonds",
+            source: DownloadSource {
+                url: "https://github.com/melonDS-emu/melonDS/releases/download/1.1/melonDS-1.1-windows-x86_64.zip",
+                sha256: "9f3f8a244103be20b5b657af5b0ed1b2a66bb20a7181476a6d294c9a53d4f8c8",
+                bytes: 19_484_283,
+            },
+            executable: "melonDS.exe",
         },
         "mednafen" => Package {
             id: "mednafen",
@@ -317,7 +354,7 @@ fn unpack_7z(
         // Continue drains and checks CRC even for skipped files in the solid block.
         Ok(true)
     }).map_err(|error| {
-        crate::log::warn(&format!("emulator 7z: extraction failed ({error})"));
+        crate::failure::warn(Code::EmulatorExtractionFailed, &format!("emulator 7z: extraction failed ({error})"));
         INVALID.to_owned()
     })
 }
@@ -339,7 +376,8 @@ fn unpack(archive: File, output: &Path, expected_exe: &str, seven_zip_memory_kib
         unpack_7z(archive, &mut extraction, memory_kib, 4096, max_extracted, None)?;
     } else {
         let mut zip = zip::ZipArchive::new(archive).map_err(|_| INVALID)?;
-        if zip.len() > 4096 { return Err(INVALID.into()); }
+        // xbased alone ships about 3,000 entries (its mods and cheats folders).
+        if zip.len() > 8192 { return Err(INVALID.into()); }
         for index in 0..zip.len() {
             let mut entry = zip.by_index(index).map_err(|_| INVALID)?;
             let path = entry.enclosed_name().ok_or(INVALID)?;
@@ -369,12 +407,58 @@ fn unpack_retroarch(base: File, cores: File, output: &Path, expected_exe: &str) 
     unpack_7z(base, &mut extraction, 96 * 1024, 16_384, base_budget, None)?;
     let contents = output.join(RETROARCH_ROOT);
     if !contents.join(expected_exe).is_file() { return Err(INVALID.into()); }
-    let selected: HashSet<_> = RETROARCH_PLATFORMS.iter()
-        .map(|(_, file, _)| Path::new(RETROARCH_ROOT).join("cores").join(file)).collect();
-    let mut extraction = Extraction { output, remaining: 32 * 1024 * 1024 };
-    unpack_7z(cores, &mut extraction, 96 * 1024, 256, 1500 * 1024 * 1024, Some(&selected))?;
-    if selected.iter().any(|path| !output.join(path).is_file()) { return Err(INVALID.into()); }
+    unpack_retroarch_cores(cores, output, &retroarch_core_paths())?;
     Ok(contents)
+}
+
+fn retroarch_core_paths() -> HashSet<PathBuf> {
+    RETROARCH_PLATFORMS.iter()
+        .map(|(_, file, _)| Path::new(RETROARCH_ROOT).join("cores").join(file)).collect()
+}
+
+fn unpack_retroarch_cores(cores: File, output: &Path, selected: &HashSet<PathBuf>) -> Result<(), String> {
+    let mut extraction = Extraction { output, remaining: 224 * 1024 * 1024 };
+    unpack_7z(cores, &mut extraction, 96 * 1024, 256, 1500 * 1024 * 1024, Some(selected))?;
+    if selected.iter().any(|path| !output.join(path).is_file()) { return Err(INVALID.into()); }
+    Ok(())
+}
+
+// An earlier Aster release may have installed fewer cores from the same RetroArch release.
+// Only repair a matching managed package. Leave custom binaries and settings in place.
+fn missing_retroarch_cores(target: &Path, package: &Package) -> Result<HashSet<PathBuf>, String> {
+    let cores = target.join("cores");
+    let exe = target.join(package.executable);
+    if package.id != "retroarch" || package.source.sha256.is_empty()
+        || !target.ancestors().all(plain_path) || !plain_path(&cores) || !cores.is_dir()
+        || !plain_path(&exe) || !exe.is_file() || !plain_path(&target.join(PACKAGE_MARK))
+        || installed_package(target).as_deref() != Some(package.source.sha256) {
+        return Err("Choose emulator executable".into());
+    }
+    let mut missing = HashSet::new();
+    for member in retroarch_core_paths() {
+        let path = cores.join(member.file_name().ok_or(INVALID)?);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && plain_path(&path) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => { missing.insert(member); }
+            _ => return Err(FAILED.into()),
+        }
+    }
+    Ok(missing)
+}
+
+fn add_retroarch_cores(target: &Path, package: &Package, stage: &Path, selected: &HashSet<PathBuf>) -> Result<(), String> {
+    let missing = missing_retroarch_cores(target, package)?;
+    if !missing.is_subset(selected) || missing.iter().any(|member| {
+        let file = stage.join(member);
+        !file.ancestors().all(plain_path) || !file.is_file()
+    }) { return Err(FAILED.into()); }
+    for member in missing {
+        let destination = target.join("cores").join(member.file_name().ok_or(INVALID)?);
+        // The staging directory is on the same volume. Linking publishes a complete file
+        // without replacing a DLL created by someone else during extraction.
+        fs::hard_link(stage.join(member), destination).map_err(|_| FAILED)?;
+    }
+    Ok(())
 }
 
 fn prepare_root(root: &Path) -> Result<(), String> {
@@ -390,7 +474,7 @@ fn prepare_root(root: &Path) -> Result<(), String> {
 
 pub(crate) async fn download(id: &str, package: &DownloadSource, path: &Path, cancelled: Option<&AtomicBool>,
     progress: impl Fn(&str, u64),
-) -> Result<Option<File>, String> {
+) -> Result<Option<File>, Failure> {
     use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, RANGE};
     use reqwest::StatusCode;
 
@@ -434,7 +518,7 @@ pub(crate) async fn download(id: &str, package: &DownloadSource, path: &Path, ca
             response = request.send() => response.map_err(|_| DOWNLOAD_INTERRUPTED)?,
         };
         if response.status().is_server_error() || response.status() == StatusCode::REQUEST_TIMEOUT {
-            return Err(DOWNLOAD_INTERRUPTED.into());
+            return Err(DOWNLOAD_INTERRUPTED);
         }
         if response.status() == StatusCode::OK {
             file.set_len(0).await.map_err(|_| FAILED)?;
@@ -484,7 +568,7 @@ pub(crate) async fn download(id: &str, package: &DownloadSource, path: &Path, ca
         crate::log::info(&format!("emulator {id}: download HTTP {status}, offset {offset}, {} new bytes", received - offset));
     }
     file.sync_all().await.map_err(|_| FAILED)?;
-    if received != package.bytes { return Err(DOWNLOAD_INTERRUPTED.into()); }
+    if received != package.bytes { return Err(DOWNLOAD_INTERRUPTED); }
     if !package.sha256.is_empty() && format!("{:x}", digest.finalize()) != package.sha256 {
         file.set_len(0).await.map_err(|_| FAILED)?;
         return Err(INVALID.into());
@@ -500,7 +584,7 @@ async fn download_resumable(id: &str, package: &DownloadSource, path: &Path, can
     // two seconds gave up; the first-run setup has no one watching, so it waits longer before failing.
     for delay_ms in [500, 1500, 4000, 10000, 20000] {
         match download(id, package, path, cancelled, &progress).await {
-            Err(error) if error == DOWNLOAD_INTERRUPTED => {
+            Err(error) if error.is(Code::EmulatorDownloadInterrupted) => {
                 crate::log::info(&format!("emulator {id}: retrying interrupted archive download"));
                 let delay = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
                 if let Some(flag) = cancelled {
@@ -511,10 +595,10 @@ async fn download_resumable(id: &str, package: &DownloadSource, path: &Path, can
                     }
                 } else { delay.await; }
             }
-            result => return result,
+            result => return result.map_err(String::from),
         }
     }
-    download(id, package, path, cancelled, progress).await
+    download(id, package, path, cancelled, progress).await.map_err(String::from)
 }
 
 struct DownloadedPackage {
@@ -523,13 +607,17 @@ struct DownloadedPackage {
     cores: Option<(File, PathBuf)>,
 }
 
+fn retroarch_cores_download(root: &Path) -> PathBuf {
+    root.join(format!(".retroarch-cores-{}.download", RETROARCH_CORES.sha256))
+}
+
 async fn download_package(root: &Path, package: &Package, cancelled: Option<&AtomicBool>,
     progress: impl Fn(&str, u64),
 ) -> Result<Option<DownloadedPackage>, String> {
     let archive_path = root.join(format!(".{}-{}.download", package.id, package.source.key()));
     let Some(archive) = download_resumable(package.id, &package.source, &archive_path, cancelled, &progress).await? else { return Ok(None); };
     let cores = if package.id == "retroarch" {
-        let path = root.join(format!(".retroarch-cores-{}.download", RETROARCH_CORES.sha256));
+        let path = retroarch_cores_download(root);
         let Some(file) = download_resumable("retroarch cores", &RETROARCH_CORES, &path, cancelled, |phase, received| {
             progress(phase, package.source.bytes + received);
         }).await? else { return Ok(None); };
@@ -566,20 +654,54 @@ impl Drop for UserInstall {
 pub(crate) async fn install(app: AppHandle, package: Package) -> Result<(), String> {
     if USER_INSTALL.swap(true, Ordering::AcqRel) { return Err("An emulator installation is already in progress".into()); }
     let _user = UserInstall;
+    let id = package.id;
+    install_reporting(package, move |phase, received, total| {
+        let _ = app.emit_to("main", "aster:emulator-install-progress", serde_json::json!({
+            "preset": id, "phase": phase, "received": received, "total": total
+        }));
+    }).await
+}
+
+/// An installation Aster starts on its own (the move from xemu to xbased): it shows in the activity
+/// menu as a row of its own, like an update, instead of in a setup window.
+pub(crate) async fn install_in_background(app: &AppHandle, package: Package) -> Result<(), String> {
+    let id = package.id;
+    let version = package.source.url.rsplit('/').nth(1).unwrap_or_default().to_owned();
+    let result = install_reporting(package, |phase, received, total| {
+        let phase = if phase == "extract" { "install" } else { phase };
+        report_update(app, id, phase, received, total, &version, false);
+    }).await;
+    report_update(app, id, if result.is_ok() { "done" } else { "failed" }, 0, 0, &version, false);
+    result
+}
+
+async fn install_reporting(package: Package, report: impl Fn(&str, u64, u64)) -> Result<(), String> {
     let _installing = INSTALL.lock().await;
     let root = directory();
     prepare_root(&root)?;
     recover_interrupted(&root);
     let target = root.join(package.id);
-    if target.exists() { return Err("Choose emulator executable".into()); }
+    let repair = if target.exists() {
+        let missing = missing_retroarch_cores(&target, &package)?;
+        if missing.is_empty() { return Ok(()); }
+        Some(missing)
+    } else { None };
     let install_xenia_patches = package.id == "xenia";
     let stage = Staging::create(&root).map_err(|_| FAILED)?;
-    let total = package.download_size();
-    let progress = |phase: &str, received: u64| {
-        let _ = app.emit_to("main", "aster:emulator-install-progress", serde_json::json!({
-            "preset": package.id, "phase": phase, "received": received, "total": total
-        }));
-    };
+    let total = if repair.is_some() { RETROARCH_CORES.bytes } else { package.download_size() };
+    let progress = |phase: &str, received: u64| report(phase, received, total);
+    if let Some(selected) = repair {
+        let path = retroarch_cores_download(&root);
+        let archive = download_resumable("retroarch cores", &RETROARCH_CORES, &path, None, &progress).await?.ok_or(FAILED)?;
+        progress("extract", total);
+        return tauri::async_runtime::spawn_blocking(move || {
+            unpack_retroarch_cores(archive, &stage.0, &selected)?;
+            add_retroarch_cores(&target, &package, &stage.0, &selected)?;
+            remove_downloads(package.id, std::iter::once(path));
+            crate::log::info("emulator retroarch: missing cores restored from verified archive");
+            Ok(())
+        }).await.map_err(|_| FAILED)?;
+    }
     let DownloadedPackage { archive, archive_path, cores } = download_package(&root, &package, None, &progress).await?.ok_or(FAILED)?;
     progress("extract", total);
     tauri::async_runtime::spawn_blocking(move || {
@@ -588,7 +710,7 @@ pub(crate) async fn install(app: AppHandle, package: Package) -> Result<(), Stri
         fs::rename(&contents, &target).map_err(|_| FAILED)?;
         remove_downloads(package.id, std::iter::once(archive_path).chain(extra_path));
         crate::log::info(&format!("emulator {}: portable archive verified ({})", package.id, package.source.sha256));
-        Ok::<(), String>(())
+        Ok::<(), Failure>(())
     }).await.map_err(|_| FAILED)??;
     if install_xenia_patches { xenia_patches::provision(&root).await; }
     Ok(())
@@ -598,14 +720,14 @@ pub(crate) async fn install(app: AppHandle, package: Package) -> Result<(), Stri
 const PACKAGE_MARK: &str = ".aster-package";
 const UPDATE_RECEIPT: &str = ".aster-update-source";
 /// Every emulator Aster installs itself, in `package()`.
-const PORTABLE: &[&str] = &["flycast", "xemu", "ppsspp", "xenia", "pcsx2", "rpcs3", "retroarch", "dolphin", "cemu",
-    "azahar", "eden", "vita3k", "duckstation", "mednafen", "mame"];
-const BUSY: &str = "The emulator is open";
+const PORTABLE: &[&str] = &["flycast", "xbased", "ppsspp", "xenia", "pcsx2", "rpcs3", "retroarch", "dolphin", "cemu",
+    "azahar", "eden", "vita3k", "duckstation", "mednafen", "mame", "mgba", "mesen", "melonds"];
+const BUSY: Failure = Failure::fixed(Code::EmulatorBusy, "The emulator is open");
 
 fn remove_downloads(id: &str, paths: impl Iterator<Item = PathBuf>) {
     for path in paths {
         if let Err(error) = fs::remove_file(path) {
-            crate::log::warn(&format!("emulator {id}: could not remove download ({error})"));
+            crate::failure::warn(Code::EmulatorCleanupFailed, &format!("emulator {id}: could not remove download ({error})"));
         }
     }
 }
@@ -629,7 +751,7 @@ fn build_contents(stage: &Path, package: &Package, archive: File, cores: Option<
         unpack(archive, &contents, package.executable, memory_kib, max_extracted)?
     };
     let data_directory = match package.id {
-        "rpcs3" | "cemu" | "vita3k" => Some("portable"),
+        "rpcs3" | "cemu" | "vita3k" | "melonds" => Some("portable"),
         "azahar" | "eden" => Some("user"),
         _ => None,
     };
@@ -638,16 +760,18 @@ fn build_contents(stage: &Path, package: &Package, archive: File, cores: Option<
     }
     if package.id == "eden" {
         if let Err(error) = crate::emulators::emulator_language::eden(&contents.join("user")) {
-            crate::log::warn(error);
+            crate::failure::warn(Code::EmulatorSetupFailed, &error);
         }
         // Andrea, 11 Dec: fullscreen and the other defaults are set here, once, not at every launch.
         if let Err(error) = crate::eden_setup::defaults(&contents.join("user")) {
-            crate::log::warn(&format!("Eden defaults: {error}"));
+            crate::failure::warn(Code::EmulatorSetupFailed, &format!("Eden defaults: {error}"));
         }
     }
     let marker = match package.id {
-        "xemu" => Some(("xemu.toml", "[display]\nsetup_nvidia_profile = false\n")),
-        "pcsx2" => Some(("portable.ini", "")),
+        "pcsx2" | "mgba" => Some(("portable.ini", "")),
+        // With this file beside it Mesen keeps its data here and does not open its wizard at the first start. Empty on
+        // purpose: Mesen then writes its own first settings, Xbox controller included; with "{}" it would skip those.
+        "mesen" => Some(("settings.json", "")),
         // Andrea, 11 Dec (E79): overscan crop and exact-framerate sync start off (RetroArch crops by default).
         // E85/E86: RetroArch's menu opens with Start + Back; Home stays Aster's (button 99 does not exist, so the
         // controller profile's Home binding no longer applies).
@@ -662,7 +786,9 @@ fn build_contents(stage: &Path, package: &Package, archive: File, cores: Option<
         config.write_all(content.as_bytes()).map_err(|_| FAILED)?;
         config.sync_all().map_err(|_| FAILED)?;
     }
-    if package.id == "pcsx2" {
+    if package.id == "xbased" {
+        crate::emulators::xbased_setup::initialize_portable(&contents).map_err(|_| FAILED)?;
+    } else if package.id == "pcsx2" {
         crate::emulators::pcsx2_video::initialize_portable(&contents).map_err(|error| error.to_owned())?;
     } else if package.id == "duckstation" {
         crate::emulators::duckstation_video::initialize_portable(&contents).map_err(|error| error.to_owned())?;
@@ -708,10 +834,10 @@ pub(crate) fn migrate_retroarch_audio() {
 /// Settings files: the player's copy wins over the one a new version ships.
 fn keeps_settings(path: &Path) -> bool {
     path.extension().and_then(|value| value.to_str()).is_some_and(|ext| ["ini", "cfg", "toml", "json", "xml", "yml", "yaml",
-        "conf", "txt"].iter().any(|name| ext.eq_ignore_ascii_case(name)))
+        "conf", "txt", "opt", "rmp", "aster-original", "aster-backup"].iter().any(|name| ext.eq_ignore_ascii_case(name)))
 }
 
-/// Codex (E15): saves, memory cards, states and console storage are the player's even when a new version
+/// Saves, memory cards, states and console storage are the player's even when a new version
 /// ships a file with the same name; the new copy never replaces them.
 fn player_data(path: &Path) -> bool {
     const FOLDERS: [&str; 18] = ["memcards", "saves", "savestates", "sstates", "states", "save", "nand", "sdmc",
@@ -729,8 +855,28 @@ fn program_file(path: &Path) -> bool {
     path.extension().and_then(|value| value.to_str()).is_some_and(|ext| ["exe", "dll"].iter().any(|name| ext.eq_ignore_ascii_case(name)))
 }
 
+/// Folders an emulator ships as data of its own: a new version's copy always wins there, even for
+/// .txt and .ini files. xbased's patch lists and cheat files are updated with every release, and an old
+/// mods/patches.txt kept over the new one would hide the new patches.
+fn shipped_folders(id: &str) -> &'static [&'static str] {
+    match id {
+        "xbased" => &["mods", "cheats", "shaders", "fonts", "licenses"],
+        _ => &[],
+    }
+}
+
+fn shipped(relative: &Path, folders: &[&str]) -> bool {
+    relative.components().next().and_then(|part| part.as_os_str().to_str())
+        .is_some_and(|first| folders.iter().any(|folder| first.eq_ignore_ascii_case(folder)))
+}
+
 /// Keep the entire old tree recoverable until the new tree is in place.
+#[cfg(test)]
 fn carry_user_data(old: &Path, new: &Path, merge: bool, profile_root: &Path) -> io::Result<()> {
+    carry_user_data_except(old, new, merge, profile_root, &[])
+}
+
+fn carry_user_data_except(old: &Path, new: &Path, merge: bool, profile_root: &Path, fresh_wins: &[&str]) -> io::Result<()> {
     for entry in fs::read_dir(old)? {
         let entry = entry?;
         if entry.file_name() == UPDATE_RECEIPT { continue; }
@@ -750,7 +896,7 @@ fn carry_user_data(old: &Path, new: &Path, merge: bool, profile_root: &Path) -> 
                 return Err(io::Error::other("emulator data directory conflicts with a file"));
             }
             if existing.is_none() { fs::create_dir(&to)?; }
-            carry_user_data(&from, &to, existing.is_some(), profile_root)?;
+            carry_user_data_except(&from, &to, existing.is_some(), profile_root, fresh_wins)?;
             continue;
         }
         if !metadata.is_file() || existing.as_ref().is_some_and(|entry| !entry.is_file()) {
@@ -758,7 +904,8 @@ fn carry_user_data(old: &Path, new: &Path, merge: bool, profile_root: &Path) -> 
         }
         if existing.is_some() {
             let relative = from.strip_prefix(profile_root).map_err(|_| io::Error::other("invalid emulator data path"))?;
-            if !(keeps_settings(relative) || player_data(relative) && !program_file(relative)) || entry.file_name() == PACKAGE_MARK { continue; }
+            if !(keeps_settings(relative) || player_data(relative) && !program_file(relative)) || entry.file_name() == PACKAGE_MARK
+                || shipped(relative, fresh_wins) { continue; }
             fs::remove_file(&to)?;
         } else if merge && program_file(&from) {
             continue;
@@ -787,14 +934,14 @@ fn linked_entry(metadata: &fs::Metadata) -> bool {
 }
 
 /// Puts `fresh` in place of `target`, carrying the player's data over. The old version is deleted. Renaming the old folder fails while the emulator (or a game in it) runs, and then nothing changes.
-fn replace_installed(root: &Path, target: &Path, fresh: &Path) -> Result<(), String> {
+fn replace_installed(root: &Path, target: &Path, fresh: &Path) -> Result<(), Failure> {
     let name = target.file_name().and_then(|name| name.to_str()).ok_or(FAILED)?;
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
     let backup_name = format!(".previous-intact-{name}-{nonce}");
     let previous = root.join(&backup_name);
     fs::rename(target, &previous).map_err(|_| BUSY)?;
     let result = (|| {
-        carry_user_data(&previous, fresh, true, &previous)?;
+        carry_user_data_except(&previous, fresh, true, &previous, shipped_folders(name))?;
         let mut receipt = OpenOptions::new().write(true).create_new(true).open(fresh.join(UPDATE_RECEIPT))?;
         receipt.write_all(backup_name.as_bytes())?;
         receipt.sync_all()?;
@@ -802,11 +949,11 @@ fn replace_installed(root: &Path, target: &Path, fresh: &Path) -> Result<(), Str
         fs::rename(fresh, target)
     })();
     if let Err(error) = result {
-        crate::log::warn(&format!("emulator {name}: rolling back an interrupted replacement ({error})"));
+        crate::failure::warn(Code::EmulatorUpdateFailed, &format!("emulator {name}: rolling back an interrupted replacement ({error})"));
         if fs::rename(&previous, target).is_err() {
-            crate::log::warn(&format!("emulator {name}: the previous version stays in {}", previous.display()));
+            crate::failure::warn(Code::EmulatorUpdateFailed, &format!("emulator {name}: the previous version stays in {}", previous.display()));
         }
-        return Err(FAILED.to_owned());
+        return Err(FAILED.into());
     }
     recycle(&previous, name);
     Ok(())
@@ -817,7 +964,7 @@ fn replace_installed(root: &Path, target: &Path, fresh: &Path) -> Result<(), Str
 fn recycle(path: &Path, id: &str) {
     match fs::remove_dir_all(path) {
         Ok(()) => crate::log::info(&format!("emulator {id}: previous version deleted")),
-        Err(error) => crate::log::warn(&format!("emulator {id}: could not delete the previous version ({error})")),
+        Err(error) => crate::failure::warn(Code::EmulatorCleanupFailed, &format!("emulator {id}: could not delete the previous version ({error})")),
     }
 }
 
@@ -878,7 +1025,7 @@ fn installed_package(target: &Path) -> Option<String> {
 fn github_release(id: &str) -> Option<(&'static str, fn(&str) -> bool)> {
     Some(match id {
         "flycast" => ("flyinghead/flycast", |name| name.starts_with("flycast-win64-") && name.ends_with(".zip")),
-        "xemu" => ("xemu-project/xemu", |name| name == "xemu-win-x86_64-release.zip"),
+        "xbased" => ("crazyriddler/xbased", |name| name.starts_with("xbased-") && name.ends_with("-windows-x64.zip")),
         "ppsspp" => ("hrydgard/ppsspp", |name| name.starts_with("ppsspp-v") && name.ends_with("-windows-x64.zip")),
         "xenia" => ("xenia-canary/xenia-canary", |name| name == "xenia_canary_windows.7z"),
         "pcsx2" => ("PCSX2/pcsx2", |name| name.starts_with("pcsx2-v") && name.ends_with("-windows-x64-qt.7z")),
@@ -887,6 +1034,9 @@ fn github_release(id: &str) -> Option<(&'static str, fn(&str) -> bool)> {
         "azahar" => ("azahar-emu/azahar", |name| name.starts_with("azahar-windows-mxe-") && name.ends_with(".zip")),
         "vita3k" => ("Vita3K/Vita3K-builds", |name| name.starts_with("vita3k-") && name.ends_with("-windows-x86_64.7z")),
         "duckstation" => ("stenzek/duckstation", |name| name == "duckstation-windows-x64-release.zip"),
+        "mgba" => ("mgba-emu/mgba", |name| name.starts_with("mgba-") && name.ends_with("-win64.7z")),
+        "mesen" => ("nesdev-org/MesenCE", |name| name.starts_with("mesen_") && name.ends_with("_windows.zip")),
+        "melonds" => ("melonDS-emu/melonDS", |name| name.starts_with("melonds-") && name.ends_with("-windows-x86_64.zip")),
         _ => return None,
     })
 }
@@ -920,6 +1070,9 @@ async fn newest(id: &'static str) -> Result<(Package, String), String> {
         .header("Accept", "application/vnd.github+json");
     let release = crate::art::get_json(request).await.ok_or("GitHub did not answer")?;
     let tag = release.get("tag_name").and_then(serde_json::Value::as_str).filter(|tag| tag.len() <= 80).unwrap_or_default().to_owned();
+    // The newest release is the one this Aster already knows, with its own checksum: nothing to look up.
+    // Older releases (Cemu's) carry no checksum on GitHub, and every check used to end as a failure.
+    if !tag.is_empty() && pinned.source.url.contains(&format!("/{tag}/")) { return Ok((pinned, tag)); }
     let (url, sha256, bytes) = github_asset(repo, &release, matches).ok_or("the release has no verifiable Windows file")?;
     // A handful of short strings per start, for as long as Aster runs.
     let source = DownloadSource { url: Box::leak(url.into_boxed_str()), sha256: Box::leak(sha256.into_boxed_str()), bytes };
@@ -946,7 +1099,8 @@ async fn newest_eden(pinned: Package) -> Result<(Package, String), String> {
     let notes = release.get("body").and_then(serde_json::Value::as_str).unwrap_or_default();
     let url = eden_windows_build(&tag, notes).ok_or("the nightly has no Windows build")?;
     let head = crate::art::client().head(&url).send().await.map_err(|_| "Eden's server did not answer")?;
-    let bytes = head.status().is_success().then(|| head.content_length()).flatten()
+    // The answer has no body: its length is in the header only.
+    let bytes = head.status().is_success().then(|| head.headers().get(reqwest::header::CONTENT_LENGTH)?.to_str().ok()?.parse::<u64>().ok()).flatten()
         .filter(|size| (1..=1536 * 1024 * 1024).contains(size)).ok_or("the nightly has no size")?;
     let source = DownloadSource { url: Box::leak(url.into_boxed_str()), sha256: "", bytes };
     Ok((Package { id: "eden", source, executable: pinned.executable }, tag))
@@ -977,13 +1131,51 @@ pub(crate) fn update_in_background(app: AppHandle) {
                 Err(error) => { crate::log::info(&format!("emulator {id}: no update check this time ({error})")); continue; }
             };
             if installed_package(&target) == Some(package.source.key()) { continue; }
-            match update(&app, &root, &target, package).await {
-                Ok(()) => crate::log::info(&format!("emulator {id}: updated to {version}")),
-                Err(error) if error == BUSY => crate::log::info(&format!("emulator {id}: update waits for the next start, the emulator is open")),
-                Err(error) => crate::log::warn(&format!("emulator {id}: update failed ({error})")),
-            }
+            let cancel = std::sync::Arc::new(AtomicBool::new(false));
+            if let Ok(mut running) = UPDATE_CANCEL.lock() { running.push((id, cancel.clone())); }
+            let result = update(&app, &root, &target, package, &version, &cancel).await;
+            if let Ok(mut running) = UPDATE_CANCEL.lock() { running.retain(|(running, _)| running != id); }
+            let phase = match result {
+                Ok(true) => { crate::log::info(&format!("emulator {id}: updated to {version}")); "done" }
+                Ok(false) => {
+                    crate::failure::warn(Code::EmulatorUpdateCancelled, &format!("emulator {id}: update to {version} cancelled, it is offered again at the next start"));
+                    "cancelled"
+                }
+                Err(error) if error.is(Code::EmulatorBusy) => {
+                    crate::log::info(&format!("emulator {id}: update waits for the next start, the emulator is open"));
+                    "waiting"
+                }
+                Err(error) => {
+                    crate::failure::warn(error.code.or(Code::EmulatorUpdateFailed), &format!("emulator {id}: update failed ({error})"));
+                    "failed"
+                }
+            };
+            report_update(&app, id, phase, 0, 0, &version, false);
         }
     });
+}
+
+/// The updates running now, each with the switch that stops it. One runs at a time, but the list keeps
+/// the cancel tied to the emulator the player picked in the activity menu.
+static UPDATE_CANCEL: std::sync::Mutex<Vec<(&'static str, std::sync::Arc<AtomicBool>)>> = std::sync::Mutex::new(Vec::new());
+
+/// One emulator's update or background install, as a row of the activity menu (src/emulatorUpdates.ts).
+/// `phase` is download, install, done, cancelled, waiting (the emulator is open) or failed.
+fn report_update(app: &AppHandle, id: &str, phase: &str, received: u64, total: u64, version: &str, cancellable: bool) {
+    let _ = app.emit_to("main", "aster:emulator-update", serde_json::json!({
+        "preset": id, "phase": phase, "received": received, "total": total, "version": version, "cancellable": cancellable,
+    }));
+}
+
+/// The player stopped an emulator update from the activity menu. What was downloaded stays, so the next
+/// start goes on from there.
+#[tauri::command]
+pub fn emulator_update_cancel(preset: String) {
+    if let Ok(running) = UPDATE_CANCEL.lock() {
+        for (id, flag) in running.iter() {
+            if *id == preset { flag.store(true, Ordering::Release); }
+        }
+    }
 }
 
 /// Half-downloaded archives of versions that are no longer the newest.
@@ -998,14 +1190,22 @@ fn remove_stale_downloads(root: &Path, id: &str, current: &str) {
     }
 }
 
-async fn update(app: &AppHandle, root: &Path, target: &Path, package: Package) -> Result<(), String> {
+/// `Ok(false)` when the player cancelled it.
+async fn update(app: &AppHandle, root: &Path, target: &Path, package: Package, version: &str, cancel: &AtomicBool) -> Result<bool, Failure> {
     let _installing = INSTALL.lock().await;
     if package.id != "retroarch" {
         remove_stale_downloads(root, package.id, &format!(".{}-{}.download", package.id, package.source.key()));
     }
-    let DownloadedPackage { archive, archive_path, cores } = download_package(root, &package, None, |_, _| {}).await?.ok_or(FAILED)?;
-    let (root, target) = (root.to_owned(), target.to_owned());
     let id = package.id;
+    let total = package.download_size();
+    report_update(app, id, "download", 0, total, version, true);
+    let downloaded = download_package(root, &package, Some(cancel), |_, received| {
+        report_update(app, id, "download", received, total, version, true);
+    }).await?;
+    let Some(DownloadedPackage { archive, archive_path, cores }) = downloaded else { return Ok(false) };
+    if cancel.load(Ordering::Acquire) { return Ok(false); }
+    report_update(app, id, "install", total, total, version, false);
+    let (root, target) = (root.to_owned(), target.to_owned());
     tauri::async_runtime::spawn_blocking(move || {
         let stage = Staging::create(&root).map_err(|_| FAILED)?;
         let (cores, extra_path) = cores.map_or((None, None), |(file, path)| (Some(file), Some(path)));
@@ -1013,21 +1213,84 @@ async fn update(app: &AppHandle, root: &Path, target: &Path, package: Package) -
         #[cfg(windows)]
         let _cemu_launch = (id == "cemu").then(crate::emulators::cemu_ready::lock_for_update).transpose().map_err(|_| BUSY)?;
         if crate::emulators::managed_binary_running(&target.join(package.executable)).unwrap_or(true) {
-            return Err(BUSY.to_owned());
+            return Err(BUSY);
         }
         replace_installed(&root, &target, &fresh)?;
         // The archive stays while the emulator is open, so the next start does not download it again.
         remove_downloads(package.id, std::iter::once(archive_path).chain(extra_path));
-        Ok::<(), String>(())
+        Ok::<(), Failure>(())
     }).await.map_err(|_| FAILED)??;
     let _ = app.emit_to("main", "aster:emulator-updated", serde_json::json!({ "preset": id }));
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+
+    fn retroarch_fixture(root: &Path) -> (PathBuf, Package) {
+        let package = Package {
+            id: "retroarch",
+            executable: "retroarch.exe",
+            source: DownloadSource { url: "", sha256: "fixture", bytes: 1 },
+        };
+        let target = root.join(package.id);
+        fs::create_dir_all(target.join("cores")).unwrap();
+        fs::write(target.join(package.executable), "old binary").unwrap();
+        fs::write(target.join(PACKAGE_MARK), package.source.sha256).unwrap();
+        (target, package)
+    }
+
+    #[test]
+    fn retroarch_adds_only_missing_cores_and_preserves_concurrent_changes() {
+        let root = Staging::create(&std::env::temp_dir()).unwrap();
+        let (target, package) = retroarch_fixture(&root.0);
+        let cores = target.join("cores");
+        let extra = ["fbneo_libretro.dll", "dosbox_pure_libretro.dll", "scummvm_libretro.dll"];
+        for &(_, file, _) in RETROARCH_PLATFORMS {
+            if !extra.contains(&file) { fs::write(cores.join(file), "original").unwrap(); }
+        }
+        fs::write(target.join("retroarch.cfg"), "settings").unwrap();
+        fs::write(cores.join("custom.dll"), "mine").unwrap();
+        let selected = missing_retroarch_cores(&target, &package).unwrap();
+        assert_eq!(selected.len(), extra.len());
+        {
+            let stage = Staging::create(&root.0).unwrap();
+            let extracted = stage.0.join(RETROARCH_ROOT).join("cores");
+            fs::create_dir_all(&extracted).unwrap();
+            fs::write(extracted.join(extra[0]), "new").unwrap();
+            assert!(add_retroarch_cores(&target, &package, &stage.0, &selected).is_err());
+            assert!(!cores.join(extra[0]).exists());
+            for name in extra { fs::write(extracted.join(name), "new").unwrap(); }
+            fs::write(cores.join(extra[2]), "manual").unwrap();
+            add_retroarch_cores(&target, &package, &stage.0, &selected).unwrap();
+        }
+        assert!(missing_retroarch_cores(&target, &package).unwrap().is_empty());
+        for (file, expected) in [(extra[0], "new"), (extra[1], "new"), (extra[2], "manual"),
+            ("genesis_plus_gx_libretro.dll", "original"), ("custom.dll", "mine")] {
+            assert_eq!(fs::read_to_string(cores.join(file)).unwrap(), expected);
+        }
+        assert_eq!(fs::read_to_string(target.join(package.executable)).unwrap(), "old binary");
+        assert_eq!(fs::read_to_string(target.join("retroarch.cfg")).unwrap(), "settings");
+    }
+
+    #[test]
+    fn retroarch_refuses_foreign_packages_and_obstructed_cores() {
+        let root = Staging::create(&std::env::temp_dir()).unwrap();
+        let (target, mut package) = retroarch_fixture(&root.0);
+        let marker = target.join(PACKAGE_MARK);
+        fs::remove_file(&marker).unwrap();
+        assert!(missing_retroarch_cores(&target, &package).is_err());
+        fs::write(&marker, "other version").unwrap();
+        assert!(missing_retroarch_cores(&target, &package).is_err());
+        fs::write(&marker, package.source.sha256).unwrap();
+        fs::create_dir(target.join("cores/fbneo_libretro.dll")).unwrap();
+        assert!(missing_retroarch_cores(&target, &package).is_err());
+        fs::remove_dir(target.join("cores/fbneo_libretro.dll")).unwrap();
+        package.id = "dolphin";
+        assert!(missing_retroarch_cores(&target, &package).is_err());
+    }
 
     #[test]
     fn saves_and_memory_cards_are_the_players_even_when_the_new_version_ships_one() {
@@ -1037,6 +1300,33 @@ mod tests {
         }
         for path in ["resources/GameIndex.bin", "Sys/GC/font_western.bin", "duckstation.exe"] {
             assert!(!player_data(Path::new(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn an_update_keeps_core_preferences_remaps_and_the_original_config() {
+        let stage = Staging::create(&std::env::temp_dir()).unwrap();
+        let target = stage.0.join("retroarch");
+        let fresh = stage.0.join("fresh");
+        let settings = [
+            "retroarch.cfg",
+            "retroarch.cfg.aster-original",
+            "retroarch.cfg.aster-backup",
+            "retroarch.cfg.aster-defaults.json",
+            "config/Genesis Plus GX/Genesis Plus GX.opt",
+            "config/Genesis Plus GX/Genesis Plus GX.opt.aster-preferences.json",
+            "config/remaps/Genesis Plus GX/Genesis Plus GX.rmp",
+        ];
+        for path in settings {
+            for (folder, contents) in [(&target, "player"), (&fresh, "default")] {
+                let file = folder.join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, contents).unwrap();
+            }
+        }
+        replace_installed(&stage.0, &target, &fresh).unwrap();
+        for path in settings {
+            assert_eq!(fs::read_to_string(target.join(path)).unwrap(), "player", "{path}");
         }
     }
 

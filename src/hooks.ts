@@ -62,10 +62,13 @@ function verticalEdge(box: HTMLElement, rect: DOMRect): "top" | "bottom" | null 
 export function useScrollFocus(
   ref: RefObject<HTMLElement | null>,
   dep: unknown,
-  { axis = "y", align = "nearest", enabled = true, retarget = false }: {
+  { axis = "y", align = "nearest", enabled = true, retarget = false, page }: {
     axis?: "x" | "y"; align?: "center" | "nearest" | "start"; enabled?: boolean; retarget?: boolean;
+    /** What the box shows. The first selection of another page is simply there: only moving within a page scrolls. */
+    page?: unknown;
   } = {},
 ) {
+  const lastPage = useRef(page);
   const lastBox = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!enabled || axis !== "y" || !retarget) return;
@@ -81,11 +84,13 @@ export function useScrollFocus(
     }
     const el = box?.querySelector<HTMLElement>(".is-focused");
     if (!box || !el) return;
+    const arrived = lastPage.current !== page;
+    lastPage.current = page;
     const tracking = axis === "y" && retarget;
-    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = arrived || matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (axis === "y" && el.closest("[data-top-action-scroll]") && el.closest(".setup-scroll-viewport") === box) {
       if (tracking) scrollGridTo(box, 0, navigationScrollBehavior(reduced));
-      else if (box.scrollTop) box.scrollTo({ top: 0, behavior: "smooth" });
+      else if (box.scrollTop) box.scrollTo({ top: 0, behavior: arrived ? "instant" : "smooth" });
       return;
     }
     const firstAlignment = lastBox.current !== box;
@@ -132,7 +137,7 @@ export function useScrollFocus(
     }
     stopGlide(box);
     box.scrollTo({ [axis === "y" ? "top" : "left"]: Math.max(0, target), behavior });
-  }, [ref, dep, axis, align, enabled, retarget]);
+  }, [ref, dep, axis, align, enabled, retarget, page]);
 }
 
 type ScrollAxis = "x" | "y";

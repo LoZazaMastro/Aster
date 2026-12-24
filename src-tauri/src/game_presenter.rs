@@ -104,7 +104,33 @@ fn should_show(source: HWND) -> bool {
     unsafe {
         GetForegroundWindow() == source && IsIconic(source) == 0 && IsWindowVisible(source) != 0
             && !crate::guide::presented()
+            // Not cloaked, drawn and of a real size on a monitor: the foreground alone proves nothing.
+            && crate::window_dashboard::front_facts(source, false).is_some_and(crate::window_dashboard::seen_by_player)
     }
+}
+
+/// Item 52: Aster's Home is open over this game and one of Aster's windows (or none, mid-switch) is in front.
+fn under_home(source: HWND) -> bool {
+    // Not while the window manager is handing the screen to the window chosen in it.
+    if !crate::guide::covers_screen() || crate::guide::presented_window().is_some_and(|window| window != source as isize) {
+        return false;
+    }
+    let front = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    if !front.is_null() { unsafe { GetWindowThreadProcessId(front, &mut pid); } }
+    front.is_null() || pid == std::process::id()
+}
+
+/// After the Home closes, the game may need a moment to come back (restored from a minimize, first
+/// frame redrawn). Meanwhile the last picture stays on the TV instead of the desktop.
+const RETURN_HOLD: Duration = Duration::from_millis(1500);
+
+/// What the surface does on this turn of the loop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum View { Live, Hold, Hidden }
+
+fn view(live: bool, under: bool, returning: bool) -> View {
+    if live { View::Live } else if under || returning { View::Hold } else { View::Hidden }
 }
 
 unsafe extern "system" fn surface_proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
@@ -227,13 +253,20 @@ unsafe fn run(source: HWND, stop: Arc<AtomicBool>, ready: &mpsc::SyncSender<bool
     let started = Instant::now();
     let mut first_frame: Option<Instant> = None;
     let mut shown = false;
+    // Item 52. The Home used to hide this surface the moment it was asked for, before its own window had
+    // painted: for a frame or more the TV showed the raw game window (at its own size, the desktop around
+    // it), and a game that minimizes or blanks itself when it loses the foreground left the screen black.
+    // Now the last picture of the game stays under the Home, frozen, and the surface keeps its place in
+    // the stack (the Home's windows are raised above it), until the game is live in front again.
+    let mut hold_until: Option<Instant> = None;
+    let mut held = false;
     let black = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
     let source_properties = bitmap_properties(false);
     let reason = loop {
         if stop.load(Ordering::Acquire) { break "stopped by Aster"; }
         if unsafe { IsWindow(source) } == 0 { break "game window closed"; }
         unsafe {
-            MsgWaitForMultipleObjects(1, &event.0, 0, 100, QS_ALLINPUT);
+            MsgWaitForMultipleObjects(1, &event.0, 0, 16, QS_ALLINPUT);
             let mut msg = std::mem::zeroed::<MSG>();
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 { DispatchMessageW(&msg); }
         }
@@ -285,18 +318,41 @@ unsafe fn run(source: HWND, stop: Arc<AtomicBool>, ready: &mpsc::SyncSender<bool
             }
         }
         if first_frame.is_none() && started.elapsed() > FIRST_FRAME { break "no picture from Windows"; }
-        let show = first_frame.is_some() && should_show(source);
-        if show != shown {
-            shown = show;
-            unsafe {
-                if show {
+        let now = Instant::now();
+        let under = shown && under_home(source);
+        if under { hold_until = Some(now + RETURN_HOLD); }
+        let returning = shown && hold_until.is_some_and(|until| now < until) && {
+            let front = unsafe { GetForegroundWindow() };
+            front.is_null() || front == source
+        };
+        let state = if first_frame.is_some() { view(should_show(source), under, returning) } else { View::Hidden };
+        unsafe {
+            match state {
+                View::Live if !shown => {
                     SetWindowPos(surface.0, HWND_TOPMOST, screen.left, screen.top, width as i32, height as i32,
                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                } else {
-                    ShowWindow(surface.0, SW_HIDE);
                 }
+                // Back from the Home: the game may have been raised while it was active, so the surface
+                // goes back on top once, without taking the foreground.
+                View::Live if held => {
+                    SetWindowPos(surface.0, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                }
+                // Never shown anew, never moved in the stack while the Home is over it.
+                View::Hold => {}
+                View::Hidden if shown => { ShowWindow(surface.0, SW_HIDE); }
+                _ => {}
             }
         }
+        if state == View::Hold && !held {
+            crate::log::info("game compositor: last picture kept under the Home");
+            crate::home_timing::mark("compositor-picture-held");
+        }
+        if held && state != View::Hold {
+            crate::home_timing::mark(if state == View::Live { "compositor-game-live" } else { "compositor-hidden" });
+        }
+        held = state == View::Hold;
+        if state == View::Live { hold_until = None; }
+        shown = state != View::Hidden;
     };
     let _ = session.Close();
     let _ = pool.Close();
@@ -305,7 +361,16 @@ unsafe fn run(source: HWND, stop: Arc<AtomicBool>, ready: &mpsc::SyncSender<bool
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use super::{fit, view, View};
+
+    #[test]
+    fn the_home_keeps_the_last_picture_and_another_program_takes_the_screen() {
+        assert_eq!(view(true, false, false), View::Live);
+        assert_eq!(view(false, true, false), View::Hold, "Home over the game");
+        assert_eq!(view(false, false, true), View::Hold, "game coming back after the Home");
+        assert_eq!(view(false, false, false), View::Hidden, "another program in front");
+        assert_eq!(view(true, true, true), View::Live);
+    }
 
     #[test]
     fn the_picture_keeps_its_proportions_and_is_centred() {

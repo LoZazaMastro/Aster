@@ -1,13 +1,4 @@
 {
-  "svcl": {
-    "version": "1.28",
-    "url": "https://www.nirsoft.net/utils/svcl-x64.zip",
-    "size": 91865,
-    "sha256": "7ba008e9ece8b3eda323ef01711e4647eb7f40b28dc25f98b2ed6a738810bfcd",
-    "payload": "svcl.exe",
-    "payload_size": 166400,
-    "payload_sha256": "0c4738296d253495bc995da7b5938e27b306c8f204dc9f7d4d5d455f1d8d3e38"
-  },
   "yt-dlp": {
     "version": "2026.12.06",
     "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe",

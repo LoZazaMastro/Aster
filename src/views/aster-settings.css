@@ -105,6 +105,14 @@
   width: 100%;
   height: auto;
 }
+/* The marks a row brings with it (an emulator, a controller, iiDB), as large as the icons here. */
+.aster-setting-context-icon > :is(.emulator-mark, .devices-mark) { width: 100%; height: auto; aspect-ratio: 1; }
+.aster-setting-context-icon > .iidb-logo { display: block; width: 100%; }
+.aster-setting-context-icon > .home-media-glyph { display: block; width: 100%; height: auto; aspect-ratio: 1; }
+.aster-setting-context-icon > .emulator-mark > img { display: block; width: 72%; height: 72%; object-fit: contain; }
+.aster-setting-context-icon > .devices-mark > .glyph { --g: 5 !important; }
+/* A brand mark fills its whole box, a Tabler icon keeps a margin inside it: give the mark the same air. */
+.aster-setting-context-icon svg[data-brand] { padding: 14%; box-sizing: border-box; }
 .aster-settings-context p { margin: 0; color: var(--ink-2); font-size: max(12px, 1.05rem); line-height: 1.5; overflow-wrap: anywhere; }
 .aster-settings-context .aster-settings-context-choice { color: var(--ink); font-weight: 650; }
 .aster-settings-nested { display: grid; grid-template-columns: minmax(0, 3.8fr) minmax(0, 1fr); align-items: stretch; flex: 1; min-height: 0; gap: clamp(12px, 2.2vw, 42px); }
@@ -368,6 +376,8 @@ html:not([data-pointer-navigation]) .aster-settings-volume .volume-slider:not(.i
 }
 .aster-light .aster-mode-choice > .aster-mode-check { color: var(--ui-accent-line); }
 .aster-mode-choice[aria-checked="true"] .aster-mode-check { visibility: visible; }
+/* With «Open Aster when the PC starts» off the two modes are dimmed (.aster-row:disabled) and take no pointer. */
+.aster-mode-choice:disabled { pointer-events: none; }
 .aster-settings-weather .setup-weather { margin: auto; width: min(100%, 65rem); }
 @media (max-width: 760px) {
   .settings.aster-settings { --settings-title-left: max(10px, 3vw); }

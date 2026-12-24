@@ -111,7 +111,7 @@ pub async fn news_article_page(app: AppHandle, caller: Webview, url: String, pic
     if target.scheme() != "https" || !web_page(&target) || target.host_str().is_none() { return Err(ERROR.into()); }
     // A card's picture rides on the same command (no new IPC surface): only `url` (the publisher's address
     // for a Google News link) and `image` are filled.
-    if picture == Some(true) { return Ok(article_picture(&app, target).await); }
+    if picture == Some(true) { return article_picture(&app, target).await; }
     // One page at a time; later requests wait their turn (tokio's Mutex is a fair FIFO queue).
     READERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let _gate = GATE.lock().await;
@@ -199,7 +199,9 @@ const READ_PICTURE: &str = r##"(() => {
 })()"##;
 
 fn blocked_page(html: &str) -> bool {
-    let lower = html[..html.len().min(60_000)].to_ascii_lowercase();
+    let mut end = html.len().min(60_000);
+    while !html.is_char_boundary(end) { end -= 1; }
+    let lower = html[..end].to_ascii_lowercase();
     let title = lower.split("<title").nth(1).and_then(|rest| rest.split_once('>')).map(|(_, rest)| rest.split("</title").next().unwrap_or_default().trim().to_owned()).unwrap_or_default();
     ["just a moment", "attention required", "access denied", "forbidden", "are you a robot", "captcha", "pardon our interruption", "request blocked", "verifying"]
         .iter().any(|word| title.starts_with(word))
@@ -207,9 +209,11 @@ fn blocked_page(html: &str) -> bool {
         || (html.len() < 60_000 && ["cf-browser-verification", "cf_chl_", "captcha-delivery.com", "errors.edgesuite.net", "px-captcha"].iter().any(|marker| lower.contains(marker)))
 }
 
-fn picture_of(html: &str, address: &str) -> Option<String> {
-    let hero = structured::read(html, address)?.hero?;
-    usable_picture(&hero)
+fn picture_of(html: &str, address: &str) -> Result<Option<String>, String> {
+    if html.trim().is_empty() || blocked_page(html) || !Url::parse(address).is_ok_and(|url| web_page(&url) && url.scheme() == "https") {
+        return Err(ERROR.into());
+    }
+    Ok(structured::read(html, address).and_then(|story| story.hero).and_then(|hero| usable_picture(&hero)))
 }
 
 /// A publisher's script that had no picture can leave the word «undefined» or «null» where the
@@ -224,27 +228,28 @@ fn usable_picture(address: &str) -> Option<String> {
 
 /// The page in the hidden window for its picture only: it waits while the reader needs the window and gives it
 /// back as soon as a reader request arrives.
-async fn picture_from_browser(app: &AppHandle, target: Url) -> Option<(String, String)> {
+// Only a successfully read page can establish that there is no image. A temporary
+// failure must not be stored as a six-hour negative entry by the client.
+async fn picture_from_browser(app: &AppHandle, target: Url) -> Result<(Option<String>, String), String> {
     use std::sync::atomic::Ordering;
     let queued = tokio::time::Instant::now();
     let gate = loop {
         if READERS.load(Ordering::SeqCst) == 0 {
             if let Ok(gate) = GATE.try_lock() { break gate; }
         }
-        if queued.elapsed() > Duration::from_secs(45) { return None; }
+        if queued.elapsed() > Duration::from_secs(45) { return Err(ERROR.into()); }
         tokio::time::sleep(Duration::from_millis(400)).await;
     };
-    let closing = Closing(hidden_window(app, target).ok()?);
+    let closing = Closing(hidden_window(app, target)?);
     let started = tokio::time::Instant::now();
     let found = loop {
         tokio::time::sleep(Duration::from_millis(350)).await;
-        if READERS.load(Ordering::SeqCst) > 0 || started.elapsed() > Duration::from_secs(12) { break None; }
+        if READERS.load(Ordering::SeqCst) > 0 || started.elapsed() > Duration::from_secs(12) { break Err(ERROR.into()); }
         let Some(state) = run(&closing.0, READ_PICTURE).await else { continue };
         if state["ready"].as_bool() != Some(true) { continue; }
         let address = state["url"].as_str().unwrap_or_default().to_owned();
         let html = state["html"].as_str().unwrap_or_default();
-        if blocked_page(html) || !Url::parse(&address).is_ok_and(|url| url.scheme() == "https") { break None; }
-        break picture_of(html, &address).map(|picture| (picture, address));
+        break picture_of(html, &address).map(|image| (image, address));
     };
     drop(closing);
     drop(gate);
@@ -254,24 +259,23 @@ async fn picture_from_browser(app: &AppHandle, target: Url) -> Option<(String, S
 /// The picture of an article for its card on the News board, for feeds that carry none (Google News, Eurosport).
 /// Plain HTTP on the user's network first (the reader's path); the hidden window only when the publisher turns
 /// plain clients away, and then at lower priority than the reader. `url` is the publisher's address when known.
-async fn article_picture(app: &AppHandle, target: Url) -> NewsArticlePage {
-    let answer = |image: Option<String>, address: Option<String>, target: &Url| NewsArticlePage {
-        url: address.unwrap_or_else(|| target.to_string()), html: String::new(), article: None, image,
+async fn article_picture(app: &AppHandle, target: Url) -> Result<NewsArticlePage, String> {
+    let answer = |image: Option<String>, url: String| NewsArticlePage {
+        url, html: String::new(), article: None, image,
     };
     let google = target.host_str() == Some("news.google.com");
     let publisher = if google { google::resolve(&target).await } else { Some(target.to_string()) };
     if let Some(address) = &publisher {
         if let Ok(html) = crate::aster_services::aster_public_data(address.clone()).await {
-            if !blocked_page(&html) {
+            if let Ok(image) = picture_of(&html, address) {
                 // A page that answered without a picture: a browser would find none either.
-                return answer(picture_of(&html, address), Some(address.clone()), &target);
+                return Ok(answer(image, address.clone()));
             }
         }
     }
-    let start = publisher.as_deref().and_then(|address| Url::parse(address).ok()).unwrap_or_else(|| target.clone());
-    let found = picture_from_browser(app, start).await;
-    let address = found.as_ref().map(|(_, address)| address.clone()).or(publisher);
-    answer(found.map(|(image, _)| image), address, &target)
+    let start = publisher.as_deref().and_then(|address| Url::parse(address).ok()).unwrap_or(target);
+    let (image, address) = picture_from_browser(app, start).await?;
+    Ok(answer(image, address))
 }
 
 #[cfg(test)]
@@ -280,9 +284,19 @@ mod tests {
 
     #[test]
     fn recognises_blocked_pages() {
+        assert!(!blocked_page(&format!("{}è", "a".repeat(59_999))));
         assert!(blocked_page("<HTML><HEAD>\n<TITLE>Access Denied</TITLE></HEAD><BODY>errors.edgesuite.net</BODY></HTML>"));
         assert!(blocked_page("<html><head><title>Eurosport is not available in your region</title></head></html>"));
         assert!(!blocked_page("<html><head><title>Sinner e Alcaraz - Eurosport</title></head><body><p>Testo</p></body></html>"));
+    }
+
+    #[test]
+    fn only_a_readable_page_can_report_a_missing_picture() {
+        let address = "https://example.org/article";
+        assert!(picture_of("", address).is_err());
+        assert!(picture_of("<title>Access denied</title>", address).is_err());
+        assert!(picture_of("<html>error</html>", "chrome-error://chromewebdata/").is_err());
+        assert_eq!(picture_of("<html><title>A report</title><article>Text</article></html>", address), Ok(None));
     }
 
     #[test]

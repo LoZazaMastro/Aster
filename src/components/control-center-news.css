@@ -9,6 +9,8 @@
 }
 .cc-news-screen {
   width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
@@ -17,6 +19,7 @@
 }
 .news-tab-view .cc-news-screen { grid-template-rows: minmax(0, 1fr); gap: 0; }
 .cc-news-head {
+  min-width: 0;
   position: relative;
   z-index: 1;
   display: flex;
@@ -38,7 +41,7 @@
    target or hit area. Only its artwork and halo can rise above the ribbon.
    Scope each anchor to its button during overlapping returns. */
 @supports (anchor-scope: --news-card) {
-  .view.is-active:has(> .news-tab-view .cc-news-tile[data-lean-glow]) {
+  .view.is-active[data-shows~="top-news-tab-view-cc-news-tile-data-lean-glow"][data-shows~="top-news-tab-view-cc-news-tile-data-lean-glow"][data-shows~="top-news-tab-view-cc-news-tile-data-lean-glow"] {
     z-index: 25;
     pointer-events: none;
     & .cc-news-scroll { mask-image: none; pointer-events: auto; }

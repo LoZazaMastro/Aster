@@ -1,3 +1,4 @@
+use crate::emulators::emulation_textures::game_enhancements::retro_cheats;
 use crate::emulation_catalog::{Console, CONSOLES};
 use crate::emulators::rom_discovery::{self, ProbeCache, RomCandidate};
 use serde::Serialize;
@@ -229,10 +230,18 @@ pub(crate) async fn emulation_scan_catalog(
         let user = state.user.lock().unwrap();
         crate::emulators::reviewed_catalog_preferences(&user.settings)
     };
-    if let Some(id) = platform.as_deref() {
-        scan.games.retain(|game| {
+    if let Some(console) = platform.as_deref().and_then(crate::emulation_catalog::console_by_id) {
+        let explicit_root = match scan.roots.as_slice() {
+            [root] if !include_default_roots => Some(Path::new(root)),
+            _ => None,
+        };
+        scan.games.retain_mut(|game| {
             let key = crate::emulators::emulation_path_key(game.path());
-            game.reviewed_platform(assignments.get(&key).map(String::as_str)) == Some(id)
+            let assignment = assignments.get(&key).map(String::as_str);
+            if let (Some(root), None) = (explicit_root, assignment) {
+                game.select_for_folder(console, root);
+            }
+            game.reviewed_platform(assignment) == Some(console.id)
         });
     }
     if new_only == Some(true) {
@@ -286,6 +295,25 @@ pub(crate) async fn emulation_scan_catalog(
         if let Some(path) = crate::emulation_metadata::catalog_archive(&dir, &cancelled, isolated).await {
             let scan_cancel = cancelled.clone();
             let review_assignments = assignments.clone();
+            // What is inside a cartridge says which game it is better than its file's name. One that no list has (a
+            // translation, a hack) goes by its name, as does everything else. A Nintendo DS game is large and its
+            // code already names it: read whole only when it doesn't.
+            let cartridges: Vec<(String, &'static str)> = if isolated { Vec::new() } else {
+                scan.games.iter().filter_map(|game| {
+                    let key = crate::emulators::emulation_path_key(game.path());
+                    let console = game.reviewed_platform(assignments.get(&key).map(String::as_str))?;
+                    (retro_cheats::listed(console) && !associations.contains_key(&key) && (console != "nds" || !game.named_by_code()))
+                        .then(|| (game.path().to_owned(), console))
+                }).collect()
+            };
+            if !cartridges.is_empty() {
+                let asked = cartridges.len();
+                let names = retro_cheats::dump_names(cartridges, dir.join("rom-fingerprints.json"), cancelled.clone()).await;
+                crate::log::info(&format!("rom fingerprints: {} of {asked} cartridges recognized, the others go by their name", names.len()));
+                for game in &mut scan.games {
+                    if let Some(name) = names.get(game.path()) { game.recognize(name); }
+                }
+            }
             scan.games = tauri::async_runtime::spawn_blocking(move || {
                 let mut games = scan.games;
                 let _ = crate::emulation_metadata::enrich(&path, &mut games, &review_assignments, &associations, &scan_cancel, isolated);

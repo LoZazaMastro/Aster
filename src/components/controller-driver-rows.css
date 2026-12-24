@@ -1,0 +1,7 @@
+/* Settings > System > Controller drivers: what stands at the end of each row. */
+.controller-driver-state { display: inline-flex; align-items: center; justify-content: flex-end; gap: .5rem; white-space: nowrap; }
+.controller-driver-state > .aster-icon { flex: none; width: 1.25em; height: 1.25em; color: var(--ui-good); }
+/* The bar needs a width of its own: a row's value is as wide as its text. */
+.controller-driver-progress { display: block; width: max(120px, 14rem); max-width: 100%; margin-inline-start: auto; }
+/* The button is the row's own action (A, or a click anywhere on the row): it takes no pointer of its own. */
+.controller-driver-install { pointer-events: none; }

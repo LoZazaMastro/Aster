@@ -23,7 +23,7 @@ const continents = ["Europe", "North America", "South America", "Asia", "Oceania
 type Continent = typeof continents[number];
 const continentFor: Record<string, Continent> = {
   IT: "Europe", GB: "Europe", FR: "Europe", DE: "Europe", ES: "Europe",
-  PT: "Europe", PL: "Europe", UA: "Europe", NL: "Europe", SE: "Europe", CZ: "Europe", RO: "Europe", GR: "Europe", DK: "Europe", BG: "Europe", HU: "Europe", FI: "Europe", NO: "Europe",
+  PT: "Europe", PL: "Europe", UA: "Europe", NL: "Europe", SE: "Europe", CZ: "Europe", RO: "Europe", GR: "Europe", DK: "Europe", BG: "Europe", MK: "Europe", HU: "Europe", FI: "Europe", NO: "Europe",
   CN: "Asia", KR: "Asia", TR: "Asia", ID: "Asia", TH: "Asia", VN: "Asia",
   MX: "North America", CR: "North America", PA: "North America", GT: "North America", HN: "North America", SV: "North America", NI: "North America", DO: "North America", CU: "North America", PR: "North America",
   BR: "South America", AR: "South America", CL: "South America", CO: "South America", PE: "South America", UY: "South America", EC: "South America", PY: "South America", BO: "South America", VE: "South America",
@@ -46,7 +46,7 @@ export function SetupNews({ onBack, onNext }: Props) {
   const savedCountry = useStore((state) => state.settings?.aster?.newsCountry);
   const savedFeeds = useStore((state) => state.settings?.aster?.newsFeeds);
   const savedTopics = useStore((state) => state.settings?.aster?.newsTopics);
-  const [country, setCountry] = useState(() => savedCountry && feedCatalog.has(savedCountry) ? savedCountry : newsCountryFor(language()));
+  const [country, setCountry] = useState(() => newsCountryFor(language(), savedCountry));
   const [stageIndex, setStageIndex] = useState(0);
   const [direction, setDirection] = useState(1);
   const stage = stages[stageIndex];

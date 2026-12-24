@@ -55,7 +55,8 @@
   corner-shape: var(--ui-corner);
   background: color-mix(in srgb, var(--ink) 3%, var(--ui-canvas));
 }
-.music-eq-plot { height: 100%; position: relative; }
+.music-eq-plot { height: 100%; position: relative; --music-eq-glide: .16s; }
+@media (prefers-reduced-motion: reduce) { .music-eq-plot { --music-eq-glide: 0s; } }
 .music-eq-line {
   width: 100%;
   height: 100%;
@@ -65,7 +66,7 @@
 }
 .music-eq-line line { stroke: var(--stroke); stroke-width: 1; }
 .music-eq-line .music-eq-zero { stroke: var(--ink); stroke-opacity: .3; }
-.music-eq-line path { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; }
+.music-eq-line path { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; transition: d var(--music-eq-glide) var(--ease); }
 .music-eq-chart[data-enabled="false"] .music-eq-line path { stroke: var(--ink-2); }
 .music-eq-band { position: absolute; inset: 0; pointer-events: none; }
 .music-eq-tick, .music-eq-frequency, .music-eq-value {
@@ -83,6 +84,8 @@
   z-index: 1;
   left: var(--band-x);
   top: var(--band-y);
+  /* Andrea, 22 Dec: a point glides to its new level instead of jumping a step at a time. */
+  transition: top var(--music-eq-glide) var(--ease);
   transform: translate(-50%, -50%);
   pointer-events: auto;
   touch-action: none;
@@ -108,6 +111,26 @@
 .music-eq-point.is-focused { z-index: 2; }
 .music-eq-point.is-editing, .music-eq-point.is-editing:hover { border-color: var(--ui-focus-color); }
 .music-eq-point.is-editing::before { background: var(--accent); border-color: var(--accent); }
+/* Andrea, 22 Dec: choosing a point sends out a wave, as a click of Aster's pointer does; letting it go fades
+   the ring and the fill out instead of cutting them off. */
+.music-eq-point { transition: top var(--music-eq-glide) var(--ease), border-color .28s var(--ease); }
+.music-eq-point::before { transition: background-color .28s var(--ease), border-color .28s var(--ease); }
+.music-eq-point::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 52px;
+  height: 52px;
+  margin: -26px 0 0 -26px;
+  border-radius: 50%;
+  /* The same wave as the pointer's click (styles.css). */
+  background: radial-gradient(ellipse at 48% 48%, #a5e9ff22 3%, #8ccfff38 30%, #5d9df34d 49%, #a9e4ffc2 60%, #7ab8fc73 69%, transparent 86%);
+  mask-image: radial-gradient(closest-side, #000 52%, #000d 72%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.music-eq-point.is-editing::after { animation: aster-pointer-wave 560ms cubic-bezier(.18,.65,.28,1) both; }
+@media (prefers-reduced-motion: reduce) { .music-eq-point.is-editing::after { animation: none; } }
 .music-eq-value {
   bottom: calc(100% + .15rem);
   left: 50%;

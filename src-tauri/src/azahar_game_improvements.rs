@@ -1,6 +1,6 @@
 //! Azahar 2127.1 Gateway files for verified Program IDs in Aster-managed profiles.
-use super::{newline, ppsspp, read_optional, Compatibility, Improvement, Target, READ, UNAVAILABLE, WRITE};
-use crate::emulator_bios::store_firmware_config;
+use super::{newline, ppsspp, read_optional, Compatibility, Improvement, Target, READ, UNAVAILABLE};
+use super::nintendo_codes;
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -104,10 +104,53 @@ fn set_enabled(source: &str, key: &str, enabled: bool) -> Option<String> {
     Some(result)
 }
 
+// Gateway is a subset of the codes used on hardware. Skip unsupported
+// commands and incomplete inline data instead of installing part of a block.
+fn gateway_block(body: &str) -> Option<String> {
+    let mut result = Vec::new();
+    let mut data = 0;
+    for line in body.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if line.starts_with('*') { continue; }
+        let (command,value) = super::gecko_pair(line)?;
+        if data != 0 { data -= 1; }
+        else {
+            match command >> 28 {
+                0xc if value > 65535 => return None,
+                0xd if command >> 24 > 0xdd => return None,
+                0xe => data = value.div_ceil(8),
+                0xf => return None,
+                _ => {}
+            }
+        }
+        result.push(format!("{command:08X} {value:08X}"));
+        if result.len() > 1024 { return None; }
+    }
+    (data == 0 && !result.is_empty()).then(|| result.join("\n"))
+}
+
+fn available<'a>(local: &str, catalogue: &'a str) -> Vec<(Cheat<'a>, String)> {
+    let own = parse(local);
+    if !local.trim().is_empty() && own.is_empty() { return vec![]; }
+    let mut names = own.iter().map(|code| code.name.to_lowercase()).collect::<std::collections::HashSet<_>>();
+    parse(catalogue).into_iter().filter_map(|row| {
+        let block = gateway_block(&catalogue[row.body.clone()])?;
+        names.insert(row.name.to_lowercase()).then_some((row, block))
+    }).collect()
+}
+
+fn catalogue(target: &Target) -> std::sync::Arc<str> {
+    nintendo_codes::cached(nintendo_codes::azahar_url(&target.serial)).unwrap_or_default()
+}
+
 pub(super) fn rows(target: &Target) -> Result<Vec<Improvement>, String> {
     let path = path(target)?;
-    let Some(source) = read_optional(&path)? else { return Ok(Vec::new()); };
-    Ok(parse(&source).into_iter().map(|cheat| Improvement {
+    let source = read_optional(&path)?.unwrap_or_default();
+    let catalogue = catalogue(target);
+    let additional = available(&source, &catalogue).into_iter().map(|(mut code, _)| {
+        code.enabled = false;
+        code
+    });
+    Ok(parse(&source).into_iter().chain(additional).map(|cheat| Improvement {
         id: cheat.key,
         name: cheat.name.to_owned(),
         enabled: cheat.enabled,
@@ -117,19 +160,38 @@ pub(super) fn rows(target: &Target) -> Result<Vec<Improvement>, String> {
 
 pub(super) fn toggle(target: &Target, key: &str, enabled: bool) -> Result<(), String> {
     let path = path(target)?;
-    let source = read_optional(&path)?.ok_or(UNAVAILABLE)?;
-    let result = set_enabled(&source, key, enabled).ok_or(UNAVAILABLE)?;
-    let backup = path.with_extension("txt.aster-original");
-    if !ppsspp::safe_path(&backup) || (backup.exists() && !backup.is_file()) {
-        return Err(WRITE.into());
-    }
-    store_firmware_config(&path, Some(&source), &result, WRITE)
-        .map(|_| ()).map_err(str::to_owned)
+    let original = read_optional(&path)?;
+    let source = original.as_deref().unwrap_or_default();
+    let result = if let Some(result) = set_enabled(source, key, enabled) {
+        result
+    } else {
+        if !enabled { return Err(UNAVAILABLE.into()); }
+        let catalogue = catalogue(target);
+        let (code, block) = available(source, &catalogue).into_iter()
+            .find(|(row, _)| row.key == key).ok_or(UNAVAILABLE)?;
+        let eol = newline(source);
+        let mut next = source.to_owned();
+        if !next.is_empty() && !next.ends_with('\n') { next.push_str(eol); }
+        next.push_str(&format!("[{}]{eol}{ENABLED}{eol}{}{eol}", code.name, block.replace('\n',eol)));
+        if !parse(&next).iter().any(|row| row.key == key && row.enabled) { return Err(UNAVAILABLE.into()); }
+        next
+    };
+    super::write_game_config(&path, original.as_deref(), &result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_complete_gateway_blocks_only() {
+        let source = "[Coins]\n*note\n12345678 00000001\n[Hardware]\nF0000000 00000002\n[Incomplete]\nE0000000 00000010\n12345678 ABCDEF01\n";
+        let entries = available("", source);
+        assert_eq!(entries.len(),1);
+        assert_eq!(entries[0].0.name,"Coins");
+        assert!(available("[Coins]\n12345678 00000002",source).is_empty());
+        assert!(available("[Broken]\n*citra_enabled",source).is_empty());
+    }
 
     #[test]
     fn only_toggles_the_requested_block_and_preserves_bytes_and_identity() {

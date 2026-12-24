@@ -1,4 +1,5 @@
 //! Local title GPDs written by Xenia Canary, keyed by the Xbox 360 execution ID.
+use crate::failure::{Code, Failure};
 use crate::model::{Achievement, Game, Launch};
 use std::{
     collections::HashSet,
@@ -7,11 +8,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const TITLE_UNIDENTIFIED: &str = "Could not identify this Xbox 360 title";
-const NO_PROFILE: &str = "No local Xenia profile found";
-const MULTIPLE_PROFILES: &str = "Multiple local Xenia profiles found";
-const NOT_SAVED: &str = "Xenia has not saved achievements for this game";
-const INVALID_DATA: &str = "Invalid Xenia achievement data";
+const TITLE_UNIDENTIFIED: Failure = Failure::fixed(Code::XeniaTitleUnidentified, "Could not identify this Xbox 360 title");
+const NO_PROFILE: Failure = Failure::fixed(Code::XeniaNoProfile, "No local Xenia profile found");
+const MULTIPLE_PROFILES: Failure = Failure::fixed(Code::XeniaMultipleProfiles, "Multiple local Xenia profiles found");
+const NOT_SAVED: Failure = Failure::fixed(Code::XeniaNotSaved, "Xenia has not saved achievements for this game");
+const INVALID_DATA: Failure = Failure::fixed(Code::XeniaInvalidData, "Invalid Xenia achievement data");
 const MAX_GPD_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
@@ -23,10 +24,10 @@ pub(crate) fn is_xenia(game: &Game) -> bool {
 }
 
 pub(crate) fn get(game: &Game) -> Result<Vec<Achievement>, String> {
-    read_game(game).map_err(str::to_owned)
+    read_game(game).map_err(String::from)
 }
 
-fn read_game(game: &Game) -> Result<Vec<Achievement>, &'static str> {
+fn read_game(game: &Game) -> Result<Vec<Achievement>, Failure> {
     let Launch::Exe { path, args, cwd } = &game.launch else {
         return Err(TITLE_UNIDENTIFIED);
     };
@@ -44,7 +45,7 @@ fn read_game(game: &Game) -> Result<Vec<Achievement>, &'static str> {
     let saved = content_root(executable_folder, cwd, canary, args)
         .and_then(|root| read_title_achievements(&root, title_id));
     match saved {
-        Err(reason) if matches!(reason, NOT_SAVED | NO_PROFILE) =>
+        Err(reason) if reason.is(Code::XeniaNotSaved) || reason.is(Code::XeniaNoProfile) =>
             game_files(game.emulated_title_path.as_deref(), args, cwd).iter()
                 .find_map(|path| achievements_in_game(path, title_id)).ok_or(reason),
         saved => saved,
@@ -67,7 +68,7 @@ fn achievements_in_game(path: &Path, title_id: u32) -> Option<Vec<Achievement>> 
     crate::xenia_spa::achievements(&mut file, base, end, title_id, crate::xenia_spa::console_language())
 }
 
-fn read_title_achievements(root: &Path, title_id: u32) -> Result<Vec<Achievement>, &'static str> {
+fn read_title_achievements(root: &Path, title_id: u32) -> Result<Vec<Achievement>, Failure> {
     let profile = one_local_profile(root)?;
     let path = profile.join(format!("{title_id:08X}.gpd"));
     let bytes = read_small(&path, MAX_GPD_BYTES).map_err(|error| {
@@ -145,7 +146,7 @@ fn content_root(
     cwd: &Path,
     canary: bool,
     args: &[String],
-) -> Result<PathBuf, &'static str> {
+) -> Result<PathBuf, Failure> {
     let portable = args
         .iter()
         .rev()
@@ -311,7 +312,7 @@ fn read_small(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-fn one_local_profile(root: &Path) -> Result<PathBuf, &'static str> {
+fn one_local_profile(root: &Path) -> Result<PathBuf, Failure> {
     if !directory(root) {
         return Err(NO_PROFILE);
     }
@@ -354,7 +355,7 @@ fn one_local_profile(root: &Path) -> Result<PathBuf, &'static str> {
     }
 }
 
-fn list_directories(path: &Path) -> Result<Vec<PathBuf>, &'static str> {
+fn list_directories(path: &Path) -> Result<Vec<PathBuf>, Failure> {
     let mut directories = Vec::new();
     for (index, entry) in fs::read_dir(path).map_err(|_| INVALID_DATA)?.enumerate() {
         if index == 1024 {
@@ -374,7 +375,7 @@ fn is_xuid(value: &str) -> bool {
         && value != "0000000000000000"
 }
 
-fn title_from_path(path: &Path) -> Option<u32> {
+pub(crate) fn title_from_path(path: &Path) -> Option<u32> {
     let mut file = open_file(path).ok()?;
     let end = file.metadata().ok()?.len();
     let magic = read_at(&mut file, 0, 4, end)?;

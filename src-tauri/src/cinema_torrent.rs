@@ -538,7 +538,7 @@ fn prune_artwork_cache(root: &Path, jobs: &[JobRecord]) {
     }
 }
 
-fn public_artwork_ip(ip: IpAddr) -> bool {
+pub(crate) fn public_artwork_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [first, second, third, _] = ip.octets();

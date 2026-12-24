@@ -115,6 +115,18 @@ struct PlayerInternal {
 
 static PLAYER_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+/// Aster: set when a track stopped because Spotify kept refusing its key with the lasting code;
+/// the Connect receiver takes it to tell the player why (spotify_connect.rs).
+pub static KEY_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Aster: the lasting refusal has already stopped a track since the last key Spotify gave.
+static REFUSED_BEFORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Aster: Spotify's refusal `00 01` is the one that lasts for the account (librespot PR #1869).
+fn refusal_lasts((first, second): (u8, u8)) -> bool {
+    first == 0 && second == 1
+}
+
 enum PlayerCommand {
     Load {
         track_id: SpotifyUri,
@@ -1007,13 +1019,35 @@ impl PlayerTrackLoader {
         track_id: SpotifyId,
         file_id: librespot_core::FileId,
     ) -> Option<librespot_core::audio_key::AudioKey> {
+        // Aster, 21 Dec (issue #12, librespot #1649 and PR #1869): code 1 is Spotify refusing this
+        // account's keys, and asking again doesn't help; other codes come in bursts and pass. A
+        // refusal that is still code 1 after about a second ends the wait: the player is told
+        // why instead of waiting for the 20 s limit with an empty screen.
+        let mut lasting = 0;
         for wait_ms in [0u64, 250, 500, 1000, 2000, 3000, 5000, 8000, 10_000, 15_000, 20_000, 25_000] {
             if wait_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(wait_ms)).await;
             }
+            let _ = librespot_core::audio_key::take_last_refusal();
             match self.session.audio_key().request(track_id, file_id).await {
-                Ok(key) => return Some(key),
-                Err(e) => warn!("Unable to load key (try after a {wait_ms} ms pause): {e}"),
+                Ok(key) => {
+                    REFUSED_BEFORE.store(false, std::sync::atomic::Ordering::Release);
+                    return Some(key);
+                }
+                Err(e) => {
+                    let code = librespot_core::audio_key::take_last_refusal();
+                    warn!("Unable to load key (try after a {wait_ms} ms pause): {e}; refusal code {code:?}");
+                    lasting = if code.is_some_and(refusal_lasts) { lasting + 1 } else { 0 };
+                    // Aster: the refusal that lasts is for the account, not for the track. Once it has been
+                    // seen three times in a row (within a second), the next tracks stop at the first one instead of asking
+                    // Spotify six more times each (a UK account, 23 Dec: 99 refusals in seven minutes).
+                    let enough = if REFUSED_BEFORE.load(std::sync::atomic::Ordering::Acquire) { 1 } else { 3 };
+                    if lasting >= enough {
+                        REFUSED_BEFORE.store(true, std::sync::atomic::Ordering::Release);
+                        KEY_REFUSED.store(true, std::sync::atomic::Ordering::Release);
+                        return None;
+                    }
+                }
             }
         }
         None
@@ -1533,8 +1567,12 @@ impl Future for PlayerInternal {
                     Poll::Ready(Err(_)) => {
                         debug!("Unable to preload {track_id:?}");
                         self.preload = PlayerPreload::None;
+                        // Aster, 24 Dec: a key refused to the account says nothing of the track. Told as
+                        // unavailable, it was taken out of the list while the song before still played.
+                        let refused = KEY_REFUSED.swap(false, std::sync::atomic::Ordering::AcqRel);
                         // Let Spirc know that the track was unavailable.
-                        if let PlayerState::Playing {
+                        if refused {
+                        } else if let PlayerState::Playing {
                             play_request_id, ..
                         }
                         | PlayerState::Paused {

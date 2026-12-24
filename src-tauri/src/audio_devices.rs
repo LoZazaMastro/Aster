@@ -26,6 +26,11 @@ pub struct Endpoints {
     spatial: Option<crate::spatial_audio::SpatialAudio>,
 }
 
+impl Endpoints {
+    /// Channels and speaker mask of the output in use.
+    pub(crate) fn output_layout(&self) -> (Option<u16>, Option<u32>) { (self.output_channels, self.output_channel_mask) }
+}
+
 #[cfg(windows)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct GameProcess {
@@ -161,6 +166,75 @@ fn apply_level<E>(
     result
 }
 
+/// The output or microphone the player picked in Aster, followed while devices come and go.
+/// A USB headset that is unplugged leaves Windows on its own fallback; when the same headset
+/// comes back and the fallback is still the default, Aster puts the headset back. A default
+/// changed by somebody else while the chosen device was present is their choice, and Aster
+/// lets it be.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Choice {
+    #[default]
+    Free,
+    Held(String),
+    Lost { id: String, fallback: Option<String> },
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn same_device(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// One look at Windows: the current default and whether the chosen device is connected.
+/// Returns the device to put back as default, if there is one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn follow_choice(choice: &mut Choice, current: Option<&str>, present: bool) -> Option<String> {
+    match std::mem::take(choice) {
+        Choice::Free => None,
+        Choice::Held(id) => {
+            if !present {
+                *choice = Choice::Lost { id, fallback: current.map(str::to_owned) };
+            } else if same_device(current, Some(&id)) {
+                *choice = Choice::Held(id);
+            }
+            None
+        }
+        Choice::Lost { id, fallback } => {
+            if !present {
+                // Windows may move on to a second fallback, or the player may pick one in
+                // Windows while the headset is away: the headset still wins when it returns.
+                *choice = Choice::Lost { id, fallback: current.map(str::to_owned) };
+                None
+            } else if same_device(current, Some(&id)) {
+                // Windows put it back by itself.
+                *choice = Choice::Held(id);
+                None
+            } else if same_device(current, fallback.as_deref()) {
+                *choice = Choice::Lost { id: id.clone(), fallback };
+                Some(id)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Which of a game's audio sessions its volume slider drives, given the output each one plays on.
+/// One session: that one. Several (a voice chat on the headset next to the game on the TV, or
+/// the old stream of a game that just followed a new default output): the one on the default
+/// output, when it is the only one there. Otherwise none, as before: the slider never guesses.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pick_game_session(endpoints: &[&str], default: Option<&str>) -> Option<usize> {
+    if endpoints.len() == 1 { return Some(0); }
+    let mut on_default = endpoints.iter().enumerate().filter(|(_, endpoint)| same_device(Some(**endpoint), default));
+    let (first, _) = on_default.next()?;
+    on_default.next().is_none().then_some(first)
+}
+
 /// E94 «Controllo dell'audio di Aster». On: no output lets a game or an emulator take it for itself, so Aster's
 /// sounds, music and Spotify are heard over any game. The values Windows had are kept in Data and put back when
 /// the option is turned off. Applied again at every start, so outputs connected later are covered too.
@@ -267,7 +341,9 @@ pub fn audio_control_refresh() {
 #[cfg(windows)]
 pub use windows_audio::{endpoints, select, set_level};
 #[cfg(windows)]
-pub(crate) use windows_audio::{with_spatial_output, active_audio_owners};
+pub(crate) use windows_audio::{with_spatial_output, active_audio_owners, foreign_webview_audio, watch_devices};
+#[cfg(not(windows))]
+pub fn watch_devices(_: tauri::AppHandle) {}
 #[cfg(windows)]
 pub use windows_audio::game_level;
 
@@ -290,8 +366,8 @@ mod windows_audio {
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{eCapture, eCommunications, eConsole, eMultimedia, eRender,
         AudioSessionStateActive, EDataFlow, ERole, IAudioClient, IAudioSessionControl2, IAudioSessionManager2,
-        IMMDevice, IMMDeviceEnumerator, IMMEndpoint, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
-        WAVEFORMATEXTENSIBLE};
+        IMMDevice, IMMDeviceEnumerator, IMMEndpoint, IMMNotificationClient, ISimpleAudioVolume, MMDeviceEnumerator,
+        DEVICE_STATE_ACTIVE, WAVEFORMATEXTENSIBLE};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
         CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
     use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
@@ -506,7 +582,182 @@ mod windows_audio {
                 .map_err(|_| CHANGE_FAILED.into())
         };
         apply_roles(id, read, write)?;
+        remember(kind, id);
         Ok(snapshot(&list))
+    }
+
+    /// What the player picked in Aster's device list, output and microphone. The generation
+    /// tells the device watcher that a pick happened while it was looking at Windows.
+    struct Choices { output: Choice, input: Choice, generation: u64 }
+    static CHOICES: Mutex<Choices> = Mutex::new(Choices { output: Choice::Free, input: Choice::Free, generation: 0 });
+
+    fn choices() -> std::sync::MutexGuard<'static, Choices> {
+        CHOICES.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn remember(kind: Kind, id: &str) {
+        let mut choices = choices();
+        choices.generation += 1;
+        *choices.slot(kind) = Choice::Held(id.to_owned());
+    }
+
+    impl Choices {
+        fn slot(&mut self, kind: Kind) -> &mut Choice {
+            match kind { Kind::Output => &mut self.output, Kind::Input => &mut self.input }
+        }
+    }
+
+    fn label(kind: Kind) -> &'static str {
+        match kind { Kind::Output => "output", Kind::Input => "microphone" }
+    }
+
+    fn default_id(list: &IMMDeviceEnumerator, direction: EDataFlow) -> Option<String> {
+        unsafe { list.GetDefaultAudioEndpoint(direction, eConsole) }.ok().and_then(|device| device_id(&device))
+    }
+
+    fn connected(list: &IMMDeviceEnumerator, id: &str) -> bool {
+        let wide: Vec<_> = id.encode_utf16().chain([0]).collect();
+        unsafe { list.GetDevice(PCWSTR(wide.as_ptr())) }.ok()
+            .and_then(|device| unsafe { device.GetState() }.ok()) == Some(DEVICE_STATE_ACTIVE)
+    }
+
+    /// Follows the player's pick through an unplug and a replug, and puts it back when it returns.
+    fn follow_pick(list: &IMMDeviceEnumerator, kind: Kind) {
+        let (generation, id) = {
+            let mut choices = choices();
+            let generation = choices.generation;
+            match choices.slot(kind) {
+                Choice::Free => return,
+                Choice::Held(id) | Choice::Lost { id, .. } => (generation, id.clone()),
+            }
+        };
+        let current = default_id(list, flow(kind));
+        let present = connected(list, &id);
+        let restore = {
+            let mut choices = choices();
+            if choices.generation != generation { return; }
+            let slot = choices.slot(kind);
+            let before = std::mem::discriminant(&*slot);
+            let restore = follow_choice(slot, current.as_deref(), present);
+            if std::mem::discriminant(&*slot) != before {
+                let what = label(kind);
+                crate::log::info(&match slot {
+                    Choice::Lost { .. } => format!("audio: the chosen {what} was disconnected, Windows uses its fallback"),
+                    Choice::Held(_) => format!("audio: the chosen {what} is back and is the default again"),
+                    Choice::Free => format!("audio: the default {what} was changed outside Aster, Aster keeps it"),
+                });
+            }
+            restore
+        };
+        let Some(id) = restore else { return };
+        match select(kind, &id) {
+            Ok(_) => crate::log::info(&format!("audio: the chosen {} is back, Aster made it the default again", label(kind))),
+            Err(error) => {
+                // Windows may have switched back by itself while Aster was trying.
+                let back = same_device(default_id(list, flow(kind)).as_deref(), Some(&id));
+                let mut choices = choices();
+                if choices.generation == generation {
+                    *choices.slot(kind) = if back { Choice::Held(id) } else { Choice::Free };
+                }
+                if !back {
+                    crate::failure::warn(crate::failure::Code::AudioRestoreFailed,
+                        &format!("audio: the chosen {} is back but could not be made the default: {error}", label(kind)));
+                }
+            }
+        }
+    }
+
+    /// Set by Windows' device notifications, read by the watcher thread.
+    static DEVICES_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static WATCHER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+
+    fn devices_changed() {
+        DEVICES_CHANGED.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = WATCHER.get() { thread.unpark(); }
+    }
+
+    // IMMNotificationClient, the documented Core Audio callback for devices that are added,
+    // removed, enabled or made default. Windows calls it on its own threads, so each method only
+    // raises a flag and wakes the watcher; the watcher does the work.
+    #[repr(C)]
+    struct NotifyVtable {
+        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        state_changed: unsafe extern "system" fn(*mut c_void, PCWSTR, u32) -> HRESULT,
+        added: unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT,
+        removed: unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT,
+        default_changed: unsafe extern "system" fn(*mut c_void, EDataFlow, ERole, PCWSTR) -> HRESULT,
+        property_changed: unsafe extern "system" fn(*mut c_void, PCWSTR, PROPERTYKEY) -> HRESULT,
+    }
+
+    #[repr(C)]
+    struct Notifier { vtable: &'static NotifyVtable }
+
+    unsafe extern "system" fn notify_query(this: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+        if out.is_null() { return windows::Win32::Foundation::E_POINTER; }
+        unsafe {
+            let known = !iid.is_null() && (*iid == IUnknown::IID || *iid == IMMNotificationClient::IID);
+            *out = if known { this } else { std::ptr::null_mut() };
+            if known { HRESULT(0) } else { windows::Win32::Foundation::E_NOINTERFACE }
+        }
+    }
+    // The notifier is a static that lives as long as Aster: counting references is not needed.
+    unsafe extern "system" fn notify_count(_: *mut c_void) -> u32 { 1 }
+    unsafe extern "system" fn notify_state(_: *mut c_void, _: PCWSTR, _: u32) -> HRESULT { devices_changed(); HRESULT(0) }
+    unsafe extern "system" fn notify_device(_: *mut c_void, _: PCWSTR) -> HRESULT { devices_changed(); HRESULT(0) }
+    unsafe extern "system" fn notify_default(_: *mut c_void, _: EDataFlow, _: ERole, _: PCWSTR) -> HRESULT { devices_changed(); HRESULT(0) }
+    unsafe extern "system" fn notify_property(_: *mut c_void, _: PCWSTR, _: PROPERTYKEY) -> HRESULT { HRESULT(0) }
+
+    static NOTIFY_VTABLE: NotifyVtable = NotifyVtable {
+        query_interface: notify_query, add_ref: notify_count, release: notify_count,
+        state_changed: notify_state, added: notify_device, removed: notify_device,
+        default_changed: notify_default, property_changed: notify_property,
+    };
+    static NOTIFIER: Notifier = Notifier { vtable: &NOTIFY_VTABLE };
+
+    /// One unplug sends several notifications in a row: wait for them to settle into one look.
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
+
+    /// Watches the audio devices for the whole run: a headset unplugged or plugged in mid-game,
+    /// a default changed in Windows. Tells the interface when the default output moved, so the
+    /// music mix and the speaker layout follow it, and puts the player's pick back when it returns.
+    pub fn watch_devices(app: tauri::AppHandle) {
+        use tauri::Emitter;
+        let spawned = std::thread::Builder::new().name("aster-audio-devices".into()).spawn(move || {
+            let _com = Com::join();
+            let _ = WATCHER.set(std::thread::current());
+            let Ok(list) = enumerator() else {
+                crate::failure::warn(crate::failure::Code::AudioWatchUnavailable, "audio: the audio devices are unavailable, no device watch");
+                return;
+            };
+            let client = unsafe { IMMNotificationClient::from_raw(&NOTIFIER as *const Notifier as *mut c_void) };
+            let registered = unsafe { list.RegisterEndpointNotificationCallback(&client) }.is_ok();
+            if !registered {
+                crate::failure::warn(crate::failure::Code::AudioWatchUnavailable,
+                    "audio: Windows does not report device changes, Aster looks every two seconds");
+            }
+            let pause = std::time::Duration::from_secs(if registered { 5 } else { 2 });
+            let mut output = default_id(&list, eRender);
+            loop {
+                std::thread::park_timeout(pause);
+                if DEVICES_CHANGED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    std::thread::sleep(SETTLE);
+                    DEVICES_CHANGED.store(false, std::sync::atomic::Ordering::Release);
+                }
+                follow_pick(&list, Kind::Output);
+                follow_pick(&list, Kind::Input);
+                let now = default_id(&list, eRender);
+                if !same_device(now.as_deref(), output.as_deref()) {
+                    output = now;
+                    crate::volume_watch::output_changed();
+                    let _ = app.emit_to("main", "aster-audio-endpoint", ());
+                }
+            }
+        });
+        if let Err(error) = spawned {
+            crate::failure::warn(crate::failure::Code::AudioWatchUnavailable, &format!("audio: device watch not started: {error}"));
+        }
     }
 
     pub fn set_level(kind: Kind, level: u8, expected_id: Option<&str>) -> Result<(), String> {
@@ -652,6 +903,55 @@ mod windows_audio {
         Some(pids)
     }
 
+    /// The program a WebView2 process works for. WebView2 plays sound from msedgewebview2.exe
+    /// children of the browser process its host started, so Windows lists Aster's music and
+    /// interface sounds under msedgewebview2.exe, never under aster.exe, next to the WebView2
+    /// processes of Teams, widgets and store apps. Walk up past the WebView2 processes to the
+    /// first one that is not. A parent started after its child holds a recycled PID: the walk
+    /// stops there rather than credit the sound to a stranger.
+    fn webview_host(processes: &sysinfo::System, pid: u32) -> Option<u32> {
+        let mut node = processes.process(sysinfo::Pid::from_u32(pid))?;
+        if !node.name().eq_ignore_ascii_case("msedgewebview2.exe") { return None; }
+        for _ in 0..16 {
+            let parent = processes.process(node.parent()?)?;
+            if parent.start_time() > node.start_time() { return None; }
+            if !parent.name().eq_ignore_ascii_case("msedgewebview2.exe") { return Some(parent.pid().as_u32()); }
+            node = parent;
+        }
+        None
+    }
+
+    /// Some(true) when another program's WebView2 is playing sound and none of Aster's own is.
+    /// None when Windows could not list the sessions.
+    pub(crate) fn foreign_webview_audio() -> Option<bool> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+        let _com = Com::join();
+        let list = enumerator().ok()?;
+        let mut owners = Vec::new();
+        unsafe {
+            let devices = list.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
+            for index in 0..devices.GetCount().ok()? {
+                let device = devices.Item(index).ok()?;
+                let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None).ok()?;
+                let sessions = manager.GetSessionEnumerator().ok()?;
+                for entry in 0..sessions.GetCount().ok()? {
+                    let Ok(item) = sessions.GetSession(entry) else { continue };
+                    let Ok(control) = item.cast::<IAudioSessionControl2>() else { continue };
+                    if let Some(pid) = owner(&control) { owners.push(pid); }
+                }
+            }
+        }
+        // A process playing on two outputs has a session on each: count it once.
+        owners.sort_unstable();
+        owners.dedup();
+        if owners.is_empty() { return Some(false); }
+        let mut processes = System::new();
+        processes.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        let aster = std::process::id();
+        let hosts: Vec<u32> = owners.iter().filter_map(|pid| webview_host(&processes, *pid)).collect();
+        Some(!hosts.contains(&aster) && hosts.iter().any(|host| *host != aster))
+    }
+
     fn owner(session: &IAudioSessionControl2) -> Option<u32> {
         let mut pid = 0;
         // S_OK means exactly one owning process. AUDCLNT_S_NO_SINGLE_PROCESS is a
@@ -757,7 +1057,7 @@ mod windows_audio {
     fn game_session(processes: &[GameProcess], current: &impl Fn(GameProcess) -> bool) -> Option<GameSession> {
         if processes.is_empty() { return None; }
         let list = enumerator().ok()?;
-        let mut found = None;
+        let mut found: Vec<GameSession> = Vec::new();
         unsafe {
             let devices = list.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
             for index in 0..devices.GetCount().ok()? {
@@ -770,14 +1070,17 @@ mod windows_audio {
                     let Ok(control) = item.cast::<IAudioSessionControl2>() else { continue };
                     let Some(pid) = owner(&control) else { continue };
                     let Some(&process) = processes.iter().find(|entry| entry.pid == pid && current(**entry)) else { continue };
-                    if found.is_some() { return None; }
                     let instance = take_string(control.GetSessionInstanceIdentifier().ok()?)?;
+                    // The same session reported twice is still one session.
+                    if found.iter().any(|seen| seen.instance == instance) { continue; }
                     let volume = item.cast::<ISimpleAudioVolume>().ok()?;
-                    found = Some(GameSession { control, volume, process, endpoint: endpoint.clone(), instance });
+                    found.push(GameSession { control, volume, process, endpoint: endpoint.clone(), instance });
                 }
             }
         }
-        found
+        let default = default_id(&list, eRender);
+        let index = pick_game_session(&found.iter().map(|session| session.endpoint.as_str()).collect::<Vec<_>>(), default.as_deref())?;
+        Some(found.swap_remove(index))
     }
 
     pub fn game_level(processes: &[GameProcess], current: impl Fn(GameProcess) -> bool,
@@ -920,6 +1223,45 @@ mod tests {
         };
         assert_eq!(apply_roles("new", read, write), Err(CHANGE_FAILED.into()));
         assert_eq!(*roles.borrow(), ["old", "old", "other"]);
+    }
+
+    #[test]
+    fn an_unplugged_pick_comes_back_only_over_the_windows_fallback() {
+        let mut choice = Choice::Held("{Headset}".into());
+        assert_eq!(follow_choice(&mut choice, Some("{headset}"), true), None);
+        assert_eq!(choice, Choice::Held("{Headset}".into()));
+        // Unplugged: Windows falls back to the speakers, then to the TV.
+        assert_eq!(follow_choice(&mut choice, Some("{Speakers}"), false), None);
+        assert_eq!(follow_choice(&mut choice, Some("{TV}"), false), None);
+        assert_eq!(choice, Choice::Lost { id: "{Headset}".into(), fallback: Some("{TV}".into()) });
+        // Plugged back in while the fallback is still the default: put the headset back.
+        assert_eq!(follow_choice(&mut choice, Some("{tv}"), true).as_deref(), Some("{Headset}"));
+        // Windows did it by itself.
+        assert_eq!(follow_choice(&mut choice, Some("{Headset}"), true), None);
+        assert_eq!(choice, Choice::Held("{Headset}".into()));
+    }
+
+    #[test]
+    fn a_default_changed_elsewhere_is_never_undone() {
+        let mut choice = Choice::Held("{Headset}".into());
+        assert_eq!(follow_choice(&mut choice, Some("{Speakers}"), true), None);
+        assert_eq!(choice, Choice::Free);
+        assert_eq!(follow_choice(&mut choice, Some("{TV}"), false), None);
+        let mut lost = Choice::Lost { id: "{Headset}".into(), fallback: Some("{Speakers}".into()) };
+        assert_eq!(follow_choice(&mut lost, Some("{TV}"), true), None);
+        assert_eq!(lost, Choice::Free);
+        // With nothing left to play on, the first output that returns is the fallback.
+        let mut none = Choice::Lost { id: "{Headset}".into(), fallback: None };
+        assert_eq!(follow_choice(&mut none, None, true).as_deref(), Some("{Headset}"));
+    }
+
+    #[test]
+    fn a_game_with_several_sessions_follows_the_default_output() {
+        assert_eq!(pick_game_session(&["{TV}"], Some("{Headset}")), Some(0));
+        assert_eq!(pick_game_session(&["{TV}", "{Headset}"], Some("{headset}")), Some(1));
+        assert_eq!(pick_game_session(&["{TV}", "{Headset}"], None), None);
+        assert_eq!(pick_game_session(&["{TV}", "{TV}"], Some("{TV}")), None);
+        assert_eq!(pick_game_session(&[], Some("{TV}")), None);
     }
 
     #[test]

@@ -1,0 +1,12 @@
+#![warn(clippy::print_stdout)]
+
+pub mod compat;
+pub mod core;
+pub mod launch;
+pub mod library;
+pub mod logging;
+pub mod steam_client;
+pub mod web;
+
+#[cfg(test)]
+mod test_support;

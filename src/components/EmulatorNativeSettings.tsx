@@ -42,7 +42,7 @@ type NativeSetting = {
 
 /** Andrea, 10 Dec: «Prima del nome del core metti sempre il nome della console e poi il nome del core tra parentesi
  *  quadra». Only the cores of the consoles Aster runs through RetroArch. */
-const CORE_NAMES: Record<string, [string, string]> = {
+export const CORE_NAMES: Record<string, [string, string]> = {
   fceumm_libretro: ["NES / Famicom Disk System", "FCEUmm"],
   mesen_libretro: ["NES / Famicom Disk System", "Mesen"],
   nestopia_libretro: ["NES / Famicom Disk System", "Nestopia"],
@@ -55,10 +55,13 @@ const CORE_NAMES: Record<string, [string, string]> = {
   parallel_n64_libretro: ["Nintendo 64", "ParaLLEl N64"],
   melondsds_libretro: ["Nintendo DS", "melonDS DS"],
   desmume_libretro: ["Nintendo DS", "DeSmuME"],
-  genesis_plus_gx_libretro: ["Master System / Mega Drive", "Genesis Plus GX"],
+  genesis_plus_gx_libretro: ["Master System / Mega Drive / Sega CD", "Genesis Plus GX"],
+  fbneo_libretro: ["Arcade", "FinalBurn Neo"],
+  dosbox_pure_libretro: ["DOS", "DOSBox Pure"],
+  scummvm_libretro: ["ScummVM", "ScummVM"],
   picodrive_libretro: ["Master System / Mega Drive", "PicoDrive"],
 };
-const coreName = (core: string) => { const [consoles, name] = CORE_NAMES[core] ?? ["", core]; return consoles ? `${consoles} [${name}]` : name; };
+const coreName = (core: string) => { const [consoles, name] = CORE_NAMES[core] ?? ["", core]; return consoles && consoles !== name ? `${consoles} [${name}]` : name; };
 const CORES_ROW = "__cores";
 const RESET_ROW = "__reset";
 
@@ -76,7 +79,7 @@ function inheritLabel(setting: Pick<NativeSetting, "general" | "group">, emulato
  *  GameCube/Wii and Xbox 528/480, Dreamcast 480). */
 const resolutionMarks: Record<string, [string, string, string]> = {
   pcsx2: ["3×", "4×", "6×"], duckstation: ["4×", "6×", "9×"], ppsspp: ["4×", "5×", "8×"], rpcs3: ["1.5×", "2×", "3×"],
-  eden: ["1×", "1.25×", "2×"], azahar: ["4×", "6×", "9×"], vita3k: ["2×", "2.75×", "4×"], xemu: ["2×", "3×", "4×"],
+  eden: ["1×", "1.25×", "2×"], azahar: ["4×", "6×", "9×"], vita3k: ["2×", "2.75×", "4×"], xbased: ["2×", "3×", "4×"],
   dolphin: ["2×", "3×", "4×"], flycast: ["2×", "3×", "4.5×"],
 };
 const resolutionLabels = new Set(["Internal resolution", "Resolution scale", "Horizontal internal resolution scale", "Vertical internal resolution scale"]);
@@ -86,14 +89,32 @@ export function controlKind(setting: Pick<NativeSetting, "options" | "folder">):
   if (setting.folder) return "dropdown";
   const labels = setting.options.map(([, text]) => text);
   if (labels.length === 2 && labels.includes("On") && labels.includes("Off")) return "toggle";
-  if (labels.length >= 3 && labels.every(text => /^\d/.test(text))) return "slider";
+  if (labels.length >= 3 && labels.every(text => /^[−+-]?\d/.test(text))) return "slider";
   return "dropdown";
+}
+
+// Native sliders can contain a more precise value saved outside Aster. Keep
+// that value until the user actually moves the slider, even on a round trip.
+function sliderPosition(row: NativeSetting) {
+  const exact = row.options.findIndex(([id]) => id === row.effective);
+  if (exact >= 0) return { at: exact, text: row.options[exact][1] };
+  const value = Number(row.effective);
+  const ids = row.options.map(([id]) => Number(id));
+  if (!Number.isFinite(value) || !ids.every(Number.isFinite)) return { at: 0, text: row.effective };
+  const at = ids.reduce((best, id, index) => Math.abs(id - value) < Math.abs(ids[best] - value) ? index : best, 0);
+  const percent = row.options.every(([, text]) => text.endsWith("%"));
+  const max = ids[ids.length - 1];
+  if (percent && ids[0] === 0 && max > 0) {
+    const scale = parseFloat(row.options[row.options.length - 1][1]) / max;
+    return { at, text: String(Math.round(value * scale)) + "%" };
+  }
+  return { at, text: row.effective + (row.options.every(([, text]) => text.endsWith(" ms")) ? " ms" : "") };
 }
 
 // Native option IDs can be unrelated to their displayed values and the intervals can vary.
 // Only jump on increasing scalar scales, leaving resolutions and aspect ratios alone.
 function nativeSliderJump(options: NativeSetting["options"], at: number, action: "lb" | "rb") {
-  const values = options.map(([, label]) => Number(label.match(/^(\d+(?:\.\d+)?)(?:%|×.*| (?:frames|ms|slots|Hz))?$/)?.[1]));
+  const values = options.map(([, label]) => Number(label.replace("−", "-").match(/^([+-]?\d+(?:\.\d+)?)(?:%|×.*| (?:frames|ms|slots|Hz|dB|px))?$/)?.[1]));
   if (!values.every((value, i) => Number.isFinite(value) && (!i || value > values[i - 1]))) return undefined;
   const target = sliderJump(action, values[at], values[0], values[values.length - 1]);
   if (target === undefined) return at;
@@ -212,13 +233,13 @@ export function EmulatorNativeSettings({ id: profileId, game, onClose, embedded 
     save(null, null);
   }
 
-  const [slider, setSlider] = useState<{ id: string; at: number }>();
+  const [slider, setSlider] = useState<{ id: string; at: number; initial: number }>();
   const sliderSetting = slider && values?.find(item => item.id === slider.id);
   function commitSlider() {
     if (!slider || !sliderSetting) return setSlider(undefined);
     const option = sliderSetting.options[slider.at];
     setSlider(undefined);
-    if (option && option[0] !== (direct[slider.id]?.value ?? sliderSetting.effective)) void select(sliderSetting, option[0]);
+    if (slider.at !== slider.initial && option && option[0] !== (direct[slider.id]?.value ?? sliderSetting.effective)) void select(sliderSetting, option[0]);
   }
   const editingSlider = active && !folder && !!sliderSetting;
   useInput((action) => {
@@ -231,7 +252,7 @@ export function EmulatorNativeSettings({ id: profileId, game, onClose, embedded 
       if (next === undefined) return "silent";
       if (next === slider.at || next < 0 || next >= sliderSetting.options.length) return "edge";
       sliderSound(slider.at, next, sliderSetting.options.length - 1);
-      setSlider({ id: slider.id, at: next });
+      setSlider({ ...slider, at: next });
       return;
     }
     return "silent";
@@ -256,18 +277,20 @@ export function EmulatorNativeSettings({ id: profileId, game, onClose, embedded 
     }
     if (kind === "slider") {
       const editing = slider?.id === row.id;
-      const at = editing ? slider.at : direct[row.id]?.at ?? Math.max(0, row.options.findIndex(([id]) => id === row.effective));
+      const position = sliderPosition(row);
+      const at = editing ? slider.at : direct[row.id]?.at ?? position.at;
       return { ...base, hint: "Adjust",
-        run: () => editing ? commitSlider() : setSlider({ id: row.id, at }),
-        scale: { value: at, max: Math.max(1, row.options.length - 1), editing, text: t(row.options[at][1]),
+        run: () => editing ? commitSlider() : setSlider({ id: row.id, at, initial: at }),
+        scale: { value: at, max: Math.max(1, row.options.length - 1), editing,
+          text: t(!direct[row.id] && at === position.at ? position.text : row.options[at][1]),
           onDirectChange: editing ? undefined : next => adjustDirect(row, next),
-          onChange: (next) => setSlider({ id: row.id, at: next }) } };
+          onChange: (next) => setSlider({ id: row.id, at: next, initial: editing ? slider.initial : at }) } };
     }
     return {
       ...base,
       choice: {
         value: row.selected ?? INHERIT,
-        display: effective,
+        display: effective || t("None"),
         options: [{ id: INHERIT, label: inheritLabel(row, name) }, ...(row.folder
           ? [{ id: "__choose", label: t("Choose folder") }]
           : row.options.map(([id, label]) => ({ id, label: t(label) })))],
@@ -326,7 +349,7 @@ export function EmulatorNativeSettings({ id: profileId, game, onClose, embedded 
     {!values && !error && <AsterLoader decorative />}
   </PanelList>
   {folder && <FolderPicker cancelDirect initial={folder.effective.includes(":") ? folder.effective : null}
-    title={t("Save state folder")} priority={Layer.modal + 3} onDone={path => {
+    title={t(folder.label)} priority={Layer.modal + 3} onDone={path => {
       if (path) void select(folder, path);
       setFolder(undefined);
     }} />}

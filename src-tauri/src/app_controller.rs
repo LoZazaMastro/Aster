@@ -40,17 +40,50 @@ pub enum Scope {
     AccountPanel,
     Browser,
     Application,
+    AppDialog,
     LaunchConfiguration,
     ManualConfiguration,
     OfferSetup,
     AssistedSetup,
     /// Only the separately authorized helper may use this scope.
     SetupPad,
+    /// An app or Windows program running as administrator, driven by the signed helper the way
+    /// Application drives an ordinary one. Only the helper may use this scope.
+    ElevatedApp,
     GameDialog(crate::game_dialog::Dialog),
     SteamPrompt(u64),
+    /// Turned on with Home + Start (or the Home combination + RT) for the program in front, a game or the
+    /// desktop included. Back is Esc here, never Alt+F4, so it can't close a game or shut Windows down.
+    Anywhere,
 }
 
 impl Scope {
+    // Classify only after the launcher has matched the foreground to an app.
+    // Back in a modal picker cancels the choice, even if its owner is a browser.
+    pub(crate) fn app_dialog(window: HWND) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, GW_OWNER};
+        unsafe {
+            let owner = GetWindow(window, GW_OWNER);
+            !owner.is_null() && IsWindowEnabled(owner) == 0 && IsWindowEnabled(window) != 0
+        }
+    }
+
+    /// Whether the pad may work as Aster's mouse and keyboard in this scope while the window in front
+    /// belongs to a game Aster is running. A game reads the controller itself, so only what a launch
+    /// raises on top of it qualifies: its own setup or settings window, its own dialog, a Steam prompt,
+    /// and a web page Aster opened as a game (a site played in its browser window).
+    /// App and administrator-app control never reach a game window.
+    pub(crate) fn allowed_over_game(self) -> bool {
+        matches!(self, Self::LaunchConfiguration | Self::ManualConfiguration | Self::OfferSetup | Self::AssistedSetup
+            | Self::SetupPad | Self::GameDialog(_) | Self::SteamPrompt(_) | Self::Browser)
+    }
+
+    pub(crate) fn current_app_dialog(window: HWND) -> bool {
+        crate::launcher::native_dialog_navigation_window(window)
+            || (!crate::guide::presented() && Self::app_dialog(window)
+                && (crate::launcher::app_navigation_window(window) || crate::login_window::owns(window)))
+    }
+
     pub(crate) fn configuration(window: HWND) -> Self {
         match input_access(window) {
             Access::Normal => Self::LaunchConfiguration,
@@ -66,7 +99,7 @@ impl Scope {
             Self::LaunchConfiguration | Self::ManualConfiguration | Self::OfferSetup | Self::AssistedSetup =>
                 !crate::guide::presented() && crate::launch_curtain::configuration_navigation_window(window)
                     && Self::configuration(window) == self,
-            Self::SetupPad => unsafe { GetForegroundWindow() == window && crate::setup_pad::is_target(window) },
+            Self::SetupPad | Self::ElevatedApp => unsafe { GetForegroundWindow() == window && crate::setup_pad::is_target(window) },
             Self::GameDialog(dialog) => !crate::guide::presented() && dialog.handle() == window && dialog.is_current(),
             Self::SteamPrompt(serial) => crate::steam_dialog_frame::controller_target(window) == Some(serial),
             _ => true,
@@ -76,18 +109,68 @@ impl Scope {
     fn can_control(self, window: HWND) -> bool {
         match self {
             Self::ManualConfiguration | Self::OfferSetup | Self::AssistedSetup => false,
-            Self::LaunchConfiguration | Self::SetupPad | Self::SteamPrompt(_) => self.game_window_current(window),
+            Self::LaunchConfiguration | Self::SetupPad | Self::ElevatedApp | Self::SteamPrompt(_) => self.game_window_current(window),
             Self::GameDialog(_) => self.game_window_current(window) && permits_game_input(window),
+            Self::AppDialog => permits_game_input(window) && Self::current_app_dialog(window)
+                && !crate::launcher::foreground_is_tracked_game(window),
+            Self::Application | Self::Browser => permits_game_input(window) && !crate::guide::presented()
+                && (self == Self::Browser || !crate::launcher::foreground_is_tracked_game(window))
+                && !Self::app_dialog(window)
+                && (crate::launcher::app_navigation_window(window) || crate::login_window::owns(window)),
+            Self::Anywhere => permits_game_input(window) && !crate::guide::presented(),
             _ => true,
         }
     }
 
     fn setup_controls(self) -> bool {
-        matches!(self, Self::LaunchConfiguration | Self::GameDialog(_) | Self::SetupPad | Self::SteamPrompt(_))
+        matches!(self, Self::AppDialog | Self::LaunchConfiguration | Self::GameDialog(_) | Self::SetupPad | Self::SteamPrompt(_))
     }
 
     fn accepts(self, window: HWND, inputs: &[INPUT]) -> bool {
-        !self.setup_controls() || setup_inputs_allowed(inputs, || pointer_on(window))
+        !self.setup_controls() || setup_inputs_allowed(inputs, || pointer_on(window, self))
+    }
+}
+
+/// The scope the controller loop may use for this sample. In gameplay the game owns the pad outright;
+/// over any other window of a game Aster is running only the scopes of `allowed_over_game` qualify.
+pub(crate) fn pad_scope(gameplay: bool, over_running_game: bool, scope: Option<Scope>) -> Option<Scope> {
+    if gameplay { return None; }
+    scope.filter(|scope| !over_running_game || scope.allowed_over_game())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DialogStep { Stay, Next, Previous }
+
+// Use the dialog manager's tab order. Never synthesize Tab or hold Shift:
+// a global chord can switch apps if a modifier is already down.
+fn step_in_dialog(window: HWND, scope: Scope, step: DialogStep) {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_RWIN, VK_SHIFT},
+        WindowsAndMessaging::{GetWindow, PostMessageW, GUI_INMENUMODE, GUI_INMOVESIZE,
+            GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE, GW_OWNER, WM_NEXTDLGCTL},
+    };
+    if scope != Scope::LaunchConfiguration || step == DialogStep::Stay || window.is_null()
+        || !input_desktop_matches() || !scope.can_control(window) { return; }
+    unsafe {
+        let mut class = [0; 16];
+        let n = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
+        if n != 6 || !class[..6].iter().copied().eq("#32770".encode_utf16()) { return; }
+        let owner = GetWindow(window, GW_OWNER);
+        let (mut pid, mut owner_pid) = (0, 0);
+        let thread = GetWindowThreadProcessId(window, &mut pid);
+        if thread == 0 || pid == 0 || owner.is_null() || GetWindowThreadProcessId(owner, &mut owner_pid) == 0
+            || pid != owner_pid || IsWindowEnabled(owner) != 0 || IsWindowVisible(window) == 0
+            || IsWindowEnabled(window) == 0 { return; }
+        let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(thread, &mut gui) == 0 || gui.hwndActive != window
+            || gui.flags & (GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE) != 0
+            || !gui.hwndCapture.is_null() || gui.hwndFocus.is_null() || gui.hwndFocus == window
+            || GetAncestor(gui.hwndFocus, GA_ROOT) != window
+            || GetWindowThreadProcessId(gui.hwndFocus, std::ptr::null_mut()) != thread { return; }
+        if [VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].into_iter().any(|key| GetAsyncKeyState(i32::from(key)) < 0)
+            || GetWindow(window, GW_OWNER) != owner || IsWindowEnabled(owner) != 0
+            || GetForegroundWindow() != window { return; }
+        PostMessageW(window, WM_NEXTDLGCTL, usize::from(step == DialogStep::Previous), 0);
     }
 }
 
@@ -115,6 +198,17 @@ impl Control {
     fn repeats(self) -> bool { matches!(self, Self::Arrow(_) | Self::Volume(_)) }
     fn pointer(self) -> bool { matches!(self, Self::LeftClick | Self::RightClick) }
 
+    /// What stays down for as long as the pad's button does: the press and its release.
+    fn hold(self) -> Option<(INPUT, INPUT)> {
+        match self {
+            Self::LeftClick => Some((mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0), mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0))),
+            Self::RightClick => Some((mouse(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0), mouse(MOUSEEVENTF_RIGHTUP, 0, 0, 0))),
+            Self::Key(code) => Some((scanned_key(code, false, false), scanned_key(code, true, false))),
+            Self::Arrow(code) => Some((scanned_key(code, false, true), scanned_key(code, true, true))),
+            Self::Close | Self::Volume(_) => None,
+        }
+    }
+
     fn push(self, inputs: &mut Vec<INPUT>) {
         match self {
             Self::LeftClick => inputs.extend([mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0), mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)]),
@@ -134,6 +228,24 @@ fn key(code: u16, up: bool, extended: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT {
         wVk: code, dwFlags: flags, ..KEYBDINPUT::default()
     }}}
+}
+
+/// A key with the scan code of the keyboard in use next to its name.
+fn scanned_key(code: u16, up: bool, extended: bool) -> INPUT {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::MapVirtualKeyW;
+    let flags = if up { KEYEVENTF_KEYUP } else { 0 } | if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT {
+        wVk: code, wScan: unsafe { MapVirtualKeyW(u32::from(code), 0) } as u16, dwFlags: flags, ..KEYBDINPUT::default()
+    }}}
+}
+
+/// A release goes out whatever is in front by then: letting go of a button never does harm, a button left
+/// down does. Tests never reach the real keyboard and mouse.
+fn send_now(inputs: &[INPUT]) {
+    #[cfg(not(test))]
+    unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32); }
+    #[cfg(test)]
+    let _ = inputs;
 }
 
 pub(crate) fn open_game_bar(foreground: HWND) -> bool {
@@ -213,15 +325,73 @@ pub(crate) fn active_combo_list(target: HWND) -> Option<HWND> {
 fn pointer_hit(target: HWND, hit: HWND) -> bool {
     if hit.is_null() || target.is_null() { return false; }
     let root = unsafe { GetAncestor(target, GA_ROOT) };
-    !root.is_null() && (unsafe { GetAncestor(hit, GA_ROOT) } == root
-        || (combo_list_class(hit) && active_combo_list(root) == Some(hit)))
+    let hit_root = unsafe { GetAncestor(hit, GA_ROOT) };
+    !root.is_null() && (hit_root == root
+        || (combo_list_class(hit) && active_combo_list(root) == Some(hit))
+        // A Store app (Microsoft Store, Settings) can draw in a CoreWindow standing beside its frame:
+        // the pointer over it is over the app, or no click and no wheel ever reached it.
+        || crate::launcher::hosted_surface(root, hit_root))
 }
 
-fn pointer_on(target: HWND) -> bool {
+// A Win32 context menu is a separate top-level window. The projected
+// surface mirrors combo lists only, so never select an unseen popup there.
+fn active_picker_menu(scope: Scope, root: HWND, hit: HWND) -> bool {
+    if !matches!(scope, Scope::LaunchConfiguration | Scope::AppDialog)
+        || root.is_null() || hit.is_null() { return false; }
+    let class_is = |hwnd, expected: &str| {
+        let mut name = [0; 8];
+        let n = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) };
+        n == 6 && name[..6].iter().copied().eq(expected.encode_utf16())
+    };
+    if !class_is(hit, "#32768") || !class_is(root, "#32770")
+        || crate::launch_curtain::has_projection(root) { return false; }
+    unsafe {
+        let mut pid = 0;
+        let thread = GetWindowThreadProcessId(root, &mut pid);
+        if thread == 0 || pid == 0 || GetForegroundWindow() != root { return false; }
+        let belongs = |hwnd: HWND| {
+            let mut other_pid = 0;
+            !hwnd.is_null() && GetWindowThreadProcessId(hwnd, &mut other_pid) == thread && other_pid == pid
+                && IsWindowVisible(hwnd) != 0 && IsWindowEnabled(hwnd) != 0
+        };
+        let mut gui = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        belongs(hit) && GetGUIThreadInfo(thread, &mut gui) != 0 && belongs(gui.hwndMenuOwner)
+            && tracked_picker_menu(root, &gui, GetAncestor(gui.hwndMenuOwner, GA_ROOT))
+    }
+}
+
+fn tracked_picker_menu(root: HWND, gui: &GUITHREADINFO, owner_root: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE};
+    gui.hwndActive == root && owner_root == root
+        && gui.flags & (GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE) == GUI_POPUPMENUMODE
+}
+
+#[test]
+fn only_a_tracked_menu_of_the_same_dialog_takes_a_click() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE};
+    let root = 1usize as HWND;
+    let other = 2usize as HWND;
+    let mut gui = GUITHREADINFO { hwndActive: root, flags: GUI_POPUPMENUMODE, ..Default::default() };
+    assert!(tracked_picker_menu(root, &gui, root));
+    assert!(!tracked_picker_menu(root, &gui, other));
+    gui.hwndActive = other;
+    assert!(!tracked_picker_menu(root, &gui, root));
+    gui.hwndActive = root;
+    gui.flags |= GUI_SYSTEMMENUMODE;
+    assert!(!tracked_picker_menu(root, &gui, root));
+    gui.flags = 0;
+    assert!(!tracked_picker_menu(root, &gui, root));
+}
+
+fn pointer_on(target: HWND, scope: Scope) -> bool {
     let mut point = POINT::default();
     unsafe {
         if GetCursorPos(&mut point) == 0 { return false; }
-        pointer_hit(target, WindowFromPoint(point))
+        let hit = WindowFromPoint(point);
+        // The mouse turned on with the shortcut is a real mouse: it reaches whatever is under it. A game's own
+        // window standing beside its fullscreen one (Control's 640x250 notice) never took a click otherwise.
+        if scope == Scope::Anywhere { return !hit.is_null(); }
+        pointer_hit(target, hit) || active_picker_menu(scope, target, hit)
     }
 }
 
@@ -247,12 +417,16 @@ pub(crate) fn input_desktop_matches() -> bool {
 // Compare the real process tokens. A setup can run elevated even though the
 // game and Steam are standard-user processes. Unknown access is read-only.
 fn integrity(process: windows_sys::Win32::Foundation::HANDLE) -> Option<u32> {
-    use windows_sys::Win32::{Foundation::CloseHandle, Security::{GetSidSubAuthority,
+    use windows_sys::Win32::{Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED}, Security::{GetSidSubAuthority,
         GetSidSubAuthorityCount, GetTokenInformation, IsValidSid, TokenIntegrityLevel,
         TOKEN_MANDATORY_LABEL, TOKEN_QUERY}, System::Threading::OpenProcessToken};
     let mut token = std::ptr::null_mut();
     unsafe {
-        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 { return None; }
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            // An administrator's token can refuse an ordinary process even a query, while the process
+            // itself still answers. Such a process of this session runs above Aster.
+            return (GetLastError() == ERROR_ACCESS_DENIED && same_session(process)).then_some(TOKEN_REFUSED);
+        }
         // Aligned storage for TOKEN_MANDATORY_LABEL and its inline integrity SID.
         let mut data = [0usize; 32];
         let mut size = 0;
@@ -267,6 +441,19 @@ fn integrity(process: windows_sys::Win32::Foundation::HANDLE) -> Option<u32> {
     }
 }
 
+/// Stands for a level that could not be read because the token refused this process.
+const TOKEN_REFUSED: u32 = u32::MAX;
+
+fn same_session(process: windows_sys::Win32::Foundation::HANDLE) -> bool {
+    use windows_sys::Win32::System::{RemoteDesktop::ProcessIdToSessionId, Threading::{GetCurrentProcessId, GetProcessId}};
+    let (mut theirs, mut ours) = (u32::MAX, u32::MAX - 1);
+    unsafe {
+        let pid = GetProcessId(process);
+        pid != 0 && ProcessIdToSessionId(pid, &mut theirs) != 0
+            && ProcessIdToSessionId(GetCurrentProcessId(), &mut ours) != 0 && theirs == ours
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Access { Normal, Elevated, Unknown }
 
@@ -275,13 +462,32 @@ fn integrity_access(aster: Option<u32>, target: Option<u32>) -> Access {
     const HIGH: u32 = 0x3000;
     match (aster, target) {
         (Some(own), Some(other)) if other <= own && other <= MEDIUM => Access::Normal,
-        (Some(MEDIUM), Some(HIGH)) => Access::Elevated,
+        // Task Manager started as administrator refuses Aster its token: it is still elevated.
+        (Some(MEDIUM), Some(HIGH | TOKEN_REFUSED)) => Access::Elevated,
         _ => Access::Unknown,
     }
 }
 
 pub(crate) fn permits_game_input(window: HWND) -> bool {
     input_access(window) == Access::Normal
+}
+
+/// The window in front runs as administrator while Aster runs as the user: Windows keeps Aster's
+/// input out of it, and only the signed helper (ui_access.rs) can reach it.
+pub(crate) fn elevated(window: HWND) -> bool {
+    input_access(window) == Access::Elevated
+}
+
+/// Whether process `pid` runs with an administrator's (high) integrity.
+pub(crate) fn process_elevated(pid: u32) -> bool {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}};
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() { return false; }
+        let level = integrity(handle);
+        CloseHandle(handle);
+        matches!(level, Some(0x3000 | TOKEN_REFUSED))
+    }
 }
 
 fn input_access(window: HWND) -> Access {
@@ -321,7 +527,7 @@ fn center_cursor_on_target(window: HWND, scope: Scope) -> bool {
         }
         let point = POINT { x: bounds.left.midpoint(bounds.right), y: bounds.top.midpoint(bounds.bottom) };
         let hit = WindowFromPoint(point);
-        if hit.is_null() || GetAncestor(hit, GA_ROOT) != window || !input_desktop_matches() || GetForegroundWindow() != window {
+        if hit.is_null() || !pointer_hit(window, hit) || !input_desktop_matches() || GetForegroundWindow() != window {
             return false;
         }
         if !scope.can_control(window) { return false; }
@@ -357,7 +563,11 @@ pub struct AppController {
     armed: bool,
     cursor_ready: bool,
     setup_request: bool,
+    deferred_start: bool,
+    start_chord: bool,
     held: [bool; CONTROLS.len()],
+    /// The mouse buttons and keys this controller is holding down for the pad (Scope::Anywhere).
+    latched: [bool; CONTROLS.len()],
     repeat: [Option<Instant>; CONTROLS.len()],
     position: [f32; 2],
     projected_carry: [f64; 2],
@@ -369,16 +579,68 @@ pub struct AppController {
 impl Default for AppController {
     fn default() -> Self {
         Self {
-            target: None, armed: false, cursor_ready: false, setup_request: false,
-            held: [false; CONTROLS.len()], repeat: [None; CONTROLS.len()],
+            target: None, armed: false, cursor_ready: false, setup_request: false, deferred_start: false, start_chord: false,
+            held: [false; CONTROLS.len()], latched: [false; CONTROLS.len()], repeat: [None; CONTROLS.len()],
             position: [0.0, 0.0], projected_carry: [0.0; 2], wheel: 0.0, wheel_speed: 0.0, last: Instant::now(),
         }
     }
 }
 
 impl AppController {
+    /// Only the private-desktop fixture calls this. The output is a Vec, never OS input.
+    #[cfg(test)]
+    pub(crate) fn check_private_modal_sample(&mut self, window: HWND, scope: Scope) {
+        unsafe extern "C" fn centered(_: *mut c_void, _: i32) -> i16 { 0 }
+        unsafe extern "C" fn pressed(pad: *mut c_void, button: i32) -> bool {
+            (*pad.cast::<u32>() & (1u32 << button)) != 0
+        }
+        assert!(matches!(scope, Scope::AppDialog | Scope::GameDialog(_)));
+        assert!(!self.ready_for(window, 1, scope));
+        let mut tick = |mut buttons: u32, hit: bool| {
+            let mut observed = Vec::new();
+            self.tick_with(window, scope, 1, (&mut buttons as *mut u32).cast(),
+                centered, pressed, |_| hit, |_| unreachable!(), |destination, batch| {
+                    assert_eq!(window, destination);
+                    assert!(setup_inputs_allowed(batch, || hit));
+                    for input in batch {
+                        unsafe {
+                            if input.r#type == INPUT_KEYBOARD {
+                                observed.push((input.r#type, u32::from(input.Anonymous.ki.wVk)));
+                            } else {
+                                observed.push((input.r#type, input.Anonymous.mi.dwFlags));
+                            }
+                        }
+                    }
+                });
+            observed
+        };
+        assert!(tick(1, true).is_empty(), "inherited confirmation");
+        assert!(tick(1, true).is_empty());
+        assert!(tick(0, true).is_empty());
+        assert!(tick(1, false).is_empty());
+        assert!(tick(1, true).is_empty(), "no automatic click when the target moves underneath");
+        assert!(tick(0, true).is_empty());
+        let mut enter = tick(1 << 6, true);
+        enter.extend(tick(0, true));
+        assert_eq!(enter, [(INPUT_KEYBOARD, u32::from(VK_RETURN)); 2]);
+        assert_eq!(tick(1 << 1, true), [(INPUT_KEYBOARD, u32::from(VK_ESCAPE)); 2]);
+        assert!(tick(0, true).is_empty());
+        assert_eq!(tick(1, true), [(INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN), (INPUT_MOUSE, MOUSEEVENTF_LEFTUP)]);
+        assert!(tick(1, true).is_empty(), "the click must not repeat");
+    }
+
     pub fn reset(&mut self) {
+        self.release_latched();
         if self.target.is_some() { *self = Self::default(); }
+    }
+
+    /// Lets go of every mouse button and key still held for the pad: nothing stays pressed in a game when the
+    /// window changes, a panel opens or the pad's mouse is turned off with a button still down.
+    fn release_latched(&mut self) {
+        for (index, control) in CONTROLS.into_iter().enumerate() {
+            if !std::mem::take(&mut self.latched[index]) { continue; }
+            if let Some((_, release)) = control.hold() { send_now(&[release]); }
+        }
     }
 
     pub fn ready_for(&self, window: HWND, id: u32, scope: Scope) -> bool {
@@ -386,13 +648,13 @@ impl AppController {
     }
 
     pub fn tick(&mut self, window: HWND, scope: Scope, id: u32, pad: *mut c_void, axis: AxisReader, pressed: ButtonReader) -> bool {
-        if scope == Scope::SetupPad && (!input_desktop_matches() || !scope.game_window_current(window)) {
+        if matches!(scope, Scope::SetupPad | Scope::ElevatedApp) && (!input_desktop_matches() || !scope.game_window_current(window)) {
             self.reset();
             return false;
         }
         let mut clicked = false;
         let mut carry = if self.ready_for(window, id, scope) { self.projected_carry } else { [0.0; 2] };
-        self.tick_with(window, scope, id, pad, axis, pressed, pointer_on, |w| center_cursor_on_target(w, scope), |window, inputs| {
+        let step = self.tick_with(window, scope, id, pad, axis, pressed, |w| pointer_on(w, scope), |w| center_cursor_on_target(w, scope), |window, inputs| {
             // Recheck the foreground at the actual OS-input boundary.
             if !input_desktop_matches() || !scope.can_control(window) || !scope.accepts(window, inputs)
                 || unsafe { GetForegroundWindow() } != window { return; }
@@ -423,6 +685,7 @@ impl AppController {
                 unsafe { if GetForegroundWindow() == window { SetCursorPos(next.x, next.y); } }
             }
         });
+        if step != DialogStep::Stay { step_in_dialog(window, scope, step); }
         self.projected_carry = carry;
         if self.setup_request && scope == Scope::OfferSetup && scope.game_window_current(window)
             && input_desktop_matches() && unsafe { GetForegroundWindow() } == window {
@@ -432,16 +695,18 @@ impl AppController {
     }
 
     fn tick_with(&mut self, window: HWND, scope: Scope, id: u32, pad: *mut c_void, axis: AxisReader, pressed: ButtonReader,
-        pointer_on_window: impl Fn(HWND) -> bool, center_cursor: impl FnOnce(HWND) -> bool, deliver: impl FnOnce(HWND, &[INPUT])) {
+        pointer_on_window: impl Fn(HWND) -> bool, center_cursor: impl FnOnce(HWND) -> bool, deliver: impl FnOnce(HWND, &[INPUT])) -> DialogStep {
         let now = Instant::now();
         self.setup_request = false;
         let target = Some((window as isize, id, scope));
         let setup = scope.setup_controls();
         if self.target != target {
-            if matches!(scope, Scope::Browser | Scope::Application | Scope::AccountPanel)
+            self.release_latched();
+            if matches!(scope, Scope::Browser | Scope::Application | Scope::ElevatedApp | Scope::AccountPanel)
                 && self.target.is_some_and(|(previous, _, previous_scope)| previous == window as isize && previous_scope == scope) {
                 self.target = target;
                 self.armed = false;
+                self.deferred_start = false;
                 self.held.fill(false);
                 self.repeat.fill(None);
             } else {
@@ -450,7 +715,7 @@ impl AppController {
         }
         let dt = now.saturating_duration_since(self.last).as_secs_f32().min(0.04);
         self.last = now;
-        let seed_on_gesture = setup || matches!(scope, Scope::Browser | Scope::AccountPanel);
+        let seed_on_gesture = setup || matches!(scope, Scope::Browser | Scope::AccountPanel | Scope::Application | Scope::ElevatedApp);
         let [x, y] = pointer_vector(signed_axis(unsafe { axis(pad, 0) }), signed_axis(unsafe { axis(pad, 1) }));
         let scroll = pointer_vector(0.0, signed_axis(unsafe { axis(pad, 3) }))[1];
         let mut buttons = [false; CONTROLS.len()];
@@ -464,7 +729,7 @@ impl AppController {
         // once at the handoff, so opening an app cannot click its first window by itself.
         if !self.armed {
             self.armed = !buttons.iter().any(|&down| down) && x == 0.0 && y == 0.0 && scroll == 0.0;
-            return;
+            return DialogStep::Stay;
         }
         // The ordinary process never moves the pointer or sends keys into
         // elevated setup. Only an isolated new Y press may request assistance.
@@ -473,16 +738,39 @@ impl AppController {
                 && x == 0.0 && y == 0.0 && scroll == 0.0
                 && ![4, 5, 7, 8].into_iter().any(|button| unsafe { pressed(pad, button) });
             self.held = buttons;
-            return;
+            return DialogStep::Stay;
         }
-        if matches!(scope, Scope::ManualConfiguration | Scope::AssistedSetup) { return; }
+        if matches!(scope, Scope::ManualConfiguration | Scope::AssistedSetup) { return DialogStep::Stay; }
+        // Home and its chords (volume, screenshots) belong to Aster, which reads the same pad.
+        if scope == Scope::ElevatedApp && unsafe { pressed(pad, 5) } {
+            self.held = buttons;
+            return DialogStep::Stay;
+        }
 
+        // If Start can be the first half of Home, defer Enter until
+        // release. The native Home gesture resets this controller on a chord.
+        if scope == Scope::ElevatedApp {
+            // The helper doesn't know which Home shortcut Aster uses, and Aster can't reset it on the
+            // chord. Start answers on release, and not at all if a shortcut partner joined it.
+            let down = buttons[2];
+            if down && [4, 5, 7, 8, 20].into_iter().any(|button| unsafe { pressed(pad, button) }) { self.start_chord = true; }
+            buttons[2] = self.deferred_start && !down && !self.start_chord;
+            if !down { self.start_chord = false; }
+            self.deferred_start = down;
+        } else if crate::guide::start_in_home_shortcut() {
+            let down = buttons[2];
+            buttons[2] = self.deferred_start && !down;
+            self.deferred_start = down;
+        } else {
+            self.deferred_start = false;
+        }
         let dx = consume(&mut self.position[0], x * 1100.0 * dt);
         let dy = consume(&mut self.position[1], y * 1100.0 * dt);
 
         let mut inputs = Vec::new();
         let mut keyboard = Vec::new();
         let mut closing = false;
+        let mut step = DialogStep::Stay;
 
         // Send partial WHEEL_DELTA values instead of inventing discrete wheel notches.
         // Apps that accept high-resolution wheel input scroll at the rate of the stick.
@@ -498,6 +786,31 @@ impl AppController {
 
         for (index, control) in CONTROLS.into_iter().enumerate() {
             let down = buttons[index];
+            // Andrea, 22 Dec: inside a game the pad's mouse moved and scrolled, but its clicks and keys did
+            // nothing. A press and its release sent in the same instant is a click for a window, and nothing
+            // for a game, which reads its buttons once a frame. With the pad's mouse turned on by hand, a
+            // button or key goes down when the pad's does and comes up when it is let go (so it can also be
+            // held and dragged), and keys carry their scan code, which games read instead of the key's name.
+            if scope == Scope::Anywhere {
+                if let Some((press, release)) = control.hold() {
+                    let began = down && !self.held[index];
+                    let again = down && control.repeats() && self.repeat[index].is_some_and(|at| now >= at);
+                    self.held[index] = down;
+                    if !down {
+                        self.repeat[index] = None;
+                        if std::mem::take(&mut self.latched[index]) { send_now(&[release]); }
+                        continue;
+                    }
+                    if !began && !again { continue; }
+                    if control.repeats() {
+                        self.repeat[index] = Some(now + Duration::from_millis(if began { 360 } else { 55 }));
+                    }
+                    if control.pointer() && !pointer { continue; }
+                    self.latched[index] = true;
+                    if control.pointer() { inputs.push(press); } else { keyboard.push(press); }
+                    continue;
+                }
+            }
             let began = down && !self.held[index];
             let held_long_enough = down && self.repeat[index].is_some_and(|at| now >= at);
             self.held[index] = down;
@@ -514,6 +827,12 @@ impl AppController {
                 match control {
                     Control::LeftClick | Control::RightClick => control.push(&mut inputs),
                     Control::Key(VK_RETURN | VK_ESCAPE) | Control::Arrow(_) => control.push(&mut keyboard),
+                    Control::Key(code @ (VK_BROWSER_FORWARD | VK_BROWSER_BACK))
+                        if scope == Scope::LaunchConfiguration && began && !self.deferred_start
+                            && x == 0.0 && y == 0.0 && scroll == 0.0 && inputs.is_empty()
+                            && ![4, 5, 7, 8, 20].into_iter().any(|b| unsafe { pressed(pad, b) }) => {
+                        step = if code == VK_BROWSER_FORWARD { DialogStep::Next } else { DialogStep::Previous };
+                    }
                     Control::Close => {
                         inputs.clear();
                         closing = true;
@@ -526,13 +845,17 @@ impl AppController {
             if matches!(control, Control::Close) && scope == Scope::AccountPanel {
                 crate::amazon_games::signin::cancel_for_window(window);
                 crate::artwork_account::cancel_for_window(window);
-                return;
+                return DialogStep::Stay;
             }
             if matches!(control, Control::Close) && crate::login_window::owns(window) {
                 // A sign-in can disappear between polling and delivery. Address its own
                 // window directly so a second Back can never send Alt+F4 to the shell.
                 crate::login_window::cancel(window);
-                return;
+                return DialogStep::Stay;
+            }
+            if matches!(control, Control::Close) && scope == Scope::Anywhere {
+                Control::Key(VK_ESCAPE).push(&mut keyboard);
+                continue;
             }
             if matches!(control, Control::Close) {
                 inputs.clear();
@@ -558,12 +881,87 @@ impl AppController {
         }
 
         if !inputs.is_empty() { deliver(window, &inputs); }
+        step
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_window_is_never_driven_as_an_app() {
+        let every = [Scope::AccountPanel, Scope::Browser, Scope::Application, Scope::AppDialog,
+            Scope::LaunchConfiguration, Scope::ManualConfiguration, Scope::OfferSetup, Scope::AssistedSetup,
+            Scope::SetupPad, Scope::ElevatedApp, Scope::SteamPrompt(3)];
+        for scope in every {
+            // In gameplay nothing of Aster's reaches the pad's target.
+            assert!(pad_scope(true, false, Some(scope)).is_none());
+            assert!(pad_scope(true, true, Some(scope)).is_none());
+            // Outside a game every scope keeps working as before.
+            assert!(pad_scope(false, false, Some(scope)) == Some(scope));
+        }
+        // Over a running game's window: never as an app, an app's dialog, an administrator app or a panel.
+        for scope in [Scope::Application, Scope::AppDialog, Scope::ElevatedApp, Scope::AccountPanel] {
+            assert!(!scope.allowed_over_game());
+            assert!(pad_scope(false, true, Some(scope)).is_none());
+        }
+        // What a launch raises on top of the game still gets Aster's controls.
+        for scope in [Scope::LaunchConfiguration, Scope::ManualConfiguration, Scope::OfferSetup,
+            Scope::AssistedSetup, Scope::SetupPad, Scope::SteamPrompt(3), Scope::Browser] {
+            assert!(pad_scope(false, true, Some(scope)) == Some(scope));
+        }
+        assert!(pad_scope(false, true, None).is_none());
+        assert!(pad_scope(false, false, None).is_none());
+    }
+
+    #[test]
+    fn setup_bumpers_request_one_dialog_step_without_keyboard_input() {
+        unsafe extern "C" fn centered(_: *mut c_void, _: i32) -> i16 { 0 }
+        unsafe extern "C" fn pressed(pad: *mut c_void, button: i32) -> bool {
+            (*pad.cast::<u32>() & (1u32 << button)) != 0
+        }
+        let mut controller = AppController::default();
+        let mut sample = |scope, window: usize, id, mut buttons: u32| {
+            let mut keys = Vec::new();
+            let step = controller.tick_with(window as HWND, scope, id, (&mut buttons as *mut u32).cast(),
+                centered, pressed, |_| true, |_| unreachable!(), |_, batch| {
+                    for input in batch {
+                        assert_eq!(input.r#type, INPUT_KEYBOARD);
+                        keys.push(unsafe { input.Anonymous.ki.wVk });
+                    }
+                });
+            (step, keys)
+        };
+        use DialogStep::{Next, Previous, Stay};
+        let (lb, rb) = (1 << 9, 1 << 10);
+        let setup = Scope::LaunchConfiguration;
+        for (window, id, button, step) in [(1, 1, rb, Next), (2, 1, lb, Previous), (2, 2, rb, Next)] {
+            assert_eq!(sample(setup, window, id, button), (Stay, vec![]));
+            assert_eq!(sample(setup, window, id, 0), (Stay, vec![]));
+            assert_eq!(sample(setup, window, id, button), (step, vec![]));
+            assert_eq!(sample(setup, window, id, button), (Stay, vec![]));
+        }
+        for other in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 20] {
+            sample(setup, 2, 2, 0);
+            assert_eq!(sample(setup, 2, 2, rb | (1 << other)), (Stay, vec![]));
+            assert_eq!(sample(setup, 2, 2, rb), (Stay, vec![]));
+        }
+        let dialog = crate::game_dialog::Dialog::test_target();
+        for scope in [Scope::ManualConfiguration, Scope::AssistedSetup, Scope::OfferSetup, Scope::SetupPad,
+            Scope::AppDialog, Scope::GameDialog(dialog), Scope::SteamPrompt(3)] {
+            for button in [lb, rb] {
+                sample(scope, 1, 1, 0);
+                assert_eq!(sample(scope, 1, 1, button), (Stay, vec![]));
+            }
+        }
+        for scope in [Scope::Application, Scope::Browser, Scope::AccountPanel] {
+            for (button, key) in [(lb, VK_BROWSER_BACK), (rb, VK_BROWSER_FORWARD)] {
+                sample(scope, 1, 1, 0);
+                assert_eq!(sample(scope, 1, 1, button), (Stay, vec![key, key]));
+            }
+        }
+    }
 
     #[test]
     fn projected_stick_keeps_slow_diagonals_and_reverses_at_edges() {
@@ -599,8 +997,11 @@ mod tests {
         assert_eq!(integrity_access(Some(8192), Some(8192)), Access::Normal);
         assert_eq!(integrity_access(Some(8192), Some(4096)), Access::Normal);
         assert_eq!(integrity_access(Some(8192), Some(12288)), Access::Elevated);
+        // A refused token of this session reads as elevated, never as an ordinary app.
+        assert_eq!(integrity_access(Some(8192), Some(TOKEN_REFUSED)), Access::Elevated);
         for pair in [(None, Some(12288)), (Some(8192), None), (Some(4096), Some(8192)),
-            (Some(12288), Some(12288)), (Some(8192), Some(16384))] {
+            (Some(12288), Some(12288)), (Some(8192), Some(16384)), (Some(12288), Some(TOKEN_REFUSED)),
+            (Some(4096), Some(TOKEN_REFUSED))] {
             assert_eq!(integrity_access(pair.0, pair.1), Access::Unknown);
         }
     }
@@ -736,6 +1137,33 @@ mod tests {
     }
 
     #[test]
+    fn an_elevated_app_answers_start_on_release_and_leaves_home_chords_to_aster() {
+        unsafe extern "C" fn centered(_: *mut c_void, _: i32) -> i16 { 0 }
+        unsafe extern "C" fn pressed(pad: *mut c_void, button: i32) -> bool {
+            (*pad.cast::<u32>() & (1u32 << button)) != 0
+        }
+        let window = 1usize as HWND;
+        let mut controller = AppController::default();
+        let tick = |controller: &mut AppController, mut buttons: u32| {
+            let mut keys = Vec::new();
+            controller.tick_with(window, Scope::ElevatedApp, 1, (&mut buttons as *mut u32).cast(), centered, pressed,
+                |_| true, |_| false, |_, inputs| keys.extend(inputs.iter()
+                    .filter(|event| event.r#type == INPUT_KEYBOARD)
+                    .map(|event| unsafe { event.Anonymous.ki.wVk })));
+            keys
+        };
+        assert!(tick(&mut controller, 0).is_empty(), "arming");
+        assert!(tick(&mut controller, 1 << 6).is_empty(), "Start waits for its release");
+        assert_eq!(tick(&mut controller, 0), [VK_RETURN, VK_RETURN]);
+        assert!(tick(&mut controller, 1 << 6).is_empty());
+        assert!(tick(&mut controller, (1 << 6) | (1 << 4)).is_empty(), "View + Start is a Home shortcut");
+        assert!(tick(&mut controller, 0).is_empty(), "no Enter after the shortcut");
+        assert!(tick(&mut controller, (1 << 5) | (1 << 1)).is_empty(), "Home chords stay with Aster");
+        assert!(tick(&mut controller, 0).is_empty());
+        assert_eq!(tick(&mut controller, 1 << 1), [VK_MENU, VK_F4, VK_F4, VK_MENU], "B closes, as in an ordinary app");
+    }
+
+    #[test]
     fn xbox_b_cancels_launch_configuration_without_closing_the_application() {
         unsafe extern "C" fn centered(_: *mut c_void, _: i32) -> i16 { 0 }
         unsafe extern "C" fn back(pad: *mut c_void, button: i32) -> bool {
@@ -834,15 +1262,21 @@ mod tests {
 
     #[test]
     fn game_dialog_requires_neutral_and_uses_the_app_pointer_not_the_focused_button() {
+        let dialog = crate::game_dialog::Dialog::test_target();
+        for scope in [Scope::GameDialog(dialog), Scope::AppDialog] {
+            check_modal_controls(scope, dialog.handle());
+        }
+    }
+
+    fn check_modal_controls(scope: Scope, window: HWND) {
         unsafe extern "C" fn centered(_: *mut c_void, _: i32) -> i16 { 0 }
         unsafe extern "C" fn pressed(pad: *mut c_void, button: i32) -> bool {
             (*pad.cast::<u32>() & (1u32 << button)) != 0
         }
-        let dialog = crate::game_dialog::Dialog::test_target();
         let mut controller = AppController::default();
         let mut tick = |id, mut buttons: u32, inside| {
             let mut observed = Vec::new();
-            controller.tick_with(dialog.handle(), Scope::GameDialog(dialog), id,
+            controller.tick_with(window, scope, id,
                 (&mut buttons as *mut u32).cast(), centered, pressed,
                 |_| inside, |_| unreachable!(), |_, inputs| {
                     for input in inputs {
@@ -976,7 +1410,11 @@ mod tests {
     }
 
     #[test]
-    fn browser_stick_seeds_cursor_only_on_intent_then_scrolls_target() {
+    fn stick_seeds_cursor_only_on_intent_then_scrolls_target() {
+        for scope in [Scope::Browser, Scope::Application] { verify_cursor_handoff(scope); }
+    }
+
+    fn verify_cursor_handoff(scope: Scope) {
         use std::cell::{Cell, RefCell};
 
         unsafe extern "C" fn axes(pad: *mut c_void, axis: i32) -> i16 {
@@ -992,7 +1430,7 @@ mod tests {
         let mut input = [0i16; 6];
         let tick = |controller: &mut AppController, input: &mut [i16; 6]| {
             controller.last = Instant::now() - Duration::from_millis(20);
-            controller.tick_with(target, Scope::Browser, 1, (input as *mut [i16; 6]).cast(), axes, released,
+            controller.tick_with(target, scope, 1, (input as *mut [i16; 6]).cast(), axes, released,
                 |_| cursor_over_browser.get(), |window| {
                     assert_eq!(window, target);
                     seeds.set(seeds.get() + 1);

@@ -8,8 +8,16 @@ const STORAGE_KEY = "aster.gog.box-art.v1";
 const LIMIT = 4096;
 const DAY = 86_400_000;
 const GOG_IMAGE = /^https:\/\/images(?:-[1-4])?\.gog-statics\.com\/[a-f\d]{32,64}\.(?:jpg|jpeg|webp|png)$/i;
+const GOG_BANNER = /^https:\/\/images(?:-[1-4])?\.gog-statics\.com\/[a-f\d]{32,64}_392\.jpg$/i;
 const PRODUCT_ID = /^\d{1,20}$/;
 type Entry = { url: string | null; until: number };
+
+// Only a confirmed GOG boxArtImage may be upgraded. The account banner
+// has a different hash. Keeping the original also preserves offline covers.
+export function gogPortraitSources(url: string) {
+  if (!GOG_IMAGE.test(url) || !/\.jpg$/i.test(url)) return [url];
+  return [url.slice(0, -4) + "_glx_vertical_cover" + url.slice(-4), url];
+}
 
 let cache: Map<string, Entry> | undefined;
 let saveTimer = 0;
@@ -61,6 +69,7 @@ function loadVisibleCovers() {
       listeners.get(id)?.forEach(listener => listener(url ?? undefined));
     }, () => {
       remember(id, { url: previous?.url ?? null, until: Date.now() + 60_000 });
+      listeners.get(id)?.forEach(listener => listener(previous?.url ?? undefined));
     }).finally(() => {
       fetching.delete(id);
       background.delete(id);
@@ -82,13 +91,15 @@ function watchCover(element: Element, visibility: (visible: boolean) => void) {
   return () => { observer?.unobserve(element); observed.delete(element); };
 }
 
+// Andrea, 19 Dec: an imported (installed) GOG game kept GOG's horizontal banner too. Any GOG game whose
+// cover is still that banner (or that has none) takes the vertical one; covers from other sources stay.
 const portraitId = (game: Game | null | undefined) => {
   const candidate = game?.art.cover[0];
-  return isTauri && game && !game.customCover && isUninstalledGog(game) && PRODUCT_ID.test(game.sourceId)
-    && (!candidate || /^https:\/\/images-[1-4]\.gog-statics\.com\/[a-f\d]{32,64}\.jpg$/i.test(candidate)) ? game.sourceId : undefined;
+  return isTauri && game && !game.customCover && game.source === "gog" && PRODUCT_ID.test(game.sourceId)
+    && (!candidate || GOG_IMAGE.test(candidate) || GOG_BANNER.test(candidate)) ? game.sourceId : undefined;
 };
 
-/** The vertical cover GOG has for a game not installed: its address, `null` when GOG has none, `undefined`
+/** The vertical cover GOG has for a game showing its banner: its address, `null` when GOG has none, `undefined`
  *  while Aster has not asked yet. `false`: this game takes no cover from GOG's product page. */
 export function knownGogPortrait(game: Game): string | null | undefined | false {
   const id = portraitId(game);
@@ -134,16 +145,17 @@ export function useGogCover(game: Game | null | undefined,
   }, [id, enabled, tile]);
 
   const url = id === cover?.id ? cover?.url : id ? savedCovers().get(id)?.url ?? undefined : undefined;
-  const thumb = url ? thumbSrc(url, edge || artEdge.cover()) : undefined;
+  const [first, original] = url ? gogPortraitSources(url) : [];
+  const thumb = first ? thumbSrc(first, edge || artEdge.cover(), true) : undefined;
+  const fallback = original ? thumbSrc(original, edge || artEdge.cover(), true) : undefined;
   const [ready, setReady] = useState<string>();
   useEffect(() => {
     if (!enabled || !visible || !thumb || ready === thumb || isDecoded(thumb)) return;
     let active = true;
     // Keep the banner in place until the portrait's pixels can be painted in its tile.
-    void loadImage(thumb).then((image) => {
-      if (active && image) setReady(thumb);
-    });
+    void loadImage(thumb).then(image => !image && active && fallback ? loadImage(fallback) : image)
+      .then(image => { if (active && image) setReady(thumb); });
     return () => { active = false; };
-  }, [enabled, visible, thumb, ready]);
+  }, [enabled, visible, thumb, fallback, ready]);
   return thumb && (ready === thumb || isDecoded(thumb)) ? url : undefined;
 }

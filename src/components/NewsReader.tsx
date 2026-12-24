@@ -9,7 +9,7 @@ import { navigationScrollBehavior, onLayersChange, useInput } from "../input";
 import { toast } from "../store";
 import { setNewsMediaPlaying } from "../newsMediaAudio";
 import { registerOpenNewsReader } from "../newsReaderPresence";
-import type { Headline } from "./controlCenterNews";
+import { FailedArticlePicture, useArticlePicture, type Headline } from "./controlCenterNews";
 import { ScopedHintBar, useHints, type Hint } from "./Hints";
 import { Img } from "./Img";
 import { artEdge } from "../artLoader";
@@ -283,6 +283,13 @@ export function sameImage(a: string, b: string) {
   } catch { return false; }
 }
 
+function readerPicture(feed: string | undefined, page: string | undefined, broken: readonly string[]) {
+  const feedPicture = feed && !broken.includes(feed) ? feed : undefined;
+  const pagePicture = page && !broken.includes(page) ? page : undefined;
+  // Prefer the larger version of the same photo, but keep the thumbnail if that URL expired.
+  return feedPicture && pagePicture && sameImage(feedPicture, pagePicture) ? pagePicture : feedPicture ?? pagePicture;
+}
+
 export function NewsReader({ article, priority, onBack }: { article: Headline; priority: number; onBack: () => void }) {
   const reduced = useReducedMotion();
   const body = useRef<HTMLDivElement>(null);
@@ -304,12 +311,28 @@ export function NewsReader({ article, priority, onBack }: { article: Headline; p
   const [fullscreen, setFullscreen] = useState<NewsEmbed | null>(null);
   /** The «video» player the user started (its embed address): B stops it before leaving the article. */
   const [activePlayer, setActivePlayer] = useState<string | null>(null);
-  const blocks = content?.blocks ?? [];
+  const [broken, setBroken] = useState<readonly string[]>([]);
+  const [coverReady, setCoverReady] = useState(false);
+  const [slowCover, setSlowCover] = useState(false);
+  const preferred = readerPicture(article.image, content?.hero, broken);
+  const recover = content !== undefined && !preferred && broken.length > 0;
+  const recovered = useArticlePicture(recover ? article : null, broken);
+  const hero = preferred ?? recovered.image;
+  // Establish one layout for the whole visit. A dead feed image may be
+  // replaced by the article image, or leave us with a text-only article.
+  const pendingCover = !coverReady && (!!hero || (recover && !recovered.settled));
+  const waitForCover = content !== undefined && pendingCover && !slowCover;
+  useEffect(() => {
+    if (!waitForCover) return;
+    // Slow publishers must not hold up reading once the text is available.
+    const timer = window.setTimeout(() => setSlowCover(true), 800);
+    return () => clearTimeout(timer);
+  }, [waitForCover]);
+  const reserveCover = coverReady || slowCover;
+  const loading = content === undefined || waitForCover;
+  const blocks = loading ? [] : content?.blocks ?? [];
   const media = blocks.filter((block): block is Extract<NewsArticleBlock, { kind: "embed" }> => block.kind === "embed");
   const fullscreenIndex = focused >= 0 ? (media[focused]?.youtubeId ? focused : -1) : media.findIndex((item) => item.youtubeId && item.embedUrl);
-  // The feed often carries a small copy of the article's own lead image: the page's version is larger.
-  const hero = article.image && content?.hero && sameImage(article.image, content.hero) ? content.hero : article.image ?? content?.hero;
-  const loading = content === undefined;
   useEffect(() => {
     const window = shell?.ownerDocument.defaultView;
     if (!window) return;
@@ -607,16 +630,17 @@ export function NewsReader({ article, priority, onBack }: { article: Headline; p
   const reader = <motion.section className="news-reader aster-screen-enter" inert={!present} exit={{ opacity: 0 }} transition={{ duration: .22 }} aria-labelledby="news-reader-title">
     <SetupScroll label={t("News")} viewportRef={body} className="news-reader-scroll" frameClassName="is-panel-list news-reader-frame">
       <article style={{ "--reader-scale": fontScale(fontStep) } as CSSProperties}>
-        <header className="news-reader-hero">
+        <header className="news-reader-hero" data-cover={reserveCover || undefined} hidden={loading && !coverReady}>
           {/* Scaled to the screen's width: some publishers' originals are far larger (Andrea, 17 Dec). */}
-          {hero && <Img className="news-reader-banner" srcs={[hero]} cacheLocalCover edge={artEdge.hero()} />}
+          {hero && <Img key={hero} className="news-reader-banner" onLoad={() => setCoverReady(true)} srcs={[hero]} cacheLocalCover edge={artEdge.hero()}
+            fallback={<FailedArticlePicture src={hero} record={setBroken} />} />}
           <div className="news-reader-heading">
             <p>{article.source}{date && <> · <time dateTime={new Date(published).toISOString()}>{date}</time></>}{author && <> · {author}</>}</p>
             <h1 id="news-reader-title">{article.title}</h1>
           </div>
         </header>
         <div className="news-reader-text">
-        {excerpt && <p className="news-reader-lead">{excerpt}</p>}
+        {!loading && excerpt && <p className="news-reader-lead">{excerpt}</p>}
         <AnimatePresence mode="popLayout">
           {loading && <motion.div key="reading" className="news-reader-loading" role="status" aria-label={t("Loading article…")}
             initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { delay: .3, duration: reduced ? 0 : .24 } }}

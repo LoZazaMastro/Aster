@@ -8,6 +8,7 @@
   background: var(--ui-canvas);
   --window-move: var(--ui-dur-move) var(--ui-ease-standard);
 }
+.app[data-shows~="top-launch-fade"] .window-dashboard { z-index: 46; }
 .app.has-setup .window-dashboard { z-index: 58; }
 .window-dashboard > p {
   position: absolute;
@@ -23,9 +24,9 @@
 }
 /* The live Home scene is outside its card. Its transform is driven by the
    same Web Animation as the frame, while opacity follows the DWM fade. */
-.app:has(.window-dashboard) .aster-scene[data-dashboard-preview] { transition: opacity var(--ui-dur-move) linear; }
-.app:has(.window-dashboard[data-entering]) .aster-scene[data-dashboard-preview] { transition: none; }
-.app:has(.window-dashboard[data-picking]) .aster-scene[data-dashboard-preview] { transition-duration: 112ms; }
+.app[data-shows~="window-dashboard"] .aster-scene[data-dashboard-preview] { transition: opacity var(--ui-dur-move) linear; }
+.app[data-shows~="window-dashboard-data-entering"][data-shows~="window-dashboard-data-entering"] .aster-scene[data-dashboard-preview] { transition: none; }
+.app[data-shows~="window-dashboard-data-picking"][data-shows~="window-dashboard-data-picking"] .aster-scene[data-dashboard-preview] { transition-duration: 112ms; }
 .window-dashboard[data-picking] :is(.window-card:not([data-chosen]), .window-dashboard-caption) {
   pointer-events: none;
   opacity: 0;
@@ -54,6 +55,12 @@
   opacity: 1;
   box-shadow: var(--ui-focus);
 }
+/* The card whose linked windows are unfolded: still whole, the focus is on the row under it. */
+.window-card.is-parent { opacity: 1; }
+/* Linked windows grow out of their card (the move is a Web Animation) and fade in with their
+   live preview; folding back, they fade out the same way. */
+.window-card.is-linked { animation: window-dashboard-fade var(--ui-dur-move) linear backwards; }
+.window-card.is-linked.is-folding { opacity: 0; box-shadow: none; pointer-events: none; }
 /* The neighbours already occupy their final slots. Fade them in only when
    the original window is clear of them, in sync with its live preview. */
 .window-dashboard[data-entering] .window-card:not(.is-focused) { opacity: 0; }
@@ -99,6 +106,19 @@
 .window-dashboard-title :is(img, .accented-aster-logo) { flex: none; width: 1.25em; height: 1.25em; object-fit: contain; }
 .window-dashboard-title strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .window-dashboard-caption small { color: var(--ui-ink-2); font-size: clamp(.8rem, 1vw, 1.05rem); }
+/* The arrow under a card with folded linked windows: it dips and comes back, over and over. */
+.window-dashboard-more {
+  align-self: center;
+  display: grid;
+  padding: .2rem .8rem;
+  border: 0;
+  color: var(--ui-ink-1);
+  background: none;
+  cursor: pointer;
+  animation: window-dashboard-fade var(--ui-dur-base) var(--ui-ease-out) backwards;
+}
+.window-dashboard-more svg { width: clamp(1.8rem, 2.6vw, 2.8rem); height: auto; animation: window-dashboard-dip 1.6s ease-in-out infinite; }
+@keyframes window-dashboard-dip { 50% { transform: translateY(.7rem); } }
 .window-dashboard-options {
   display: flex;
   flex-direction: column;
@@ -120,8 +140,8 @@
 .window-dashboard-monitor > .system-monitor { flex: 1; min-height: 0; }
 @keyframes window-dashboard-fade { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .app:has(.window-dashboard) .aster-scene[data-dashboard-preview],
+  .app[data-shows~="window-dashboard"] .aster-scene[data-dashboard-preview],
   .window-dashboard[data-picking] :is(.window-card[data-window-key], .window-dashboard-caption),
   .window-card, .window-dashboard-caption { transition: none; }
-  .window-dashboard-title, .window-dashboard-options, .window-dashboard-monitor { animation: none; }
+  .window-dashboard-title, .window-dashboard-options, .window-dashboard-more, .window-dashboard-more svg, .window-dashboard-monitor, .window-card.is-linked { animation: none; }
 }

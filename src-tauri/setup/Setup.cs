@@ -108,7 +108,7 @@ namespace Aster.Setup {
         }
         // Started elevated by Aster's own updater (aster_update.rs): no window, progress in the file named.
         if (args.Length == 2 && args[0] == "--update") return ApplyUpdate(Decode(args[1]));
-        bool apply = args.Length == 8 && args[0] == "--apply-accepted";
+        bool apply = args.Length == 9 && args[0] == "--apply-accepted";
         // Windows Settings → Apps → Uninstall starts this copy with /uninstall (Registration below).
         bool uninstall = args.Length == 1 && (args[0].Equals("/uninstall", StringComparison.OrdinalIgnoreCase) ||
           args[0].Equals("--uninstall", StringComparison.OrdinalIgnoreCase));
@@ -125,10 +125,11 @@ namespace Aster.Setup {
         SetupWindow setup;
         if (uninstall || remove) {
           var removal = remove ? new Removal(args[1] == "1", Decode(args[2]), Decode(args[3])) : Removal.ForCurrentUser(true);
-          setup = new SetupWindow(Registration.InstallLocation() ?? PreviousFolder(), true, true, false, remove, remove ? Place(args[4], args[5]) : null, removal, handOff);
+          setup = new SetupWindow(Registration.InstallLocation() ?? PreviousFolder(), true, true, false, false, remove, remove ? Place(args[4], args[5]) : null, removal, handOff);
         } else {
           string folder = apply ? Folder(Decode(args[1])) : PreviousFolder();
-          setup = new SetupWindow(folder, !apply || args[2] == "1", !apply || args[3] == "1", !apply || args[4] == "1", apply, apply ? Place(args[5], args[6]) : null, null, handOff);
+          bool access = apply ? args[5] == "1" : ControllerAccess.Chosen();
+          setup = new SetupWindow(folder, !apply || args[2] == "1", !apply || args[3] == "1", !apply || args[4] == "1", access, apply, apply ? Place(args[6], args[7]) : null, null, handOff);
         }
         if (apply || remove) {
           if (!Elevated()) return 5;
@@ -164,37 +165,108 @@ namespace Aster.Setup {
           desktop = MsiQueryFeatureState(products[0], "AsterDesktop") == 3;
           start = MsiQueryFeatureState(products[0], "AsterStartMenu") == 3;
         }
-        MoveAsideFilesInUse(folder);
-        uint result = Package.Install(Options(folder, desktop, start) + " MSIRESTARTMANAGERCONTROL=Disable",
-          delegate { return false; },
-          delegate(int percent) {
-            if (percent < 0) return;
-            try { File.WriteAllText(progressFile, percent.ToString(English)); } catch (Exception) { }
-          });
+        var files = new UpdateFiles();
+        uint result = 1603;
+        try {
+          uint installed = Package.Install(Options(folder, desktop, start) + " MSIRESTARTMANAGERCONTROL=Disable",
+            delegate { return false; },
+            delegate(int percent) {
+              if (percent < 0) return;
+              try { File.WriteAllText(progressFile, percent.ToString(English)); } catch (Exception) { }
+            },
+            delegate { files.Prepare(folder); });
+          if (installed != 0 || files.Ready(folder)) result = installed;
+        } finally {
+          // MSI rollback cannot see renames made by this bootstrapper.
+          files.Finish(result);
+        }
         if (result == 0 || result == 3010) {
           try { Registration.Register(folder); } catch (Exception) { }
+          // The new aster.exe gets its signed copy again, with a new certificate.
+          if (ControllerAccess.Accepted()) ControllerAccess.Apply(folder, true);
+          // An Aster from before the drivers came with it gets them here. They never make the update fail.
+          if (PadDrivers.Install(folder) == 3010) result = 3010;
+          try { File.WriteAllText(progressFile, "100"); } catch (Exception) { }
         }
         return (int)result;
       } catch (Exception) { return 1603; }
     }
 
-    private static void MoveAsideFilesInUse(string folder) {
-      if (!Directory.Exists(folder)) return;
-      foreach (string file in Directory.GetFiles(folder, "*", SearchOption.AllDirectories)) {
-        if (file.EndsWith(".aster-old", StringComparison.OrdinalIgnoreCase)) {
-          try { File.Delete(file); } catch (Exception) { }
-          continue;
-        }
-        string extension = Path.GetExtension(file);
-        if (!extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) && !extension.Equals(".dll", StringComparison.OrdinalIgnoreCase)) continue;
-        try { using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { } continue; }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { continue; }
-        string aside = file + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".aster-old";
+    // Keep only this attempt's renames. No recovery copy is queued for
+    // deletion while the MSI can still fail or roll back.
+    private sealed class UpdateFiles {
+      private readonly System.Collections.Generic.List<Tuple<string, string, string>> moved =
+        new System.Collections.Generic.List<Tuple<string, string, string>>();
+
+      // Only locked binaries need a recovery copy. If another writer swaps
+      // one out, never promote its contents to the original executable path.
+      private static string Digest(string path) {
+        using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        using (var sha = SHA256.Create())
+          return Convert.ToBase64String(sha.ComputeHash(stream));
+      }
+
+      private static bool HasImage(string path) {
+        var image = new FileInfo(path);
+        return image.Exists && (image.Attributes & FileAttributes.ReparsePoint) == 0 && image.Length > 0;
+      }
+
+      internal bool Ready(string folder) {
         try {
-          File.Move(file, aside);
-          Native.MoveFileEx(aside, null, Native.DelayUntilReboot);
-        } catch (Exception) { }
+          CheckFolder(folder);
+          return HasImage(Path.Combine(folder, "aster.exe"));
+        } catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+      }
+
+      internal void Prepare(string folder) {
+        if (!Ready(folder)) throw new IOException();
+        Visit(folder);
+      }
+
+      private static void CheckFolder(string folder) {
+        for (var dir = new DirectoryInfo(folder); dir != null; dir = dir.Parent)
+          if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException();
+      }
+
+      private void Visit(string folder) {
+        foreach (var item in new DirectoryInfo(folder).GetFileSystemInfos()) {
+          if ((item.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+          if ((item.Attributes & FileAttributes.Directory) != 0) { Visit(item.FullName); continue; }
+          string file = item.FullName;
+          string extension = Path.GetExtension(file);
+          if (!extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) && !extension.Equals(".dll", StringComparison.OrdinalIgnoreCase)) continue;
+          try { using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { } continue; }
+          catch (IOException error) {
+            int code = error.HResult & 0xffff;
+            if (code != 32 && code != 33 && code != 1224) throw;
+          }
+          string aside = file + "." + Guid.NewGuid().ToString("N") + ".aster-old";
+          moved.Add(Tuple.Create(file, aside, Digest(file)));
+          try { File.Move(file, aside); }
+          catch { moved.RemoveAt(moved.Count - 1); throw; }
+        }
+      }
+
+      internal void Finish(uint result) {
+        for (int i = moved.Count - 1; i >= 0; --i) {
+          string file = moved[i].Item1;
+          string aside = moved[i].Item2;
+          try {
+            CheckFolder(Path.GetDirectoryName(aside));
+            if ((File.GetAttributes(aside) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) continue;
+            if (Digest(aside) != moved[i].Item3) continue;
+            if (result == 0 || (result == 3010 && HasImage(file))) {
+              Native.MoveFileEx(aside, null, Native.DelayUntilReboot);
+            } else {
+              // Never replace a file published by MSI rollback or a parallel
+              // writer. Keep the backup if a safe return is no longer possible.
+              File.Move(aside, file);
+            }
+          } catch (IOException) { }
+          catch (UnauthorizedAccessException) { }
+          catch (CryptographicException) { }
+        }
       }
     }
 
@@ -213,7 +285,7 @@ namespace Aster.Setup {
 
   internal sealed class SetupWindow {
     // One thing per page, in order: installing asks where and how to find Aster; uninstalling asks what to keep.
-    private enum Stage { Welcome, Terms, Where, Shortcuts, Keep, Result }
+    private enum Stage { Welcome, Terms, Where, Access, Shortcuts, Keep, Result }
 
     internal readonly Window Window;
     internal int ExitCode = 1602;
@@ -246,9 +318,15 @@ namespace Aster.Setup {
 
     /// <summary>The name both copies of the setup know: the elevated one signals it once its window is on screen.</summary>
     internal const string HandOffPrefix = @"Local\AsterSetupHandOff-";
+    // The way back, at the end: the elevated copy says it is done («back») and leaves only once the first
+    // copy is on screen again over it («taken»). Without it the desktop showed for a moment between the two.
+    private const string BackSuffix = "-back", TakenSuffix = "-taken";
+    private bool takenBack;
+    private readonly string handOffName;
 
-    internal SetupWindow(string initial, bool desktop, bool start, bool launch, bool elevated, Point? at, Removal removal, string handOff = null) {
+    internal SetupWindow(string initial, bool desktop, bool start, bool launch, bool access, bool elevated, Point? at, Removal removal, string handOff = null) {
       this.removal = removal;
+      handOffName = handOff;
       // Only a live hand-off from the first window can carry its acceptance.
       if (elevated && removal == null) {
         try {
@@ -256,7 +334,7 @@ namespace Aster.Setup {
         } catch (Exception) { accepted = false; }
         if (!accepted) elevated = false;
       }
-      steps = removal == null ? new[] { Stage.Welcome, Stage.Terms, Stage.Where, Stage.Shortcuts } : new[] { Stage.Welcome, Stage.Keep };
+      steps = removal == null ? new[] { Stage.Welcome, Stage.Terms, Stage.Where, Stage.Access, Stage.Shortcuts } : new[] { Stage.Welcome, Stage.Keep };
       using (var xaml = Program.Assembly.GetManifestResourceStream("Window.xaml"))
         Window = (Window)XamlReader.Load(xaml);
       BitmapFrame icon;
@@ -280,12 +358,13 @@ namespace Aster.Setup {
       Describe(Get<Button>("CloseButton"), Lang.Get("Close"));
       Get<TextBlock>("WelcomeTitle").Text = Text("WelcomeTitle", "UninstallTitle");
       Get<TextBlock>("WelcomeText").Text = Text("WelcomeText", "UninstallText");
-      foreach (string key in new[] { "TermsTitle", "TermsUse", "TermsWarranty", "TermsRights" }) Get<TextBlock>(key).Text = Lang.Get(key);
+      foreach (string key in new[] { "TermsTitle", "TermsUse", "TermsController", "TermsWarranty", "TermsRights" }) Get<TextBlock>(key).Text = Lang.Get(key);
       AutomationProperties.SetName(Get<ScrollViewer>("TermsView"), Lang.Get("TermsTitle"));
       Get<TextBlock>("WhereTitle").Text = Lang.Get("WhereTitle");
       Get<TextBlock>("WhereText").Text = Lang.Get("WhereText");
       Get<TextBlock>("FolderLabel").Text = Lang.Get("FolderLabel");
       Get<Button>("Browse").Content = Lang.Get("Change");
+      foreach (string key in new[] { "AccessTitle", "AccessText", "AccessKey", "AccessNote" }) Get<TextBlock>(key).Text = Lang.Get(key);
       Get<TextBlock>("ShortcutsTitle").Text = Lang.Get("ShortcutsTitle");
       Get<TextBlock>("ShortcutsText").Text = Lang.Get("ShortcutsText");
       Get<CheckBox>("Desktop").Content = Lang.Get("Desktop");
@@ -399,8 +478,8 @@ namespace Aster.Setup {
           if (!cancelled && !confirming) Confirm();
           return;
         }
-        // Never a hard cut: the window dissolves, then really closes.
-        if (faded || !motion || !Window.IsVisible) { eye.Stop(); return; }
+        // Hand off a completed installation without fading through the desktop.
+        if (faded || (finished && succeeded) || !motion || !Window.IsVisible) { eye.Stop(); return; }
         e.Cancel = true;
         if (fading) return;
         fading = true;
@@ -470,7 +549,7 @@ namespace Aster.Setup {
     private void Swap(Action change, Action after) {
       pending.Enqueue(change);
       if (after != null) settled.Add(after);
-      if (!motion) { Flush(); return; }
+      if (!motion || (finished && succeeded && !swapping)) { Flush(); return; }
       if (swapping) return;
       swapping = true;
       UIElement pages = Get<UIElement>("Pages");
@@ -523,7 +602,7 @@ namespace Aster.Setup {
         }
         Get<Control>(next == Stage.Where ? "Browse" : next == Stage.Shortcuts ? "Desktop" : next == Stage.Keep ? "KeepData" : "Primary").Focus();
       });
-      Say(Lang.Get(next == Stage.Terms ? "SayTerms" : next == Stage.Where ? "SayWhere" : next == Stage.Shortcuts ? "SayShortcuts" : next == Stage.Keep ? "SayKeep" :
+      Say(Lang.Get(next == Stage.Terms ? "SayTerms" : next == Stage.Where ? "SayWhere" : next == Stage.Access ? "SayAccess" : next == Stage.Shortcuts ? "SayShortcuts" : next == Stage.Keep ? "SayKeep" :
         removal == null ? "SayWelcomeBack" : "SayUninstall"));
     }
 
@@ -538,7 +617,9 @@ namespace Aster.Setup {
       if (text == bubble) return;
       bubble = text;
       var box = Get<UIElement>("Bubble"); var words = Get<TextBlock>("BubbleText");
-      if (!motion) { words.Text = text; box.Opacity = 1; return; }
+      // Before the window is on screen the words are simply there: the elevated copy opens over the first one with
+      // the same sentence already in the bubble, instead of letting it fade in a second time.
+      if (!motion || (finished && succeeded) || (handOffName != null && !Window.IsLoaded)) { words.Text = text; box.Opacity = 1; return; }
       int turn = ++bubbleTurn;
       Play(delegate {
         if (turn != bubbleTurn) return;
@@ -637,19 +718,23 @@ namespace Aster.Setup {
       if (removal == null && (!accepted || (page != Stage.Shortcuts && page != Stage.Result))) return;
       bool desktop = Get<CheckBox>("Desktop").IsChecked == true, start = Get<CheckBox>("StartMenu").IsChecked == true;
       bool launch = Get<CheckBox>("LaunchNow").IsChecked == true;
+      // Always on: the page only says what it adds, with nothing to switch off by mistake.
+      bool access = true;
       if (removal != null) removal.KeepData = Get<CheckBox>("KeepData").IsChecked == true;
       if (!Program.Elevated()) {
         // Windows keeps delivering input while it asks for permission: a second press must not start a second copy.
         starting = true;
-        EventWaitHandle shown = null;
+        EventWaitHandle shown = null, back = null, taken = null;
         try {
           // The user's own folders travel with the request: an administrator account that elevates has others.
           string where = " " + ((int)Window.Left).ToString(Program.English) + " " + ((int)Window.Top).ToString(Program.English);
           string request = Guid.NewGuid().ToString("N");
           string arguments = (removal != null ?
             "--remove " + (removal.KeepData ? "1" : "0") + " " + Program.Encode(removal.Local) + " " + Program.Encode(removal.Roaming) :
-            "--apply-accepted " + Program.Encode(folder) + " " + (desktop ? "1" : "0") + " " + (start ? "1" : "0") + " " + (launch ? "1" : "0")) + where + " " + request;
+            "--apply-accepted " + Program.Encode(folder) + " " + (desktop ? "1" : "0") + " " + (start ? "1" : "0") + " " + (launch ? "1" : "0") + " " + (access ? "1" : "0")) + where + " " + request;
           shown = new EventWaitHandle(false, EventResetMode.ManualReset, HandOffPrefix + request);
+          back = new EventWaitHandle(false, EventResetMode.ManualReset, HandOffPrefix + request + BackSuffix);
+          taken = new EventWaitHandle(false, EventResetMode.ManualReset, HandOffPrefix + request + TakenSuffix);
           var proc = Process.Start(new ProcessStartInfo(Program.Assembly.Location, arguments) {
               Verb = "runas", UseShellExecute = true
             });
@@ -663,9 +748,32 @@ namespace Aster.Setup {
           ThreadPool.RegisterWaitForSingleObject(signal, delegate(object _, bool timedOut) {
             Window.Dispatcher.BeginInvoke(new Action(delegate { signal.Dispose(); if (!timedOut && !released) Window.Hide(); }));
           }, null, 8000, true);
+          var done = back; var seen = taken; back = null; taken = null;
+          ThreadPool.RegisterWaitForSingleObject(done, delegate(object _, bool timedOut) {
+            if (timedOut) return;
+            Window.Dispatcher.BeginInvoke(new Action(delegate {
+              if (released || takenBack) return;
+              // The last page is ready before the window shows, exactly where the other one is: it leaves after.
+              takenBack = true; handedOff = false;
+              Get<UIElement>("Root").IsHitTestVisible = true;
+              Complete(0, null);
+              try {
+                proc.Refresh();
+                Native.PlaceOver(new System.Windows.Interop.WindowInteropHelper(Window).Handle, proc.MainWindowHandle);
+              } catch (Exception) { }
+              Window.Show();
+              Window.Activate();
+              Window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate {
+                try { seen.Set(); } catch (Exception) { }
+              }));
+            }));
+          }, null, -1, true);
           proc.Exited += delegate {
             Window.Dispatcher.BeginInvoke(new Action(delegate {
-              ExitCode = proc.ExitCode; proc.Dispose(); released = true;
+              int code = proc.ExitCode; proc.Dispose(); released = true;
+              // Already back on the last page: the other copy only had to leave.
+              if (takenBack) return;
+              ExitCode = code;
               if (removal == null && ExitCode == Program.FinishInParent) {
                 // Finishing needs no elevation. Return the last step and the launch option to the user's window.
                 handedOff = false;
@@ -683,7 +791,12 @@ namespace Aster.Setup {
           };
           proc.EnableRaisingEvents = true;
         } catch (Win32Exception e) { if (e.NativeErrorCode != 1223) MessageBox.Show(Window, Lang.Describe(e), Window.Title); }
-        finally { starting = false; if (shown != null) shown.Dispose(); }
+        finally {
+          starting = false;
+          if (shown != null) shown.Dispose();
+          if (back != null) back.Dispose();
+          if (taken != null) taken.Dispose();
+        }
         return;
       }
       working = true;
@@ -712,8 +825,20 @@ namespace Aster.Setup {
             if (result == 0 || result == 3010) {
               try { Registration.Register(folder); }
               catch (Exception ex) { message = Lang.Format("RegisterFailed", Lang.Describe(ex)); }
+              // Accepted with the terms (TermsController). Without the task Aster asks Windows each time, as before.
+              try { PadTask.Register(folder); } catch (Exception) { }
+              // The setup's own page (Access) said what this adds; a failure leaves Aster as before and says so.
+              string notMade = ControllerAccess.Apply(folder, access);
+              if (notMade != null && message == null) message = Lang.Format("AccessFailed", notMade);
               // Installed is not the same as able to run: Windows can refuse a program it does not trust.
               if (result == 0) refused = Package.StartCheck(Executable);
+              // Part of every installation. A failure leaves Aster installed and says so.
+              if (refused == 0 && !cancelled) {
+                Window.Dispatcher.BeginInvoke(new Action(delegate { Get<TextBlock>("Step").Text = Lang.Get("StepPadDrivers"); }));
+                int drivers = PadDrivers.Install(folder);
+                if (drivers == 3010) { if (result == 0) result = 3010; }
+                else if (drivers != 0 && message == null) message = Lang.Get("PadDriversFailed");
+              }
             }
           }
         } catch (Exception ex) { message = Lang.Describe(ex); }
@@ -722,12 +847,35 @@ namespace Aster.Setup {
       worker.IsBackground = true; worker.Start();
     }
 
+    // The elevated copy, done: the first copy shows the last page over this window, then this one goes.
+    private void GiveBack() {
+      EventWaitHandle back = null, taken = null;
+      try {
+        back = EventWaitHandle.OpenExisting(handOffName + BackSuffix);
+        taken = EventWaitHandle.OpenExisting(handOffName + TakenSuffix);
+        Native.LetAnyWindowComeForward();
+        back.Set();
+        var wait = taken; taken = null;
+        ThreadPool.RegisterWaitForSingleObject(wait, delegate(object _, bool timedOut) {
+          Window.Dispatcher.BeginInvoke(new Action(delegate { wait.Dispose(); Window.Close(); }));
+        }, null, 2500, true);
+      } catch (Exception) { Window.Close(); }
+      finally { if (back != null) back.Dispose(); if (taken != null) taken.Dispose(); }
+    }
+
     private void Complete(uint result, string message) {
       bool success = result == 0 || result == 3010;
+      if (success && receivedProgress) {
+        var bar = Get<ProgressBar>("Progress");
+        bar.IsIndeterminate = false;
+        bar.BeginAnimation(RangeBase.ValueProperty, null);
+        bar.Value = 100;
+        Get<TextBlock>("Percent").Text = 1.0.ToString("P0", Program.English);
+      }
       working = false; finished = true; ExitCode = (int)result; confirming = false; succeeded = success;
       if (shownToParent && removal == null && result == 0 && blocked == 0 && message == null) {
         ExitCode = Program.FinishInParent;
-        Window.Close();
+        GiveBack();
         return;
       }
       string title, info, say;
@@ -811,7 +959,6 @@ namespace Aster.Setup {
     private bool sorry, closed, stopped;
     private ProgressBar tracking;
     private TranslateTransform busy;
-    private TimeSpan? scanStart;
     // Until then a glance (a focused control, a question) holds the eye; the idle and tracking loops wait for it.
     private DateTime holdUntil;
 
@@ -890,7 +1037,7 @@ namespace Aster.Setup {
         tracking.IsVisibleChanged -= TrackVisibility;
         tracking.SizeChanged -= TrackSize;
         tracking.ValueChanged -= TrackValue;
-        tracking = null; busy = null; scanStart = null;
+        tracking = null; busy = null;
       }
       if (gaze != null) { gaze.Stop(); gaze = null; }
     }
@@ -1015,11 +1162,12 @@ namespace Aster.Setup {
       if (tracking.ActualWidth <= 0) return;
       double x;
       if (tracking.IsIndeterminate) {
-        if (!scanStart.HasValue) scanStart = clock;
-        x = tracking.ActualWidth * (motion ? (1 - Math.Cos((clock - scanStart.Value).TotalSeconds * Math.PI / 1.65)) / 2 : 0);
+        // The same place at the same moment in both copies of the setup (3.3 s there and back, by the clock on the
+        // wall): the dot does not jump when the elevated copy takes over.
+        double seconds = (DateTime.UtcNow.Ticks % 33000000L) / 10000000.0;
+        x = tracking.ActualWidth * (motion ? (1 - Math.Cos(seconds * Math.PI / 1.65)) / 2 : 0);
         busy.X = x;
       } else {
-        scanStart = null;
         x = tracking.ActualWidth * tracking.Value / 100;
       }
       if (closed || DateTime.Now < holdUntil) return;
@@ -1105,12 +1253,13 @@ namespace Aster.Setup {
       { "Minimize", new[] { "Riduci a icona", "Minimize", "Minimieren", "Réduire", "Minimizar", "Свернуть" } },
       { "Close", new[] { "Chiudi", "Close", "Schließen", "Fermer", "Cerrar", "Закрыть" } },
       { "WelcomeTitle", new[] { "Installa Aster", "Install Aster", "Aster installieren", "Installer Aster", "Instalar Aster", "Установка Aster" } },
-      { "WelcomeText", new[] { "Il launcher in stile console per i tuoi giochi su Windows. Bastano tre passaggi.", "The console-style launcher for your games on Windows. It takes three steps.", "Der Launcher im Konsolenstil für deine Spiele unter Windows. Drei Schritte genügen.", "Le lanceur façon console pour vos jeux sous Windows. Trois étapes suffisent.", "El launcher estilo consola para tus juegos en Windows. Son solo tres pasos.", "Лаунчер в стиле консоли для ваших игр на Windows. Всего три шага." } },
+      { "WelcomeText", new[] { "Il launcher in stile console per i tuoi giochi su Windows. Bastano quattro passaggi.", "The console-style launcher for your games on Windows. It takes four steps.", "Der Launcher im Konsolenstil für deine Spiele unter Windows. Vier Schritte genügen.", "Le lanceur façon console pour vos jeux sous Windows. Quatre étapes suffisent.", "El launcher estilo consola para tus juegos en Windows. Son solo cuatro pasos.", "Лаунчер в стиле консоли для ваших игр на Windows. Всего четыре шага." } },
       { "TermsTitle", new[] { "Condizioni d’uso", "Terms of use", "Nutzungsbedingungen", "Conditions d’utilisation", "Condiciones de uso", "Условия использования" } },
       { "Accept", new[] { "Accetta", "Accept", "Akzeptieren", "Accepter", "Aceptar", "Принять" } },
       { "Decline", new[] { "Declina", "Decline", "Ablehnen", "Refuser", "Rechazar", "Отклонить" } },
       { "SayTerms", new[] { "Leggi con calma prima di decidere.", "Take your time. I’ll wait here.", "Lies alles in Ruhe durch.", "Prends le temps de lire.", "Lee con calma. Te espero.", "Прочитай всё спокойно. Я подожду." } },
       { "TermsUse", new[] { "La modalità Gaming può cambiare l’avvio di Windows. Fai una copia dei salvataggi e delle impostazioni prima di modificarli. Usa solo contenuti autorizzati e rispetta le regole dei servizi collegati.", "Aster Gaming Mode can change how Windows starts. Back up your saves and settings before making changes. Use content you have permission to use and follow each service's rules.", "Der Gaming-Modus kann den Windows-Start ändern. Sichere vorher Spielstände und Einstellungen. Nutze nur erlaubte Inhalte und beachte die Regeln der Dienste.", "Le mode Jeu peut modifier le démarrage de Windows. Sauvegardez vos parties et réglages avant toute modification. Utilisez des contenus autorisés et respectez les règles des services.", "El modo de juego puede cambiar el inicio de Windows. Haz una copia de tus partidas y ajustes antes de modificarlos. Usa contenido autorizado y respeta las normas de cada servicio.", "Игровой режим может изменить запуск Windows. Сохраните копии настроек и игровых сохранений. Используйте разрешённые материалы и соблюдайте правила сервисов." } },
+      { "TermsController", new[] { "Accettando, permetti ad Aster di usare il controller nelle installazioni che chiedono i permessi di amministratore, come DirectX o Visual C++, senza chiedere ogni volta il consenso di Windows. Aster lo fa solo nella finestra dell’installazione in primo piano e solo con un controller fisico. Disinstallando Aster il permesso viene tolto. Insieme ad Aster vengono installati i driver per i controller virtuali Xbox One e Xbox 360, che restano in Windows anche dopo la disinstallazione.", "By accepting, you let Aster use your controller in setups that need administrator rights, such as DirectX or Visual C++, without asking Windows for permission each time. Aster does this only in the setup window in front and only with a physical controller. Uninstalling Aster removes the permission. The Xbox One and Xbox 360 virtual controller drivers are installed together with Aster and stay in Windows after it is uninstalled.", "Mit der Zustimmung erlaubst du Aster, Installationen mit Administratorrechten wie DirectX oder Visual C++ mit dem Controller zu bedienen, ohne jedes Mal die Windows-Abfrage. Aster tut das nur im Installationsfenster im Vordergrund und nur mit einem echten Controller. Die Deinstallation von Aster entfernt die Berechtigung. Zusammen mit Aster werden die Treiber für die virtuellen Xbox-One- und Xbox-360-Controller installiert; sie bleiben auch nach der Deinstallation in Windows.", "En acceptant, vous autorisez Aster à utiliser la manette dans les installations qui demandent des droits d’administrateur, comme DirectX ou Visual C++, sans demander chaque fois l’accord de Windows. Aster le fait seulement dans la fenêtre d’installation au premier plan et seulement avec une vraie manette. Désinstaller Aster retire cette autorisation. Les pilotes des manettes virtuelles Xbox One et Xbox 360 sont installés avec Aster et restent dans Windows après sa désinstallation.", "Al aceptar, permites que Aster use el mando en las instalaciones que piden permisos de administrador, como DirectX o Visual C++, sin pedir cada vez el permiso de Windows. Aster lo hace solo en la ventana de instalación en primer plano y solo con un mando físico. Al desinstalar Aster se retira el permiso. Junto con Aster se instalan los controladores de los mandos virtuales Xbox One y Xbox 360, que permanecen en Windows después de desinstalarlo.", "Принимая условия, вы разрешаете Aster управлять с геймпада установщиками, которым нужны права администратора (например, DirectX или Visual C++), без запроса Windows каждый раз. Aster делает это только в окне установки на переднем плане и только с настоящим геймпадом. Удаление Aster отменяет это разрешение. Вместе с Aster устанавливаются драйверы виртуальных геймпадов Xbox One и Xbox 360; они остаются в Windows и после его удаления." } },
       { "TermsWarranty", new[] { "Nei limiti di legge, Aster è fornito così com’è, senza garanzie. Gli autori non rispondono di perdite di dati o interruzioni dei servizi dovute al suo uso, salvo dolo, colpa grave o altri casi previsti dalla legge.", "To the extent permitted by law, Aster is provided as is, without warranty. The authors are not liable for data loss or service interruptions caused by its use.", "Soweit gesetzlich zulässig, wird Aster ohne Gewähr bereitgestellt. Die Autoren haften nicht für Datenverlust oder Dienstausfälle, außer bei Vorsatz, grober Fahrlässigkeit oder zwingender gesetzlicher Haftung.", "Dans les limites de la loi, Aster est fourni en l’état, sans garantie. Les auteurs ne répondent pas des pertes de données ou interruptions de service, sauf en cas de faute intentionnelle, de faute lourde ou de responsabilité légale impérative.", "Dentro de los límites legales, Aster se ofrece tal cual, sin garantías. Los autores no responden por pérdidas de datos o interrupciones del servicio, salvo dolo, negligencia grave o responsabilidad legal obligatoria.", "В пределах, допустимых законом, Aster предоставляется как есть, без гарантий. Авторы не отвечают за потерю данных или перебои в работе сервисов, кроме случаев умысла, грубой неосторожности и иных предусмотренных законом случаев." } },
       { "TermsRights", new[] { "Restano salvi i diritti inderogabili e quelli della GNU GPL v3 o successiva. Accetta per continuare oppure declina per uscire senza installare Aster.", "Your statutory rights and your rights under the GNU GPL v3 or later are unaffected.\nAccept to continue or decline to exit without installing Aster.", "Deine gesetzlichen Rechte und die Rechte aus der GNU GPL v3 oder neuer bleiben unberührt. Akzeptiere, um fortzufahren, oder lehne ab, um das Setup zu beenden.", "Vos droits légaux et ceux de la GNU GPL v3 ou ultérieure restent inchangés. Acceptez pour continuer ou refusez pour quitter sans installer Aster.", "Se mantienen tus derechos legales y los de la GNU GPL v3 o posterior. Acepta para continuar o rechaza para salir sin instalar Aster.", "Ваши законные права и права по GNU GPL v3 или более поздней версии сохраняются. Примите условия для продолжения или отклоните для выхода без установки." } },
       { "FolderLabel", new[] { "Cartella di installazione", "Installation folder", "Installationsordner", "Dossier d’installation", "Carpeta de instalación", "Папка установки" } },
@@ -1185,6 +1334,36 @@ namespace Aster.Setup {
       { "BlockedTitle", new[] { "Installato, ma Windows lo blocca", "Installed, but Windows is blocking it", "Installiert, aber Windows blockiert es", "Installé, mais Windows le bloque", "Instalado, pero Windows lo bloquea", "Установлен, но Windows его блокирует" } },
       { "BlockedInfo", new[] { "I file di Aster sono al loro posto, ma Windows non lo lascia avviare (errore {0}). Di solito è Controllo intelligente delle app, in Sicurezza di Windows.", "Aster’s files are in place, but Windows won’t let it start (error {0}). This is usually Smart App Control, in Windows Security.", "Die Dateien von Aster sind an ihrem Platz, aber Windows lässt es nicht starten (Fehler {0}). Meist liegt das an Smart App Control in Windows-Sicherheit.", "Les fichiers d’Aster sont en place, mais Windows l’empêche de démarrer (erreur {0}). C’est en général le Contrôle intelligent des applications, dans Sécurité Windows.", "Los archivos de Aster están en su sitio, pero Windows no lo deja iniciar (error {0}). Suele ser Control inteligente de aplicaciones, en Seguridad de Windows.", "Файлы Aster на месте, но Windows не даёт его запустить (ошибка {0}). Обычно это «Интеллектуальное управление приложениями» в «Безопасности Windows»." } },
       { "SayWhere", new[] { "Dove mi metto? Qui va benissimo.", "Where do I go? This spot is fine.", "Wohin mit mir? Hier passt es gut.", "Je me mets où ? Ici, c’est très bien.", "¿Dónde me pongo? Aquí está bien.", "Куда мне встать? Здесь вполне подойдёт." } },
+      // The Access page: what the controller helper for administrator windows adds to this PC (ControllerAccess).
+      { "AccessTitle", new[] { "Il controller nelle finestre da amministratore", "Your controller in administrator windows", "Der Controller in Administratorfenstern",
+        "La manette dans les fenêtres administrateur", "El mando en las ventanas de administrador", "Геймпад в окнах администратора" } },
+      { "AccessText", new[] {
+        "Alcuni programmi e installazioni girano come amministratore e Windows non lascia entrare l’input degli altri programmi. Perché il controller funzioni anche lì, Aster crea un certificato che esiste solo su questo PC, lo usa una volta per firmare il suo piccolo aiutante del controller e lo aggiunge ai certificati di cui questo PC si fida.",
+        "Some programs and setups run as administrator, and Windows keeps other programs’ input out of them. So that your controller works there too, Aster makes a certificate that exists only on this PC, uses it once to sign its small controller helper, and adds it to the certificates this PC trusts.",
+        "Manche Programme und Installationen laufen als Administrator, und Windows lässt keine Eingaben anderer Programme hinein. Damit der Controller auch dort funktioniert, erstellt Aster ein Zertifikat, das nur auf diesem PC existiert, signiert damit einmal seinen kleinen Controller-Helfer und fügt es den vertrauenswürdigen Zertifikaten dieses PCs hinzu.",
+        "Certains programmes et installations tournent en administrateur, et Windows n’y laisse pas entrer les saisies des autres programmes. Pour que la manette y fonctionne aussi, Aster crée un certificat qui n’existe que sur ce PC, l’utilise une fois pour signer son petit assistant de manette et l’ajoute aux certificats approuvés par ce PC.",
+        "Algunos programas e instalaciones se ejecutan como administrador, y Windows no deja entrar la entrada de otros programas. Para que el mando funcione también ahí, Aster crea un certificado que solo existe en este PC, lo usa una vez para firmar su pequeño ayudante del mando y lo añade a los certificados de confianza de este PC.",
+        "Некоторые программы и установщики работают от имени администратора, и Windows не пропускает к ним ввод других программ. Чтобы геймпад работал и там, Aster создаёт сертификат, который есть только на этом компьютере, один раз подписывает им своего небольшого помощника геймпада и добавляет его в доверенные сертификаты этого компьютера." } },
+      { "AccessKey", new[] {
+        "La chiave privata del certificato viene cancellata subito dopo la firma, quindi con quel certificato non si potrà mai firmare nient’altro. L’aiutante va in Programmi, dove solo un amministratore può modificarlo.",
+        "The certificate’s private key is deleted right after signing, so nothing else can ever be signed with it. The helper goes in Program Files, where only an administrator can change it.",
+        "Der private Schlüssel des Zertifikats wird direkt nach dem Signieren gelöscht, damit kann also nie etwas anderes signiert werden. Der Helfer kommt in den Programme-Ordner, den nur ein Administrator ändern kann.",
+        "La clé privée du certificat est supprimée juste après la signature : rien d’autre ne pourra jamais être signé avec. L’assistant va dans Program Files, que seul un administrateur peut modifier.",
+        "La clave privada del certificado se borra justo después de firmar, así que nunca se podrá firmar nada más con él. El ayudante va en Archivos de programa, donde solo un administrador puede cambiarlo.",
+        "Закрытый ключ сертификата удаляется сразу после подписи, поэтому им больше никогда ничего нельзя подписать. Помощник ставится в Program Files, где изменить его может только администратор." } },
+      { "AccessNote", new[] { "Disinstallando Aster il certificato e l’aiutante vengono tolti.",
+        "Uninstalling Aster removes the certificate and the helper.",
+        "Die Deinstallation von Aster entfernt Zertifikat und Helfer.",
+        "Désinstaller Aster retire le certificat et l’assistant.",
+        "Al desinstalar Aster se quitan el certificado y el ayudante.",
+        "Удаление Aster убирает сертификат и помощника." } },
+      { "AccessFailed", new[] { "Aster è installato, ma l’aiutante del controller per le finestre da amministratore non è stato preparato ({0}). Il controller funziona come prima.",
+        "Aster is installed, but the controller helper for administrator windows couldn’t be set up ({0}). Your controller works as before.",
+        "Aster ist installiert, aber der Controller-Helfer für Administratorfenster konnte nicht eingerichtet werden ({0}). Der Controller funktioniert wie bisher.",
+        "Aster est installé, mais l’assistant de manette pour les fenêtres administrateur n’a pas pu être préparé ({0}). La manette fonctionne comme avant.",
+        "Aster está instalado, pero no se pudo preparar el ayudante del mando para ventanas de administrador ({0}). El mando funciona como antes.",
+        "Aster установлен, но помощника геймпада для окон администратора подготовить не удалось ({0}). Геймпад работает как раньше." } },
+      { "SayAccess", new[] { "Così ti seguo ovunque.", "This way I can follow you everywhere.", "So kann ich dir überallhin folgen.", "Comme ça, je vous suis partout.", "Así te sigo a todas partes.", "Так я буду с вами везде." } },
       { "SayShortcuts", new[] { "Dove vuoi trovarmi?", "Where do you want to find me?", "Wo willst du mich finden?", "Où voulez-vous me trouver ?", "¿Dónde quieres encontrarme?", "Где вам удобнее меня находить?" } },
       { "SayKeep", new[] { "Lascio qui le tue cose?", "Shall I leave your things here?", "Soll ich deine Sachen hierlassen?", "Je laisse vos affaires ici ?", "¿Dejo aquí tus cosas?", "Оставить ваши вещи здесь?" } },
       { "SayHalfway", new[] { "Sono a metà.", "Halfway there.", "Die Hälfte ist geschafft.", "J’en suis à la moitié.", "Voy por la mitad.", "Половина готова." } },
@@ -1198,6 +1377,9 @@ namespace Aster.Setup {
       { "SayPoke4", new[] { "Va bene, continua pure, se ti diverte.", "Fine. Keep going, if it makes you happy.", "Na gut. Mach weiter, wenn es dich freut.", "Très bien. Continuez, si ça vous amuse.", "Está bien. Sigue, si te hace feliz.", "Ладно. Продолжайте, если вам так нравится." } },
       { "SayPoke5", new[] { "Io ho un occhio solo, sai.", "I only have the one eye, you know.", "Ich habe nur das eine Auge, weißt du.", "Je n’ai qu’un œil, vous savez.", "Solo tengo un ojo, ¿sabes?", "У меня, между прочим, всего один глаз." } },
       // Finishing an installation.
+      // English in every language, like the rest of what Aster says about these drivers until it is translated.
+      { "StepPadDrivers", new[] { "Installing the controller drivers", "Installing the controller drivers", "Installing the controller drivers", "Installing the controller drivers", "Installing the controller drivers", "Installing the controller drivers" } },
+      { "PadDriversFailed", new[] { "The controller drivers were not installed. You can install them in Aster: Settings > System > Controller drivers.", "The controller drivers were not installed. You can install them in Aster: Settings > System > Controller drivers.", "The controller drivers were not installed. You can install them in Aster: Settings > System > Controller drivers.", "The controller drivers were not installed. You can install them in Aster: Settings > System > Controller drivers.", "The controller drivers were not installed. You can install them in Aster: Settings > System > Controller drivers.", "The controller drivers were not installed. You can install them in Aster: Settings > System > Controller drivers." } },
       { "LaunchNow", new[] { "Avvia Aster alla fine", "Start Aster when it’s done", "Aster danach starten", "Lancer Aster à la fin", "Iniciar Aster al terminar", "Запустить Aster по завершении" } },
       // Uninstalling: Windows Settings → Apps → Uninstall opens these pages.
       { "UninstallWindow", new[] { "Disinstallazione di Aster", "Uninstall Aster", "Aster deinstallieren", "Désinstallation d’Aster", "Desinstalación de Aster", "Удаление Aster" } },
@@ -1337,7 +1519,7 @@ namespace Aster.Setup {
         return reader.ReadToEnd().Trim();
     }
 
-    internal static uint Install(string options, Func<bool> cancel, Action<int> update) {
+    internal static uint Install(string options, Func<bool> cancel, Action<int> update, Action prepare = null) {
       string key = Resource("package.sha256");
       string dir = Path.Combine(CacheRoot, key);
       Directory.CreateDirectory(dir);
@@ -1346,6 +1528,7 @@ namespace Aster.Setup {
       string transform = Cache(dir, "AsterOptions.mst", "options.sha256", "Options-" + transformKey + ".mst");
       options += " TRANSFORMSSECURE=1 TRANSFORMS=\"" + transform + "\"";
       if (cancel()) return 1602;
+      if (prepare != null) prepare();
       uint result = Busy(delegate { return Run(delegate { return MsiInstallProduct(package, options); }, cancel, update); }, cancel);
       if (result == 0 || result == 3010) {
         // Copies kept for earlier versions are no use once this one is installed.
@@ -1399,14 +1582,22 @@ namespace Aster.Setup {
 
     // Runs one Windows Installer call with its progress reported to update (-1: no percentage yet).
     private static uint Run(Func<uint> call, Func<bool> cancel, Action<int> update) {
-      int total = 0, position = 0, direction = 1, increment = 0, previousPercent = -2;
+      long total = 0, position = 0;
+      int direction = 1, increment = 0, previousPercent = -2;
+      bool preparing = true;
       Handler handler = delegate(IntPtr context, uint type, uint record) {
         if (cancel()) return 2;
         switch (type >> 24) {
           case 10:
             int value = MsiRecordGetInteger(record, 2);
             switch (MsiRecordGetInteger(record, 1)) {
-              case 0: total = Math.Max(0,value); direction = MsiRecordGetInteger(record,3)==0 ? 1 : -1; position = direction>0 ? 0 : total; increment=0; break;
+              case 0:
+                preparing = MsiRecordGetInteger(record, 4) == 1;
+                total = Math.Max(0, value);
+                direction = MsiRecordGetInteger(record, 3) == 0 ? 1 : -1;
+                position = direction > 0 ? 0 : total;
+                increment = 0;
+                break;
               case 1: increment = MsiRecordGetInteger(record,3)!=0 ? Math.Max(0,value) : 0; break;
               case 2: position += direction*value; break;
               case 3: total += value; break;
@@ -1415,8 +1606,10 @@ namespace Aster.Setup {
           case 9: position += direction*increment; break;
           default: return 1;
         }
-        int percent = total > 0 ? (int)Math.Max(0,Math.Min(100,(100L*position)/total)) : -1;
-        if (percent != previousPercent) { previousPercent = percent; update(percent); }
+        // MSI can reset its counter between costing and execution. Only execution
+        // has a meaningful total. Reserve completion for the result of the call.
+        int percent = !preparing && total > 0 ? (int)Math.Max(0, Math.Min(99, (100L * position) / total)) : -1;
+        if (percent > previousPercent) { previousPercent = percent; update(percent); }
         return 1;
       };
       uint previousUI = MsiSetInternalUI(2, IntPtr.Zero); IntPtr previous;
@@ -1500,6 +1693,419 @@ namespace Aster.Setup {
     }
   }
 
+  // The Xbox One and Xbox 360 virtual controller drivers (controller_drivers.rs), part of every installation and
+  // update. Aster installs the ones that are missing, with the rights this setup was given; Windows may still ask
+  // whether to trust a driver's publisher.
+  internal static class PadDrivers {
+    /// <summary>0: both are there. 3010: they work after a restart. Anything else: not installed.</summary>
+    internal static int Install(string folder) {
+      try {
+        using (var install = Process.Start(new ProcessStartInfo(Path.Combine(folder, "aster.exe"), "--install-controller-drivers") { UseShellExecute = false, CreateNoWindow = true }))
+          return install.WaitForExit(300000) ? install.ExitCode : -1;
+      } catch (Exception) { return -1; }
+    }
+  }
+
+  // The controller in windows that run as administrator (ui_access.rs). Windows lets a program put input into
+  // them only with UI Access: its manifest must ask for it, it must be signed by a certificate this PC trusts,
+  // and it must live in a folder only administrators can change. This is AutoHotkey's EnableUIAccess approach
+  // (credited in CREDITS.md), written again for Aster: a copy of aster.exe whose manifest asks for UI Access goes
+  // in Common Files\Aster\Controller, wherever Aster itself is installed; a certificate is made for this PC, the
+  // copy is signed with it, and only its public half is added to the trusted roots. The private key never leaves
+  // this process and is gone when it ends, so nothing else can ever be signed with that certificate. Every
+  // install and update makes a new certificate and removes the older ones; uninstalling removes all of it.
+  internal static class ControllerAccess {
+    internal const string Helper = "aster-uiaccess.exe";
+    private const string Subject = "CN=Aster controller access (this PC only)";
+    private const string FriendlyName = "Aster controller access";
+    private const string ChoiceKey = @"SOFTWARE\LoZazaMastro\Aster";
+    private const string ChoiceValue = "ControllerAccess";
+    private const int Manifest = 24;
+
+    internal static string Folder { get { return Path.Combine(Registration.Folder, "Controller"); } }
+
+    /// <summary>Always on: there is no switch for it, so nobody turns it off by mistake. The setup's page
+    /// says what it adds.</summary>
+    internal static bool Chosen() { return true; }
+
+    /// <summary>Every update signs the new copy again.</summary>
+    internal static bool Accepted() { return true; }
+
+    /// <summary>Makes or removes the helper as chosen. Null when done, otherwise what went wrong; Aster then
+    /// works as before, with the setup's task or Windows asking.</summary>
+    internal static string Apply(string installFolder, bool wanted) {
+      try {
+        using (var key = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(ChoiceKey))
+          key.SetValue(ChoiceValue, wanted ? 1 : 0, Microsoft.Win32.RegistryValueKind.DWord);
+      } catch (Exception) { }
+      if (!wanted) { Remove(); return null; }
+      // A failure leaves the helper of the previous version, and its certificate, as they were.
+      try { Make(installFolder); return null; }
+      catch (Exception e) { return Lang.Describe(e); }
+    }
+
+    /// <summary>Uninstalling: the choice goes with the rest, so a later install asks afresh.</summary>
+    internal static void Forget() {
+      try {
+        using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(ChoiceKey, true))
+          if (key != null) key.DeleteValue(ChoiceValue, false);
+      } catch (Exception) { }
+    }
+
+    /// <summary>The helper, its folder and every certificate Aster made.</summary>
+    internal static void Remove() {
+      Discard(Path.Combine(Folder, Helper));
+      Discard(Path.Combine(Folder, "SDL3.dll"));
+      try { Directory.Delete(Folder); } catch (Exception) { }
+      RemoveCertificates(null, null);
+    }
+
+    private static void Make(string installFolder) {
+      string source = Path.Combine(installFolder, "aster.exe"), sdl = Path.Combine(installFolder, "SDL3.dll");
+      if (!File.Exists(source) || !File.Exists(sdl)) throw new FileNotFoundException("Aster's files are missing.", source);
+      Directory.CreateDirectory(Folder);
+      for (var dir = new DirectoryInfo(Folder); dir != null; dir = dir.Parent)
+        if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("The helper folder is a link.");
+      string stamp = "." + Guid.NewGuid().ToString("N") + ".new";
+      string helper = Path.Combine(Folder, Helper), library = Path.Combine(Folder, "SDL3.dll");
+      string fresh = helper + stamp, freshLibrary = library + stamp;
+      try {
+        File.Copy(source, fresh, false);
+        File.Copy(sdl, freshLibrary, false);
+        AskForUiAccess(fresh);
+        // The key is ephemeral: it has no name, is never written to disk and ends with this object.
+        using (var key = new RSACng(3072))
+        using (var signer = NewCertificate(key)) {
+          string thumbprint = Trust(signer);
+          try {
+            Sign(fresh, signer);
+            int trust = Verify(fresh);
+            if (trust != 0) throw new Win32Exception(trust);
+            Place(fresh, helper);
+            Place(freshLibrary, library);
+          } catch { RemoveCertificates(null, thumbprint); throw; }
+          // The helper in place is signed with this one: the older certificates go.
+          RemoveCertificates(thumbprint, null);
+        }
+      } finally {
+        Discard(fresh); Discard(freshLibrary);
+      }
+    }
+
+    // A running helper can be renamed but not replaced: the old one moves aside and goes at the next restart.
+    private static void Place(string fresh, string target) {
+      if (File.Exists(target)) {
+        try { File.Delete(target); }
+        catch (Exception) {
+          string aside = target + "." + Guid.NewGuid().ToString("N") + ".old";
+          File.Move(target, aside);
+          Native.MoveFileEx(aside, null, Native.DelayUntilReboot);
+        }
+      }
+      File.Move(fresh, target);
+    }
+
+    private static void Discard(string path) {
+      try { if (File.Exists(path)) File.Delete(path); }
+      catch (Exception) { Native.MoveFileEx(path, null, Native.DelayUntilReboot); }
+    }
+
+    // ---- The manifest: the same one aster.exe has, asking for UI Access ----------------------------------
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] private static extern IntPtr LoadLibraryEx(string file, IntPtr reserved, uint flags);
+    [DllImport("kernel32.dll")] private static extern bool FreeLibrary(IntPtr module);
+    [DllImport("kernel32.dll", SetLastError=true)] private static extern IntPtr FindResourceEx(IntPtr module, IntPtr type, IntPtr name, ushort language);
+    [DllImport("kernel32.dll", SetLastError=true)] private static extern IntPtr LoadResource(IntPtr module, IntPtr resource);
+    [DllImport("kernel32.dll")] private static extern IntPtr LockResource(IntPtr data);
+    [DllImport("kernel32.dll", SetLastError=true)] private static extern uint SizeofResource(IntPtr module, IntPtr resource);
+    private delegate bool LanguageFound(IntPtr module, IntPtr type, IntPtr name, ushort language, IntPtr param);
+    [DllImport("kernel32.dll", SetLastError=true)] private static extern bool EnumResourceLanguages(IntPtr module, IntPtr type, IntPtr name, LanguageFound found, IntPtr param);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] private static extern IntPtr BeginUpdateResource(string file, bool deleteExisting);
+    [DllImport("kernel32.dll", SetLastError=true)] private static extern bool UpdateResource(IntPtr update, IntPtr type, IntPtr name, ushort language, byte[] data, uint size);
+    [DllImport("kernel32.dll", SetLastError=true)] private static extern bool EndUpdateResource(IntPtr update, bool discard);
+    // Mapped as an image without running anything: Windows checks the file is a valid program.
+    private const uint AsImageResource = 0x20, AsDatafile = 0x2;
+
+    private static System.Collections.Generic.List<Tuple<ushort, string>> Manifests(string file, uint flags) {
+      var found = new System.Collections.Generic.List<Tuple<ushort, string>>();
+      IntPtr module = LoadLibraryEx(file, IntPtr.Zero, flags);
+      if (module == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+      try {
+        var languages = new System.Collections.Generic.List<ushort>();
+        LanguageFound collect = delegate(IntPtr m, IntPtr t, IntPtr n, ushort language, IntPtr p) { languages.Add(language); return true; };
+        EnumResourceLanguages(module, (IntPtr)Manifest, (IntPtr)1, collect, IntPtr.Zero);
+        GC.KeepAlive(collect);
+        foreach (ushort language in languages) {
+          IntPtr resource = FindResourceEx(module, (IntPtr)Manifest, (IntPtr)1, language);
+          if (resource == IntPtr.Zero) continue;
+          uint size = SizeofResource(module, resource);
+          IntPtr data = LockResource(LoadResource(module, resource));
+          if (data == IntPtr.Zero || size == 0) continue;
+          var bytes = new byte[size];
+          Marshal.Copy(data, bytes, 0, (int)size);
+          found.Add(Tuple.Create(language, Encoding.UTF8.GetString(bytes)));
+        }
+      } finally { FreeLibrary(module); }
+      return found;
+    }
+
+    private static void AskForUiAccess(string file) {
+      var existing = Manifests(file, AsDatafile);
+      string text = existing.Count > 0 ? existing[0].Item2 :
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n</assembly>";
+      text = System.Text.RegularExpressions.Regex.Replace(text, @"<(\w+:)?trustInfo\b.*?</(\w+:)?trustInfo>", "",
+        System.Text.RegularExpressions.RegexOptions.Singleline);
+      int end = text.LastIndexOf("</assembly>", StringComparison.Ordinal);
+      if (end < 0) throw new InvalidDataException("Aster's manifest is not readable.");
+      text = text.Substring(0, end) +
+        "  <trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\"><security><requestedPrivileges>" +
+        "<requestedExecutionLevel level=\"asInvoker\" uiAccess=\"true\"/></requestedPrivileges></security></trustInfo>\n" +
+        text.Substring(end);
+      byte[] bytes = new UTF8Encoding(false).GetBytes(text);
+      IntPtr update = BeginUpdateResource(file, false);
+      if (update == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+      bool written = true;
+      // One manifest only: every language of the old one goes, the new one takes the first language.
+      foreach (var old in existing) written &= UpdateResource(update, (IntPtr)Manifest, (IntPtr)1, old.Item1, null, 0);
+      ushort languageOfNew = existing.Count > 0 ? existing[0].Item1 : (ushort)0;
+      written &= UpdateResource(update, (IntPtr)Manifest, (IntPtr)1, languageOfNew, bytes, (uint)bytes.Length);
+      int error = Marshal.GetLastWin32Error();
+      if (!EndUpdateResource(update, !written)) throw new Win32Exception(Marshal.GetLastWin32Error());
+      if (!written) throw new Win32Exception(error);
+      // Read back as Windows will load it: still a valid program, with exactly the new manifest.
+      var check = Manifests(file, AsImageResource);
+      if (check.Count != 1 || check[0].Item2.IndexOf("uiAccess=\"true\"", StringComparison.Ordinal) < 0)
+        throw new InvalidDataException("The helper's manifest did not change.");
+    }
+
+    // ---- The certificate: made here, used once, its private key never stored ------------------------------
+    private static System.Security.Cryptography.X509Certificates.X509Certificate2 NewCertificate(RSACng key) {
+      {
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+          new System.Security.Cryptography.X509Certificates.X500DistinguishedName(Subject), key,
+          HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509KeyUsageExtension(
+          System.Security.Cryptography.X509Certificates.X509KeyUsageFlags.DigitalSignature, true));
+        // Code signing only: the certificate can't vouch for a website, an e-mail or another certificate.
+        request.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension(
+          new OidCollection { new Oid("1.3.6.1.5.5.7.3.3") }, true));
+        request.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509SubjectKeyIdentifierExtension(request.PublicKey, false));
+        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(20));
+      }
+    }
+
+    // Only the public half goes in the store.
+    private static string Trust(System.Security.Cryptography.X509Certificates.X509Certificate2 signer) {
+      using (var store = new System.Security.Cryptography.X509Certificates.X509Store(
+          System.Security.Cryptography.X509Certificates.StoreName.Root, System.Security.Cryptography.X509Certificates.StoreLocation.LocalMachine)) {
+        store.Open(System.Security.Cryptography.X509Certificates.OpenFlags.ReadWrite);
+        using (var publicOnly = new System.Security.Cryptography.X509Certificates.X509Certificate2(signer.RawData)) {
+          publicOnly.FriendlyName = FriendlyName;
+          store.Add(publicOnly);
+          return publicOnly.Thumbprint;
+        }
+      }
+    }
+
+    // Aster's certificates: all of them, all but `keep`, or only `only`.
+    private static void RemoveCertificates(string keep, string only) {
+      try {
+        using (var store = new System.Security.Cryptography.X509Certificates.X509Store(
+            System.Security.Cryptography.X509Certificates.StoreName.Root, System.Security.Cryptography.X509Certificates.StoreLocation.LocalMachine)) {
+          store.Open(System.Security.Cryptography.X509Certificates.OpenFlags.ReadWrite);
+          foreach (var certificate in store.Certificates) {
+            if (certificate.Subject == Subject && certificate.Issuer == Subject &&
+                (keep == null || !certificate.Thumbprint.Equals(keep, StringComparison.OrdinalIgnoreCase)) &&
+                (only == null || certificate.Thumbprint.Equals(only, StringComparison.OrdinalIgnoreCase)))
+              store.Remove(certificate);
+            certificate.Reset();
+          }
+        }
+      } catch (Exception) { }
+    }
+
+    // ---- Signing (mssign32) and the check Windows makes (wintrust) -----------------------------------------
+    [StructLayout(LayoutKind.Sequential)] private struct SignerFileInfo { public uint Size; public IntPtr FileName; public IntPtr File; }
+    [StructLayout(LayoutKind.Sequential)] private struct SignerSubjectInfo { public uint Size; public IntPtr Index; public uint Choice; public IntPtr FileInfo; }
+    [StructLayout(LayoutKind.Sequential)] private struct SignerCertStoreInfo { public uint Size; public IntPtr SigningCert; public uint Policy; public IntPtr Store; }
+    [StructLayout(LayoutKind.Sequential)] private struct SignerCert { public uint Size; public uint Choice; public IntPtr StoreInfo; public IntPtr Window; }
+    [StructLayout(LayoutKind.Sequential)] private struct SignerSignatureInfo { public uint Size; public uint Hash; public uint AttributeChoice; public IntPtr Authcode; public IntPtr Authenticated; public IntPtr Unauthenticated; }
+    [DllImport("mssign32.dll", CharSet=CharSet.Unicode)]
+    private static extern int SignerSignEx(uint flags, ref SignerSubjectInfo subject, ref SignerCert cert, ref SignerSignatureInfo signature,
+      IntPtr provider, string timestamp, IntPtr request, IntPtr sipData, out IntPtr context);
+    [DllImport("mssign32.dll")] private static extern int SignerFreeSignerContext(IntPtr context);
+
+    private static void Sign(string file, System.Security.Cryptography.X509Certificates.X509Certificate2 signer) {
+      IntPtr name = Marshal.StringToHGlobalUni(file), index = Marshal.AllocHGlobal(4), fileInfo = IntPtr.Zero, storeInfo = IntPtr.Zero;
+      try {
+        Marshal.WriteInt32(index, 0);
+        var info = new SignerFileInfo { Size = (uint)Marshal.SizeOf(typeof(SignerFileInfo)), FileName = name };
+        fileInfo = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SignerFileInfo)));
+        Marshal.StructureToPtr(info, fileInfo, false);
+        // SIGNER_SUBJECT_FILE, SIGNER_CERT_STORE with SIGNER_CERT_POLICY_CHAIN, SHA-256 (CALG_SHA_256), no attributes.
+        var subject = new SignerSubjectInfo { Size = (uint)Marshal.SizeOf(typeof(SignerSubjectInfo)), Index = index, Choice = 1, FileInfo = fileInfo };
+        var store = new SignerCertStoreInfo { Size = (uint)Marshal.SizeOf(typeof(SignerCertStoreInfo)), SigningCert = signer.Handle, Policy = 2 };
+        storeInfo = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SignerCertStoreInfo)));
+        Marshal.StructureToPtr(store, storeInfo, false);
+        var cert = new SignerCert { Size = (uint)Marshal.SizeOf(typeof(SignerCert)), Choice = 2, StoreInfo = storeInfo };
+        var signature = new SignerSignatureInfo { Size = (uint)Marshal.SizeOf(typeof(SignerSignatureInfo)), Hash = 0x800c };
+        IntPtr context;
+        int result = SignerSignEx(0, ref subject, ref cert, ref signature, IntPtr.Zero, null, IntPtr.Zero, IntPtr.Zero, out context);
+        if (context != IntPtr.Zero) SignerFreeSignerContext(context);
+        if (result != 0) throw new Win32Exception(result);
+        GC.KeepAlive(signer);
+      } finally {
+        Marshal.FreeHGlobal(name); Marshal.FreeHGlobal(index);
+        if (fileInfo != IntPtr.Zero) Marshal.FreeHGlobal(fileInfo);
+        if (storeInfo != IntPtr.Zero) Marshal.FreeHGlobal(storeInfo);
+      }
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct TrustFileInfo { public uint Size; public IntPtr FilePath; public IntPtr File; public IntPtr KnownSubject; }
+    [StructLayout(LayoutKind.Sequential)] private struct TrustData {
+      public uint Size; public IntPtr PolicyCallback; public IntPtr SipClient; public uint UiChoice; public uint Revocation;
+      public uint UnionChoice; public IntPtr FileInfo; public uint StateAction; public IntPtr State; public IntPtr Url;
+      public uint ProviderFlags; public uint UiContext; public IntPtr SignatureSettings;
+    }
+    [DllImport("wintrust.dll")] private static extern int WinVerifyTrust(IntPtr window, ref Guid action, ref TrustData data);
+
+    // The signature check Windows makes before it grants UI Access, offline: 0 when the copy is trusted.
+    private static int Verify(string file) {
+      IntPtr path = Marshal.StringToHGlobalUni(file), fileInfo = IntPtr.Zero;
+      try {
+        var info = new TrustFileInfo { Size = (uint)Marshal.SizeOf(typeof(TrustFileInfo)), FilePath = path };
+        fileInfo = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(TrustFileInfo)));
+        Marshal.StructureToPtr(info, fileInfo, false);
+        // WTD_UI_NONE, WTD_REVOKE_NONE, WTD_CHOICE_FILE, WTD_CACHE_ONLY_URL_RETRIEVAL.
+        var data = new TrustData { Size = (uint)Marshal.SizeOf(typeof(TrustData)), UiChoice = 2, UnionChoice = 1, FileInfo = fileInfo, ProviderFlags = 0x1000 };
+        var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+        return WinVerifyTrust(new IntPtr(-1), ref action, ref data);
+      } finally {
+        Marshal.FreeHGlobal(path);
+        if (fileInfo != IntPtr.Zero) Marshal.FreeHGlobal(fileInfo);
+      }
+    }
+  }
+
+  // Controller support in a game's elevated setup (setup_pad.rs): accepting the terms lets Aster start its helper
+  // through this task, elevated, instead of asking Windows each time. The task starts only aster.exe from the
+  // install folder, which only administrators can change, and only the installing account may run it. When
+  // another account approved the installation the task is left out: that account's rights are not the user's.
+  internal static class PadTask {
+    private const string Name = @"\Aster\Setup controller";
+
+    internal static void Register(string installFolder) {
+      // The task starts aster.exe as administrator with no Windows prompt, so it exists only where
+      // nobody but an administrator can change aster.exe, its folder or a folder above it. Anywhere
+      // else (a games drive, a folder made by hand) it is left out, a task from an earlier
+      // installation is removed, and Aster asks Windows each time. Aster checks the same at every start.
+      if (!Sealed(installFolder)) { Unregister(); return; }
+      string sid = InteractiveUser();
+      if (sid == null) return;
+      string exe = SecurityElement(Path.Combine(installFolder, "aster.exe"));
+      string xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n" +
+        "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n" +
+        "<RegistrationInfo><Author>Aster</Author><Description>Lets Aster use the controller in a game's setup that needs administrator rights.</Description>" +
+        "<SecurityDescriptor>D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;" + sid + ")</SecurityDescriptor></RegistrationInfo>\n" +
+        "<Principals><Principal id=\"Author\"><UserId>" + sid + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\n" +
+        "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" +
+        "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>false</StartWhenAvailable>" +
+        "<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><ExecutionTimeLimit>PT35M</ExecutionTimeLimit>" +
+        "<Priority>4</Priority><IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings></Settings>\n" +
+        "<Actions Context=\"Author\"><Exec><Command>" + exe + "</Command><Arguments>--setup-pad-task</Arguments></Exec></Actions>\n</Task>\n";
+      string file = Path.Combine(Path.GetTempPath(), "aster-setup-controller-" + Guid.NewGuid().ToString("N") + ".xml");
+      File.WriteAllText(file, xml, Encoding.Unicode);
+      try { Run("/Create /F /TN \"" + Name + "\" /XML \"" + file + "\""); }
+      finally { try { File.Delete(file); } catch (Exception) { } }
+    }
+
+    internal static void Unregister() { Run("/Delete /F /TN \"" + Name + "\""); }
+
+    // Rights that change a program or what sits next to it: write, append, extended attributes,
+    // delete a child, attributes, delete, change permissions, take ownership, generic write/all.
+    private const int ChangesProgram = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000;
+    // On a folder above: renaming or removing what is in it, the folder itself, or its permissions.
+    private const int SwapsFolder = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000;
+
+    // Whether only administrators can change the installed program: aster.exe, the programs and
+    // libraries next to it, the folder and every folder above it, on a disk of this PC.
+    // What cannot be read is not trusted.
+    internal static bool Sealed(string installFolder) {
+      try {
+        string folder = Path.GetFullPath(installFolder).TrimEnd('\\');
+        if (folder.Length < 3 || folder[1] != ':' || folder.StartsWith(@"\\")) return false;
+        if (new DriveInfo(folder.Substring(0, 3)).DriveType != DriveType.Fixed) return false;
+        if (!File.Exists(Path.Combine(folder, "aster.exe"))) return false;
+        if (!Tight(new DirectoryInfo(folder).GetAccessControl(), ChangesProgram, true)) return false;
+        foreach (string file in Directory.GetFiles(folder)) {
+          string kind = Path.GetExtension(file);
+          if (!kind.Equals(".exe", StringComparison.OrdinalIgnoreCase) && !kind.Equals(".dll", StringComparison.OrdinalIgnoreCase)) continue;
+          if (!Tight(new FileInfo(file).GetAccessControl(), ChangesProgram, true)) return false;
+        }
+        for (var above = Directory.GetParent(folder); above != null; above = above.Parent)
+          if (!Tight(above.GetAccessControl(), SwapsFolder, false)) return false;
+        return true;
+      } catch (Exception) { return false; }
+    }
+
+    private static bool Trusted(SecurityIdentifier sid) {
+      return sid != null && (sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || sid.IsWellKnown(WellKnownSidType.LocalSystemSid)
+        || sid.Value == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+    }
+
+    // One object's owner and permission list. `handedDown` counts entries that only apply to what
+    // is created inside (they matter in the install folder, not in the folders above it).
+    private static bool Tight(System.Security.AccessControl.FileSystemSecurity security, int forbidden, bool handedDown) {
+      if (!Trusted(security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier)) return false;
+      // No permission list at all: Windows lets everybody do everything.
+      var raw = new System.Security.AccessControl.RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
+      if (raw.DiscretionaryAcl == null) return false;
+      foreach (System.Security.AccessControl.GenericAce ace in raw.DiscretionaryAcl) {
+        bool inheritOnly = (ace.AceFlags & System.Security.AccessControl.AceFlags.InheritOnly) != 0;
+        var known = ace as System.Security.AccessControl.CommonAce;
+        // An entry of a kind not read here is never taken as harmless.
+        if (known == null || known.IsCallback) return false;
+        if (known.AceQualifier == System.Security.AccessControl.AceQualifier.AccessDenied) continue;
+        if (known.AceQualifier != System.Security.AccessControl.AceQualifier.AccessAllowed) continue;
+        string holder = known.SecurityIdentifier.Value;
+        // «CREATOR OWNER» and «OWNER RIGHTS» stand for the owner, checked above.
+        if (Trusted(known.SecurityIdentifier) || holder == "S-1-3-0" || holder == "S-1-3-4") continue;
+        if (inheritOnly && !handedDown) continue;
+        if ((known.AccessMask & forbidden) != 0) return false;
+      }
+      return true;
+    }
+
+    private static string SecurityElement(string text) { return System.Security.SecurityElement.Escape(text); }
+
+    private static void Run(string arguments) {
+      string tool = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "schtasks.exe");
+      using (var process = Process.Start(new ProcessStartInfo(tool, arguments) {
+          UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })) {
+        process.StandardOutput.ReadToEndAsync(); process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(20000)) { try { process.Kill(); } catch (Exception) { } }
+      }
+    }
+
+    // The account signed in to this session, when it is also the one running this elevated setup.
+    private static string InteractiveUser() {
+      IntPtr name, domain; int bytes;
+      if (!WTSQuerySessionInformation(IntPtr.Zero, -1, 5, out name, out bytes)) return null;
+      string user = Marshal.PtrToStringUni(name); WTSFreeMemory(name);
+      if (!WTSQuerySessionInformation(IntPtr.Zero, -1, 7, out domain, out bytes)) return null;
+      string where = Marshal.PtrToStringUni(domain); WTSFreeMemory(domain);
+      if (String.IsNullOrEmpty(user)) return null;
+      try {
+        var session = (SecurityIdentifier)new NTAccount(where, user).Translate(typeof(SecurityIdentifier));
+        using (var me = WindowsIdentity.GetCurrent())
+          return me.User != null && me.User.Equals(session) ? session.Value : null;
+      } catch (Exception) { return null; }
+    }
+
+    [DllImport("wtsapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern bool WTSQuerySessionInformation(IntPtr server, int session, int info, out IntPtr buffer, out int bytes);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr memory);
+  }
   // Uninstalling: close Aster, remove the program with Windows Installer, and, if asked, everything Aster made.
   internal sealed class Removal {
     internal bool KeepData;
@@ -1534,6 +2140,10 @@ namespace Aster.Setup {
         if (code == 3010) result = 3010; else if (code != 0 && code != 1605) return code;
       }
       try { Registration.Unregister(); } catch (Exception) { }
+      try { PadTask.Unregister(); } catch (Exception) { }
+      // The signed helper and every certificate Aster added to this PC.
+      try { ControllerAccess.Remove(); } catch (Exception) { }
+      ControllerAccess.Forget();
       Registration.Forget();
       ForgetStartWithWindows(installed);
       if (!KeepData) {
@@ -1654,5 +2264,20 @@ namespace Aster.Setup {
     // English system messages (FormatMessage) for the calling thread, where Windows has them.
     [DllImport("kernel32.dll")]
     internal static extern ushort SetThreadUILanguage(ushort language);
+    [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int process);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+    [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
+
+    /// <summary>Lets the window that takes over come to the front without Windows flashing its taskbar button.</summary>
+    internal static void LetAnyWindowComeForward() { try { AllowSetForegroundWindow(-1); } catch (Exception) { } }
+
+    /// <summary>Moves <paramref name="window"/> exactly over <paramref name="other"/>, wherever that one was dragged.</summary>
+    internal static void PlaceOver(IntPtr window, IntPtr other) {
+      Rect rect;
+      if (window == IntPtr.Zero || other == IntPtr.Zero || !GetWindowRect(other, out rect)) return;
+      // No size, no order, no activation: only the place.
+      SetWindowPos(window, IntPtr.Zero, rect.Left, rect.Top, 0, 0, 0x0001 | 0x0004 | 0x0010);
+    }
   }
 }

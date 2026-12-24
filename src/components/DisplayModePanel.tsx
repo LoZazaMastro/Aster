@@ -4,7 +4,8 @@ import { createPortal } from "react-dom";
 import { finishDisplayMode, previewDisplayMode, readDisplayModes, setDisplayHdr, type DisplayMode, type DisplayModes } from "../displayModes";
 import { errorText, t } from "../i18n";
 import { Layer, useInput } from "../input";
-import { toast } from "../store";
+import { toast, useStore } from "../store";
+import { patchAster } from "../aster";
 import { useHints } from "./Hints";
 import "./display-mode-confirmation.css";
 
@@ -116,8 +117,19 @@ export function useDisplayControls(active: boolean) {
 
   const displays = status?.displays ?? [];
   const display = displays.find(({ id }) => id === status?.selectedDisplay);
+  const savedOutput = useStore(state => state.settings?.aster?.outputDisplay);
+  // Both are there with a single screen too (Andrea, 23 Dec): an option that hides looks like one that is missing.
+  const output: Choice | undefined = displays.length ? {
+    value: displays.some(d => d.id === savedOutput) ? savedOutput! : "primary",
+    options: [{ id: "primary", label: t("Primary display") },
+      ...displays.map(({ id, name }, index) => ({ id, label: (index + 1) + " · " + name }))],
+    select: id => {
+      if (busy || status?.preview || (id !== "primary" && !displays.some(d => d.id === id))) return;
+      void patchAster({ outputDisplay: id }).catch(error => toast(errorText(error), "warn"));
+    },
+  } : undefined;
   const hdrState = display?.hdr;
-  const monitor: Choice | undefined = displays.length > 1 && display ? {
+  const monitor: Choice | undefined = display ? {
     value: display.id, options: displays.map(({ id, name }) => ({ id, label: name })),
     select: (id) => {
       if (!status?.preview && id !== display.id && displays.some((candidate) => candidate.id === id)) {
@@ -134,7 +146,7 @@ export function useDisplayControls(active: boolean) {
     },
   };
   return {
-    monitor, hdr, busy,
+    monitor, output, hdr, busy,
     pending: active && owned.current === confirmation && !!confirmation,
     confirmation, finish, mode: status?.current,
     resolution: status && modeChoice(resolutionModes(status), dimensions),

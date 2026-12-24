@@ -31,6 +31,9 @@
 .aster-light .game-association-search .aster-keyboard-field { border-color: #8999b5; background: #fff; }
 .game-association > .filter-rail { flex: none; }
 .game-association-platform { margin: 0; color: var(--ink-2); font-size: 1.15rem; }
+/* As wide as the search field under it. */
+.game-association-console { flex: none; }
+.game-association-console > .setup-input-row { width: 100%; }
 .game-association-loading { display: grid; flex: none; place-items: center; min-height: max(72px, 6.3rem); }
 .game-association-status {
   margin: .6rem 0 0;

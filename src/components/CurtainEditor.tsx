@@ -1,5 +1,4 @@
 import { sliderJump } from "../rightStick";
-import { CancelIcon } from "./ShortcutGlyph";
 import { sliderSound } from "../sound";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
@@ -162,7 +161,7 @@ function TransformGuides({ monitor, edit, finish }: { monitor: HTMLDivElement; e
     </div>
     <div className="curtain-transform-actions">
       <SetupAction compact className="curtain-editor-button" onClick={() => finish(false)}>
-        <CancelIcon /><span>{t("Cancel")}</span>
+        <Glyph b="b" size={.78} /><span>{t("Cancel")}</span>
       </SetupAction>
       <SetupAction compact className="curtain-editor-button" onClick={() => finish(true)}>
         <Glyph b="a" size={.78} /><span>{t("Confirm")}</span>

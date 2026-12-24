@@ -188,22 +188,33 @@ pub(crate) fn zip_cartridge(path: &Path) -> Option<ZipCartridge> {
         {
             return None;
         }
-        let stem: String = name.file_stem()?.to_str()?.trim().chars().take(180).collect();
-        if stem.is_empty() || stem.chars().any(char::is_control) { return None; }
-        cartridge = Some((index, stem, ext, entry.size()));
+        cartridge = Some((index, cartridge_stem(&name)?, ext, entry.size()));
     }
     let (index, name, ext, size) = cartridge?;
-    let mut entry = archive.by_index(index).ok()?;
+    let entry = archive.by_index(index).ok()?;
+    let mut bytes = Vec::new();
+    entry.take(size.min(cartridge_prefix(&ext))).read_to_end(&mut bytes).ok()?;
+    cartridge_header(&ext, name, size, &bytes)
+}
+
+fn cartridge_stem(name: &Path) -> Option<String> {
+    let stem: String = name.file_stem()?.to_str()?.trim().chars().take(180).collect();
+    (!stem.is_empty() && !stem.chars().any(char::is_control)).then_some(stem)
+}
+
+/// How much of the cartridge the header check needs: the GBA header, or both places a SNES header can be.
+fn cartridge_prefix(ext: &str) -> u64 {
+    if ext == "gba" { 0xc0 } else { 0x10200 }
+}
+
+fn cartridge_header(ext: &str, name: String, size: u64, bytes: &[u8]) -> Option<ZipCartridge> {
     if ext == "gba" {
-        let mut bytes = [0; 0xc0];
-        entry.read_exact(&mut bytes).ok()?;
+        let bytes = bytes.get(..0xc0)?;
         let header: &[u8; 0x1e] = bytes[0xa0..0xbe].try_into().ok()?;
         return is_gba_header(header).then(|| ZipCartridge {
             platform: "gba", name, serial: code_text(&bytes[0xac..0xb0]),
         });
     }
-    let mut bytes = Vec::new();
-    entry.take(size.min(0x10200)).read_to_end(&mut bytes).ok()?;
     let copier_header = if size % 1024 == 512 { 512 } else { 0 };
     let verified = [0x7fc0, 0xffc0].into_iter().any(|offset| {
         let start = offset + copier_header;
@@ -215,6 +226,64 @@ pub(crate) fn zip_cartridge(path: &Path) -> Option<ZipCartridge> {
             && matches!(header[21], 0x20..=0x25 | 0x30..=0x35) && reset >= 0x8000
     });
     verified.then_some(ZipCartridge { platform: "snes", name, serial: None })
+}
+
+/// The same check for a 7z archive, with the same rules for what may sit next to the
+/// cartridge. Only the headers and the start of the cartridge are decoded, in memory. In a
+/// solid archive the notes packed ahead of the cartridge are decoded too, so the unpacked total
+/// is capped as well as the file, and a clock ends the walk if decoding drags on.
+pub(crate) fn sevenz_cartridge(path: &Path) -> Option<ZipCartridge> {
+    use sevenz_rust2::{ArchiveReader, EntryDecision, Password};
+    const MAX_ARCHIVE: u64 = 34 * 1024 * 1024;
+    const MAX_CARTRIDGE: u64 = 32 * 1024 * 1024;
+    // Enough for the dictionary of a 7z made at the highest setting from a 32 MB cartridge.
+    const MEMORY_KIB: usize = 64 * 1024;
+    const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len == 0 || len > MAX_ARCHIVE { return None; }
+    let mut reader = ArchiveReader::new_with_memory_limit(BufReader::new(file), Password::empty(), MEMORY_KIB).ok()?;
+    let (wanted, in_block, name, ext, size) = {
+        let archive = reader.archive();
+        if archive.files.len() > 32 { return None; }
+        let mut seen = std::collections::HashSet::new();
+        let mut unpacked = 0u64;
+        let mut cartridge = None;
+        for (index, entry) in archive.files.iter().enumerate() {
+            let inner = entry.name().replace('\\', "/");
+            let name = Path::new(&inner);
+            if entry.is_anti_item() || inner.contains(':') || !seen.insert(inner.to_lowercase())
+                || !name.components().all(|part| matches!(part, std::path::Component::Normal(_))) { return None; }
+            if entry.is_directory() { continue; }
+            unpacked = unpacked.checked_add(entry.size())?;
+            let ext = name.extension()?.to_str()?.to_ascii_lowercase();
+            if matches!(ext.as_str(), "txt" | "nfo" | "diz") { continue; }
+            if cartridge.is_some() || !matches!(ext.as_str(), "gba" | "sfc" | "smc")
+                || !entry.has_stream() || entry.size() == 0 || entry.size() > MAX_CARTRIDGE { return None; }
+            cartridge = Some((index, cartridge_stem(name)?, ext, entry.size()));
+        }
+        let (index, stem, ext, size) = cartridge?;
+        if unpacked > MAX_ARCHIVE { return None; }
+        let block = archive.stream_map.file_block_index.get(index).copied().flatten()?;
+        let in_block: std::collections::HashSet<String> = archive.files.iter().enumerate()
+            .filter(|(other, _)| archive.stream_map.file_block_index.get(*other).copied().flatten() == Some(block))
+            .map(|(_, entry)| entry.name().to_owned()).collect();
+        (archive.files[index].name().to_owned(), in_block, stem, ext, size)
+    };
+    let started = std::time::Instant::now();
+    let mut bytes = None;
+    reader.for_each_entries_with_decision(|entry, input| {
+        if started.elapsed() > TIME_LIMIT { return Ok(EntryDecision::Stop); }
+        if entry.name() == wanted {
+            let mut head = Vec::new();
+            input.take(size.min(cartridge_prefix(&ext))).read_to_end(&mut head)?;
+            bytes = Some(head);
+            return Ok(EntryDecision::Stop);
+        }
+        // Blocks that do not hold the cartridge are never decoded.
+        Ok(if in_block.contains(entry.name()) { EntryDecision::Continue } else { EntryDecision::SkipBlock })
+    }).ok()?;
+    cartridge_header(&ext, name, size, &bytes?)
 }
 
 fn is_n64(header: &[u8], len: u64) -> bool {
@@ -461,6 +530,17 @@ pub(crate) fn ps3_iso_trophy_ids(path: &Path, valid_id: impl Fn(&str) -> bool) -
     Some(ids)
 }
 
+/// One trophy set's TROPHY.TRP from a PS3 disc image, for the trophy pictures it packs.
+pub(crate) fn ps3_iso_trophy_archive(path: &Path, id: &str, max_size: u32) -> Option<Vec<u8>> {
+    let (mut rom, volume_size, game) = ps3_iso_game(path)?;
+    let sets = iso_lookup(&mut rom, volume_size, game, b"TROPDIR", true, MAX_ISO_ROOT)?;
+    let set = iso_lookup(&mut rom, volume_size, sets, id.as_bytes(), true, MAX_ISO_ROOT)?;
+    let (offset, size) = iso_lookup(&mut rom, volume_size, set, b"TROPHY.TRP", false, max_size)?;
+    let mut bytes = vec![0; size as usize];
+    rom.read_into(offset, &mut bytes)?;
+    Some(bytes)
+}
+
 fn playstation_from_cnf(bytes: &[u8]) -> Option<&'static str> {
     let text = String::from_utf8_lossy(bytes);
     let mut platform = None;
@@ -494,6 +574,9 @@ fn playstation_from_cnf(bytes: &[u8]) -> Option<&'static str> {
 pub(crate) fn game_code(path: &Path, extension: &str, platform: &str) -> Option<String> {
     if extension == "zip" && platform == "gba" {
         return zip_cartridge(path).filter(|archive| archive.platform == "gba")?.serial;
+    }
+    if extension == "7z" && platform == "gba" {
+        return sevenz_cartridge(path).filter(|archive| archive.platform == "gba")?.serial;
     }
     let read = match platform {
         "gc" | "wii" => dolphin_code(path, extension),
@@ -1039,7 +1122,11 @@ impl ChdDisc {
         Self::open_layout(rom, ISO_SECTOR)
     }
 
-    fn open_layout(mut rom: RomFile, sector_size: usize) -> Option<Self> {
+    fn open_layout(rom: RomFile, sector_size: usize) -> Option<Self> {
+        Self::open_layout_up_to(rom, sector_size, Self::MAX_LOGICAL_SIZE)
+    }
+
+    fn open_layout_up_to(mut rom: RomFile, sector_size: usize, max_logical_size: u64) -> Option<Self> {
         let header = rom.read::<{ Self::HEADER_SIZE }>(0)?;
         if header[8..16] != [0, 0, 0, Self::HEADER_SIZE as u8, 0, 0, 0, 5]
             || header[104..].iter().any(|&byte| byte != 0)
@@ -1052,7 +1139,7 @@ impl ChdDisc {
         let unit_size = u32::from_be_bytes(header[60..64].try_into().ok()?) as usize;
         if unit_size != sector_size || !(sector_size..=Self::MAX_HUNK_SIZE).contains(&hunk_size)
             || hunk_size % sector_size != 0 || logical_size % sector_size as u64 != 0
-            || !(17 * sector_size as u64..=Self::MAX_LOGICAL_SIZE).contains(&logical_size)
+            || !(17 * sector_size as u64..=max_logical_size).contains(&logical_size)
             || map_offset < Self::HEADER_SIZE as u64
         {
             return None;
@@ -1159,6 +1246,22 @@ impl ChdDisc {
         }
         None
     }
+}
+
+/// An original Xbox DVD kept as a CHD (MAME's createdvd: 2048-byte sectors, as stored), read for the
+/// game's title in its default.xbe. A dual-layer disc is up to 8.5 GB.
+pub(crate) struct XboxChd(ChdDisc);
+
+impl XboxChd {
+    const MAX_LOGICAL_SIZE: u64 = 8_547_991_552;
+
+    pub(crate) fn open(path: &Path) -> Option<Self> {
+        ChdDisc::open_layout_up_to(RomFile::open(path)?, ISO_SECTOR, Self::MAX_LOGICAL_SIZE).map(Self)
+    }
+
+    pub(crate) fn len(&self) -> u64 { self.0.logical_size }
+
+    pub(crate) fn read(&mut self, offset: u64, bytes: &mut [u8]) -> Option<()> { self.0.read(offset, bytes) }
 }
 
 /// Reads CISO v0/v1 frames for PSP texture identity. Allocation is independent of disc size.
@@ -1469,6 +1572,105 @@ mod tests {
         gba[0xbd] = 0u8.wrapping_sub(0x96 + 0x19);
         assert_eq!(fixture.detect("gba", &gba), Some("gba"));
         assert_eq!(fixture.detect("gba", &gba[..0xbe]), None);
+    }
+
+    fn gba_cartridge() -> Vec<u8> {
+        let mut rom = vec![0; 0x200];
+        rom[0xac..0xb0].copy_from_slice(b"AXVE");
+        rom[0xb2] = 0x96;
+        rom[0xbd] = rom[0xa0..0xbd].iter().fold(0u8, |sum, byte| sum.wrapping_sub(*byte)).wrapping_sub(0x19);
+        rom
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(!0u32, |crc, byte| (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 }
+        }))
+    }
+
+    /// The 7z variable-length number, for the small values these fixtures need.
+    fn number(out: &mut Vec<u8>, value: usize) {
+        if value < 0x80 { out.push(value as u8); } else {
+            assert!(value < 0x4000);
+            out.extend([0x80 | (value >> 8) as u8, value as u8]);
+        }
+    }
+
+    /// A stored 7z with every file in one block, laid out the way 7-Zip writes a solid archive.
+    fn sevenz(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let packed: Vec<u8> = files.iter().flat_map(|(_, data)| data.iter().copied()).collect();
+        let mut header = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
+        number(&mut header, packed.len());
+        header.extend([0x00, 0x07, 0x0b, 0x01, 0x00, 0x01, 0x01, 0x00, 0x0c]);
+        number(&mut header, packed.len());
+        header.extend([0x00, 0x08, 0x0d]);
+        number(&mut header, files.len());
+        if files.len() > 1 {
+            header.push(0x09);
+            for (_, data) in &files[..files.len() - 1] { number(&mut header, data.len()); }
+        }
+        header.extend([0x00, 0x00, 0x05]);
+        number(&mut header, files.len());
+        let mut names = vec![0u8];
+        for (name, _) in files {
+            for unit in name.encode_utf16() { names.extend(unit.to_le_bytes()); }
+            names.extend([0, 0]);
+        }
+        header.push(0x11);
+        number(&mut header, names.len());
+        header.extend(names);
+        header.extend([0x00, 0x00]);
+        let mut start = (packed.len() as u64).to_le_bytes().to_vec();
+        start.extend((header.len() as u64).to_le_bytes());
+        start.extend(crc32(&header).to_le_bytes());
+        let mut out = b"7z\xbc\xaf\x27\x1c\x00\x04".to_vec();
+        out.extend(crc32(&start).to_le_bytes());
+        out.extend(start);
+        out.extend(packed);
+        out.extend(header);
+        out
+    }
+
+    #[test]
+    fn sevenz_cartridges_are_read_in_memory_with_the_zip_rules() {
+        let fixture = Fixture::new();
+        let rom = gba_cartridge();
+        let read = |bytes: &[u8]| sevenz_cartridge(&fixture.put("fake-image", bytes));
+        let found = read(&sevenz(&[("Advance Wars.gba", &rom)])).unwrap();
+        assert_eq!((found.platform, found.name.as_str(), found.serial.as_deref()), ("gba", "Advance Wars", Some("AXVE")));
+        // A note packed ahead of the cartridge in the same solid block is decoded and skipped.
+        let found = read(&sevenz(&[("readme.txt", b"notes"), ("Advance Wars.gba", &rom)])).unwrap();
+        assert_eq!(found.name, "Advance Wars");
+        let archive = sevenz(&[("Advance Wars.gba", &rom)]);
+        assert!(read(&archive[..archive.len() - 3]).is_none(), "truncated");
+        assert!(read(&[]).is_none(), "empty file");
+        assert!(read(&sevenz(&[])).is_none(), "no files");
+        assert!(read(&sevenz(&[("a.gba", &rom), ("b.gba", &rom)])).is_none(), "two cartridges");
+        assert!(read(&sevenz(&[("a.gba", &rom), ("tool.exe", b"MZ")])).is_none(), "something else inside");
+        assert!(read(&sevenz(&[("../a.gba", &rom)])).is_none(), "path outside the archive");
+        let mut broken = rom.clone();
+        broken[0xbd] ^= 1;
+        assert!(read(&sevenz(&[("a.gba", &broken)])).is_none(), "bad header checksum");
+    }
+
+    #[test]
+    fn zip_cartridges_keep_their_checks() {
+        use std::io::Write;
+        let fixture = Fixture::new();
+        let rom = gba_cartridge();
+        let zip = |files: &[(&str, &[u8])]| {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            for (name, data) in files {
+                writer.start_file(*name, options).unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap().into_inner()
+        };
+        let found = zip_cartridge(&fixture.put("fake-image", &zip(&[("readme.txt", b"notes"), ("Advance Wars.gba", &rom)]))).unwrap();
+        assert_eq!((found.platform, found.name.as_str(), found.serial.as_deref()), ("gba", "Advance Wars", Some("AXVE")));
+        assert!(zip_cartridge(&fixture.put("fake-image", &zip(&[("a.gba", &rom[..0xbe])]))).is_none());
+        assert!(zip_cartridge(&fixture.put("fake-image", &zip(&[("a.gba", &rom), ("b.gba", &rom)]))).is_none());
     }
 
     #[test]

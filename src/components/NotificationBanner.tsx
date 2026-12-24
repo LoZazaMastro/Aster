@@ -54,6 +54,7 @@ type BannerProps = {
   actions?: ReactNode;
   /** Only as wide as its content: the controller notice (request 105), a few glyphs and no text. */
   compact?: boolean;
+  measuring?: boolean;
 };
 
 /** For a compact banner: the room the banner keeps beside the
@@ -97,8 +98,8 @@ function fitTitle(root: HTMLElement) {
   root.style.setProperty("--grow", `${grow}px`);
 }
 
-export function NotificationBanner({ theme, tone, icon, iconKind, title, detail, achievement, actions, compact, onOpen }: BannerProps & { onOpen?: () => void }) {
-  const [present, remove] = usePresence();
+export function NotificationBanner({ theme, tone, icon, iconKind, title, detail, achievement, actions, compact, measuring, onOpen }: BannerProps & { onOpen?: () => void }) {
+  const [present, remove] = usePresence(!measuring);
   const root = useRef<HTMLDivElement>(null);
   const reduced = useReducedMotion() === true;
   const xboxAchievement = theme === "xbox" && achievement === true;
@@ -110,7 +111,7 @@ export function NotificationBanner({ theme, tone, icon, iconKind, title, detail,
     else if (root.current && !actions && FITTED.has(theme)) fitTitle(root.current);
   }, [compact, theme, measureTitle, actions]);
   useLayoutEffect(() => {
-    if (!root.current) return;
+    if (!root.current || measuring) return;
     let live = true;
     const motion = noticeMotion[theme][present ? "enter" : "exit"];
     const cues = !present && compact && theme === "xbox" ? [...motion, ...XBOX_COMPACT_EXIT] : motion;
@@ -133,7 +134,7 @@ export function NotificationBanner({ theme, tone, icon, iconKind, title, detail,
         effect.cancel();
       }
     };
-  }, [root, theme, present, reduced, remove, xboxAchievement, compact, volume]);
+  }, [root, theme, present, reduced, remove, xboxAchievement, compact, volume, measuring]);
   // Android's tile is an outline of points, so the cookie it is born in can turn into it.
   const art = <span data-part="art" className="aster-toast-icon" data-icon={iconKind}
     style={theme === "android16" ? { clipPath: M3_TILE } : undefined}>{icon}</span>;
@@ -165,7 +166,7 @@ export function NotificationBanner({ theme, tone, icon, iconKind, title, detail,
   return <motion.div ref={root} className={`toast aster-toast ${tone}${actions ? " aster-notification-call" : ""}`}
     data-theme={theme} data-compact={compact || undefined} role={actions ? "dialog" : undefined} aria-label={actions && typeof title === "string" ? title : undefined}
     aria-live={actions ? "assertive" : undefined} inert={!!actions && !present}
-    layout={reduced ? false : "position"} transition={{ layout: { duration: .42, ease: [.22, 1, .36, 1] } }}
+    layout={reduced || measuring ? false : "position"} transition={{ layout: { duration: .42, ease: [.22, 1, .36, 1] } }}
     onClick={onOpen} style={onOpen ? { pointerEvents: "auto", cursor: "pointer" } : undefined}>
     {actions ? <div key={theme} className="aster-toast-visual">{visual}</div> : visual}
   </motion.div>;

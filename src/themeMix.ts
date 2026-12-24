@@ -8,7 +8,7 @@ type Mixer = {
   gain: GainNode;
   route: AudioNode[];
 };
-type Analysis = { channels: number; gain: number };
+type Analysis = { channels: number; gain: number; lead: number };
 type SurroundChannels = 0 | 6 | 8;
 
 const analysed = new Map<string, Promise<Analysis>>();
@@ -124,7 +124,42 @@ async function analyse(context: BaseAudioContext, url: string): Promise<Analysis
   }
   const rms = Math.sqrt(squared / Math.max(count, 1));
   const factor = rms > .001 ? Math.max(.15, Math.min(3.2, .12 / rms, .83 / Math.max(peak, .001))) : 1;
-  return { channels: decoded.numberOfChannels, gain: factor };
+  // The silence a track opens with: up to the first sample that can be heard (about -48 dB) on any channel.
+  let first = decoded.length;
+  for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
+    const samples = decoded.getChannelData(channel);
+    for (let i = 0; i < first; i++) if (Math.abs(samples[i]) > .004) { first = i; break; }
+  }
+  const quiet = first / decoded.sampleRate - .03;
+  const lead = quiet >= .2 && quiet < decoded.duration - 2 ? Math.round(quiet * 100) / 100 : 0;
+  return { channels: decoded.numberOfChannels, gain: factor, lead };
+}
+
+// Andrea, 22 Dec: a theme that opens with silence starts where its sound starts. Measured once for each
+// local track and kept, so the next time the theme starts there at once.
+const LEADS = "aster.themeLead";
+function savedLeads(): Record<string, number> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(LEADS) ?? "{}");
+    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved as Record<string, number> : {};
+  } catch { return {}; }
+}
+/** The seconds of silence this track is known to open with; 0 when none or not measured yet. */
+export function knownThemeLead(track: string) {
+  const lead = savedLeads()[track];
+  return typeof lead === "number" && lead > 0 && lead < 600 ? lead : 0;
+}
+/** Measures it (offline, no audio device) and keeps it under the track's own path. */
+export async function themeLead(url: string, track: string) {
+  const { lead } = await audioAnalysis(new OfflineAudioContext(2, 1, 48000), url);
+  try {
+    const saved = savedLeads();
+    if ((saved[track] ?? 0) !== lead) {
+      const kept = Object.entries(saved).filter(([key]) => key !== track).slice(-399);
+      localStorage.setItem(LEADS, JSON.stringify(Object.fromEntries(lead > 0 ? [...kept, [track, lead]] : kept)));
+    }
+  } catch { /* Full or unavailable: measured again next time. */ }
+  return lead;
 }
 
 function audioAnalysis(context: BaseAudioContext, path: string) {

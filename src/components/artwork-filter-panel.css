@@ -1,8 +1,8 @@
 .artpick-products { position: absolute; inset: 0; z-index: 60; }
 /* Andrea, 18 Dec: no keyboard on «Choose a game». Since 16 Dec the keyboard lives in .app > .aster-scene (pagePopupHost),
    no longer a direct child of .app, so these two rules missed it and the keyboard (58) stayed under this panel (60). */
-.app:has(> .artpick-products) .aster-inline-keyboard { z-index: 61; }
-.app:has(> .artpick-products):has(.aster-inline-keyboard) > .hintbar { z-index: 62; }
+.app[data-shows~="top-artpick-products"] .aster-inline-keyboard { z-index: 61; }
+.app[data-shows~="top-artpick-products"][data-shows~="aster-inline-keyboard"] > .hintbar { z-index: 62; }
 .art-filter-overlay { z-index: 57; }
 .art-filter-panel {
   --filter-accent: var(--accent);

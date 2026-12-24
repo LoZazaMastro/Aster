@@ -9,6 +9,9 @@ for (const [file, url] of Object.entries(files)) {
   if (match) sources[match[1]] = url;
 }
 
+/** The logo's address, for a notice about that emulator. */
+export const emulatorMarkSource = (preset: string): string | undefined => sources[preset];
+
 export function EmulatorMark({ preset }: { preset: string }) {
   const source = sources[preset];
   const [unavailable, setUnavailable] = useState<string>();

@@ -1,7 +1,7 @@
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { patchAster } from "../aster";
-import { downloadWidescreenPatches, emulatedGameGraphics, emulatedGameSettings, saveEmulatedGameSettings, type SavedEmulatedGame, emulatorProfileGraphics, saveEmulatedGameGraphics, type EmulatedGameGraphics, type SavedEmulatorProfile } from "../emulator";
+import { emulatedGameGraphics, emulatedGameSettings, saveEmulatedGameSettings, type SavedEmulatedGame, emulatorProfileGraphics, saveEmulatedGameGraphics, type EmulatedGameGraphics, type SavedEmulatorProfile } from "../emulator";
 import { useScrollFocus } from "../hooks";
 import { errorText, t } from "../i18n";
 import { Layer, useInput } from "../input";
@@ -306,18 +306,8 @@ export function EmulationGraphicsSettings({ profileId, game, onClose, configure,
   useEffect(() => { saveFailed.current = false; }, [draft, inherited, audio, pspScale, pspTextureChanges, dolphinAnisotropy, pcsx2Filter, duckstationFilter]);
   const edited = JSON.stringify([draft, inherited]) !== baseline.current || audioEdited || pspScaleEdited
     || Object.keys(pspTextureChanges).length > 0 || !!dolphinAnisotropy || !!pcsx2Filter || !!duckstationFilter;
-  // Andrea (E5): under «Fill the screen (16:9)» the Widescreen Patch is downloaded and applied; it takes
-  // effect only with 16:9 on (PCSX2 turns its patches on with the 16:9 switch).
-  const widescreenPatchRow = !!game?.tags?.includes("pcsx2");
-  const patchRunning = useRef(false);
-  const downloadPatch = () => {
-    if (patchRunning.current) return;
-    patchRunning.current = true;
-    toast(t("Downloading the Widescreen Patches"), "info", "installs");
-    void downloadWidescreenPatches().then((report) => toast(t(report.updated
-      ? "Widescreen Patches updated for PlayStation 2" : "The Widescreen Patches are already the newest"), "good"),
-    (error) => toast(errorText(error), "warn")).finally(() => { patchRunning.current = false; });
-  };
+  // Andrea, 21 Dec: no Widescreen Patch download row under «Fill the screen (16:9)» any more. Aster keeps
+  // PCSX2's patches up to date in the background, and «Fill the screen» turns them on wherever there are some.
   function leave() {
     if (available && !loading && edited && !saveFailed.current) void save();
     else onClose();
@@ -330,7 +320,6 @@ export function EmulationGraphicsSettings({ profileId, game, onClose, configure,
       // Andrea, 10 Dec (E79): no «Customize» here: the same settings are in Settings › Emulators and ROMs.
       ...EMULATION_GRAPHICS_OPTIONS.filter(({ id }) => !options || options.includes(id)).flatMap(({ id }) => [
         { id, run: () => toggle(id) },
-        ...(id === "widescreen" && widescreenPatchRow ? [{ id: "widescreen-patch", run: downloadPatch }] : []),
         ...(id === "crt" && game ? [{ id: "texture-pack", run: () => setTexturesOpen(true) }] : []),
       ]),
     ]),
@@ -504,11 +493,7 @@ export function EmulationGraphicsSettings({ profileId, game, onClose, configure,
         supportedOptions={options}
         trailing={<>{pspScaleControl}{textureControl}{anisotropyControl}{audioControl}{discControl}</>}
         showPreview={!embedded && (!inherited || !!inheritedGraphics)}
-        afterOption={(id) => id === "widescreen" && widescreenPatchRow ? <li className="emulation-graphics-choice">
-            <PanelRowButton className="emulation-customize-link" row={{ label: t("Download and apply the Widescreen Patch"), detail: t("Used when Fill the screen (16:9) is on.") }}
-              leading={<AsterIcon name="download" />} focused={currentId === "widescreen-patch"} {...focus("widescreen-patch")} onClick={downloadPatch} />
-          </li>
-          : id === "crt" && game ? <li className="emulation-graphics-choice">
+        afterOption={(id) => id === "crt" && game ? <li className="emulation-graphics-choice">
             <PanelRowButton className="emulation-customize-link" row={{ label: t("Texture Pack"), detail: t("New textures made by fans for this game.") }}
               leading={<AsterIcon name="photo" />} focused={currentId === "texture-pack"} {...focus("texture-pack")} onClick={() => setTexturesOpen(true)} />
           </li> : null}

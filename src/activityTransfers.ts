@@ -20,16 +20,24 @@ export type ActivityAction = {
 };
 export type ActivityRow = {
   id: string;
-  kind: "install" | "stremio" | "batch" | "theme" | "soundbite" | "backup" | "cache";
+  kind: "install" | "uninstall" | "stremio" | "batch" | "theme" | "soundbite" | "backup" | "cache";
   title: string;
   state: ActivityState;
   progress?: ActivityProgress;
+  idle?: boolean;
   gameId?: string;
   icon?: string;
+  /** The emulator the row is about (its preset id): the row shows that emulator's own logo. */
+  emulator?: string;
   image?: string;
   secondary?: string;
   speed?: number;
   download?: ActivityDownload;
+  downloading?: boolean;
+  /** A move's step beyond copying: checking the copy, or waiting for a file another program holds. */
+  phase?: "verifying" | "fileInUse";
+  /** While "fileInUse": when the next try starts (Unix ms), for the countdown. */
+  retryAt?: number;
   open: () => void;
   /** A resumes instead of opening: a download its store has paused. */
   resume?: () => void;
@@ -60,4 +68,14 @@ export function trackActivityTransfer(job: ActivityRow) {
 export function activityProgress(done: number, total: number | null | undefined, unit: ActivityProgress["unit"]): ActivityProgress | undefined {
   if (total == null || !Number.isFinite(total) || total <= 0 || !Number.isFinite(done) || done < 0) return undefined;
   return { done: Math.min(total, done), total, unit };
+}
+
+// Report concurrent play without assuming it caused a pause.
+export type GameplayHold = "paused" | "idle" | undefined;
+export function steamGameplayHold(p: { id: string; state: string; at?: number; queuePosition?: number }, playing: boolean, now: number, stallMs = 15_000): GameplayHold {
+  if (!playing || !p.id.startsWith("steam:")) return undefined;
+  if (p.state === "paused") return "paused";
+  // Pending also covers preparation, allocation and stopping. It does not prove a stall.
+  if (p.state === "downloading" && p.at && now - p.at >= stallMs) return "idle";
+  return undefined;
 }

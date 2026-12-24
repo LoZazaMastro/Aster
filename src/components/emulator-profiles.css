@@ -105,7 +105,7 @@
 .emulation-setup-side.is-second { inset-inline-end: 3%; inset-block-end: 23%; transform: rotate(12deg); }
 .emulation-setup-art svg { width: 51%; height: 51%; }
 .emulator-profiles.is-onboarding .aster-modal:has(.emulation-setup-art.is-profiles) [data-guide-target="row-finish"] { margin-block-start: .4rem; }
-.app:has(.emulator-profiles.is-onboarding) > .folder-picker-dialog { z-index: 54; }
+.app[data-shows~="emulator-profiles-is-onboarding"][data-shows~="emulator-profiles-is-onboarding"] > .folder-picker-dialog { z-index: 54; }
 .emulator-steps {
   display: flex;
   flex-wrap: wrap;

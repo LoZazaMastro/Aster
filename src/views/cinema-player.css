@@ -149,7 +149,7 @@
   .cinema-open-info { left: 5%; bottom: 15%; }
 }
 /* The opening screen has no hints (B still goes back); an error has A and B. */
-.app:has(.aster-streaming-player.is-expanded .cinema-player-status):not(:has(.cc-fullscreen)) > .hintbar {
+.app[data-shows~="aster-streaming-player-is-expanded-cinema-player-status"][data-shows~="aster-streaming-player-is-expanded-cinema-player-status"][data-shows~="aster-streaming-player-is-expanded-cinema-player-status"]:not([data-shows~="cc-fullscreen"]) > .hintbar {
   top: auto;
   bottom: 2.3rem;
 }
@@ -205,7 +205,7 @@
   pointer-events: none;
 }
 
-.app:has(> .cinema-player):not(:has(.cc-fullscreen, .search, .prompt, .aster-modal)) > .hintbar {
+.app[data-shows~="top-cinema-player"]:not(:is([data-shows~="cc-fullscreen"], [data-shows~="search"], [data-shows~="prompt"], [data-shows~="aster-modal"])) > .hintbar {
   color: #f0f2fa;
   --ink: #fff;
   --ink-2: #eeeff6;
@@ -217,19 +217,19 @@
   transition: opacity 300ms ease, visibility 300ms, transform 300ms ease;
 }
 
-.app:has(> .cinema-player[data-controls-hidden]):not(:has(.cc-fullscreen, .search, .prompt, .aster-modal)) > .hintbar {
+.app[data-shows~="top-cinema-player-data-controls-hidden"][data-shows~="top-cinema-player-data-controls-hidden"]:not(:is([data-shows~="cc-fullscreen"], [data-shows~="search"], [data-shows~="prompt"], [data-shows~="aster-modal"])) > .hintbar {
   opacity: 0;
   visibility: hidden;
   animation: none;
   pointer-events: none;
 }
 
-.app:has(> .cinema-player):not(:has(.cc-fullscreen, .search, .prompt, .aster-modal))::after { display: none; }
+.app[data-shows~="top-cinema-player"]:not(:is([data-shows~="cc-fullscreen"], [data-shows~="search"], [data-shows~="prompt"], [data-shows~="aster-modal"]))::after { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .cinema-player-overlay-title,
   .cinema-player-dock,
-  .app:has(> .cinema-player) > .hintbar { transition: none; }
+  .app[data-shows~="top-cinema-player"] > .hintbar { transition: none; }
 }
 
 /* The title over the film. Its shadow needs room to fade out completely: the box that clips the long title
@@ -278,7 +278,7 @@
 }
 
 .cinema-player[data-controls-hidden] .cinema-player-dock.is-transport,
-.app:has(> .cinema-player[data-controls-hidden]):not(:has(.cc-fullscreen, .search, .prompt, .aster-modal)) > .hintbar {
+.app[data-shows~="top-cinema-player-data-controls-hidden"][data-shows~="top-cinema-player-data-controls-hidden"]:not(:is([data-shows~="cc-fullscreen"], [data-shows~="search"], [data-shows~="prompt"], [data-shows~="aster-modal"])) > .hintbar {
   transform: translateY(2.5vh);
 }
 
@@ -412,4 +412,4 @@ html.aster-mpv-active .cinema-player-status:not(.is-stream) { background-color: 
 html.aster-mpv-active .cinema-player-status.is-stream { background-color: #101319; }
 html.aster-mpv-active .aster-light .cinema-player-status.is-file { background-color: var(--ui-canvas); }
 /* Over the film the key caps are light in both themes (the light theme draws them in dark ink on paper). */
-.aster-light:has(> .cinema-player):not(:has(.cc-fullscreen, .search, .prompt, .aster-modal, .cinema-player-status.is-file)) > .hintbar .glyph.key { --key-face: #f0f2fa; --key-ink: #0b0b0c; }
+.aster-light[data-shows~="top-cinema-player"]:not(:is([data-shows~="cc-fullscreen"], [data-shows~="search"], [data-shows~="prompt"], [data-shows~="aster-modal"], [data-shows~="cinema-player-status-is-file"][data-shows~="cinema-player-status-is-file"])) > .hintbar .glyph.key { --key-face: #f0f2fa; --key-ink: #0b0b0c; }

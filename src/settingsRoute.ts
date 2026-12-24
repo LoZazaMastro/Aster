@@ -2,7 +2,7 @@ import type { BatchId } from "./backgroundBatches";
 import { create } from "zustand";
 import { useStore, type View } from "./store";
 
-export type SettingsCategory = "appearance" | "library" | "artwork" | "gameThemes" | "emulation" | "accounts" | "music" | "cinema" | "audio" | "video" | "center" | "gaming" | "system";
+export type SettingsCategory = "appearance" | "library" | "artwork" | "gameThemes" | "emulation" | "accounts" | "music" | "cinema" | "audio" | "devices" | "video" | "center" | "gaming" | "system";
 type Request = { category: SettingsCategory; rowId?: string; batch?: BatchId };
 type Origin = { view: View; mediaFromHome: boolean; mediaFolderId: string | null };
 /** `consoleOffer`: the Settings open the emulation setup for the console offered at startup (Andrea, E20). */

@@ -1,5 +1,6 @@
 import { motion, useIsPresent, useReducedMotion } from "motion/react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { byEmulatorLabel, emulatorProfileLabel } from "../emulatorLabel";
 import { ease, screenEntryDuration } from "../motion";
 import type { SavedEmulatorProfile } from "../emulator";
 import { useScrollFocus } from "../hooks";
@@ -10,7 +11,7 @@ import { useHints } from "./Hints";
 import { PanelRowButton } from "./PanelList";
 import { SetupScroll } from "./SetupScroll";
 
-export function EmulationPersonalize({ profiles, present: windowPresent, close, configure, renderEditor }: {
+export function EmulationPersonalize({ profiles: given, present: windowPresent, close, configure, renderEditor }: {
   profiles: SavedEmulatorProfile[];
   present: boolean;
   close: () => void;
@@ -18,6 +19,7 @@ export function EmulationPersonalize({ profiles, present: windowPresent, close, 
   renderEditor: (id: string, active: boolean, activate: () => void, back: () => void) => ReactNode;
 }) {
   // Leaves with a fade over the graphics window (request 130): no input while it fades out.
+  const profiles = useMemo(() => [...given].sort(byEmulatorLabel), [given]);
   const ownPresent = useIsPresent();
   const reduced = useReducedMotion();
   const present = windowPresent && ownPresent;
@@ -59,7 +61,7 @@ export function EmulationPersonalize({ profiles, present: windowPresent, close, 
     <div className="emulation-personalize-columns">
       <nav className="emulation-personalize-profiles" aria-label={t("Emulators")} ref={list}>
         <SetupScroll viewportRef={viewport} label={t("Emulators")} frameClassName="is-panel-list" className="aster-list">
-          {profiles.map(profile => <PanelRowButton key={profile.id} row={{ label: profile.name }}
+          {profiles.map(profile => <PanelRowButton key={profile.id} row={{ label: emulatorProfileLabel(profile) }}
             leading={<EmulatorMark preset={profile.preset} />} focused={!editorActive && selected.id === profile.id}
             data-panel-row={profile.id} data-emulation-custom-profile={profile.id}
             aria-current={selected.id === profile.id || undefined}

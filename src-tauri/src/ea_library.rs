@@ -258,7 +258,11 @@ async fn read_owned(token: &str) -> Result<Vec<Game>, String> {
         .await?;
         match read_page(&data, &mut games, &mut ids)? {
             Some(next) => cursor = next,
-            None => return Ok(games),
+            None => {
+                // Keep EA's own install check for these offers, for the offline scan.
+                crate::ea_offers::refresh(token, &games).await;
+                return Ok(games);
+            }
         }
     }
 }
@@ -378,6 +382,7 @@ async fn achievements_with(token: &str, offer: &str) -> Result<AchievementSnapsh
 pub(crate) async fn disconnect(app: &AppHandle) -> Result<(), String> {
     CONNECTION_REVISION.fetch_add(1, Ordering::AcqRel);
     forget_token();
+    crate::ea_offers::forget();
     crate::store_web_catalog::clear_profile(app, LABEL).await
 }
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
+import { scrollGridTarget, scrollGridTo } from "./hooks";
 import { navigationScrollBehavior } from "./input";
 
 /** A page made of category rows: the Spotify Home and the Music Home share one movement. */
@@ -10,23 +11,30 @@ const RAIL = ".gp-rail";
  * the page only scrolls when the selection reaches another row, and then it shows that whole
  * row from its title (at the viewport's scroll padding). The first row brings the page to its
  * top and the last to its bottom (as far as its title allows); a control above the rows (the player) brings it to its top.
+ * Coming to another `page` never scrolls: its selection is simply there.
  * `items` names the selectable things of the page, to know its first and last row.
  */
-export function useRowScroll(viewport: RefObject<HTMLDivElement | null>, focused: unknown, enabled: boolean, items: string, restored?: RefObject<boolean>) {
+export function useRowScroll(viewport: RefObject<HTMLDivElement | null>, focused: unknown, enabled: boolean, items: string, page: unknown, restored?: RefObject<boolean>) {
+  const lastPage = useRef(page);
   const lastRow = useRef<Element | null>(null);
   useEffect(() => {
     if (!enabled || document.documentElement.hasAttribute("data-pointer-navigation")) return;
     const box = viewport.current;
     const element = box?.querySelector<HTMLElement>(".is-focused");
     if (!box || !element) return;
+    const arrived = lastPage.current !== page;
+    lastPage.current = page;
     const row = element.closest(RAIL) ? element.closest(ROW) ?? element : element;
     const sameRow = row === lastRow.current && row !== element;
     lastRow.current = row;
     if (restored?.current) { restored.current = false; return; }
     if (sameRow) return;
-    const behavior = navigationScrollBehavior(matchMedia("(prefers-reduced-motion: reduce)").matches);
+    const behavior = navigationScrollBehavior(arrived || matchMedia("(prefers-reduced-motion: reduce)").matches);
     const go = (top: number) => {
       const target = Math.max(0, Math.min(box.scrollHeight - box.clientHeight, top));
+      // In a grid or a list one press follows another before the page has stopped: the movement under way
+      // is steered to the new place instead of starting again from a standstill at every press.
+      if (row === element) return scrollGridTo(box, target, behavior);
       if (Math.abs(box.scrollTop - target) > 1) box.scrollTo({ top: target, behavior });
     };
     if (element.closest("[data-top-action-scroll]")) return go(0);
@@ -46,8 +54,12 @@ export function useRowScroll(viewport: RefObject<HTMLDivElement | null>, focused
     if (list.at(-1) && row.contains(list.at(-1)!)) return go(Math.min(box.scrollHeight, titled));
     if (row !== element) return go(titled);
     // A single row of a list: keep it clear of the edges.
+    // Measured as laid out (the selected one is still growing) and from where the page is going to stop.
     const pad = frame.height * .18;
-    if (rect.top - frame.top < pad) go(box.scrollTop + rect.top - frame.top - pad);
-    else if (rect.bottom > frame.bottom - pad) go(box.scrollTop + rect.bottom - frame.bottom + pad);
-  }, [viewport, focused, enabled, items, restored]);
+    const height = element.offsetHeight || rect.height;
+    const top = box.scrollTop + rect.top + (rect.height - height) / 2 - frame.top;
+    const shown = top - scrollGridTarget(box);
+    if (shown < pad) go(top - pad);
+    else if (shown + height > frame.height - pad) go(top + height - frame.height + pad);
+  }, [viewport, focused, enabled, items, page, restored]);
 }

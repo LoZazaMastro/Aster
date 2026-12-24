@@ -8,6 +8,10 @@
 }
 /* The column holding the line must not grow to the line's width. */
 .account-card-heading > div:has(.scrolling-text), .keyflow-intro:has(> .scrolling-text) { min-inline-size: 0; }
+.keyflow-steps:has(.scrolling-text) { grid-template-columns: minmax(0, 1fr); }
+.keyflow-step:has(> .scrolling-text) { min-inline-size: 0; }
+.keyflow-step > .scrolling-text { flex: 1 1 auto; min-inline-size: 0; }
+.keyflow-step > .switch { flex: none; margin-inline-start: auto; }
 .scrolling-text > span { display: inline-block; will-change: transform; }
 .scrolling-text[data-overflow] {
   mask-image: linear-gradient(90deg, #000 calc(100% - 1.6rem), transparent);

@@ -10,6 +10,9 @@ const WRITE_ERROR: &str = "Could not save the emulator settings";
 const UNAVAILABLE: &str = "The emulator configuration could not be located";
 static CONFIGURATION: Mutex<()> = Mutex::new(());
 
+#[path = "emulator_game_settings.rs"]
+pub(super) mod game_settings;
+
 pub(super) fn lock_launch() -> Result<std::sync::MutexGuard<'static, ()>, &'static str> {
     CONFIGURATION.lock().map_err(|_| READ_ERROR)
 }
@@ -20,6 +23,11 @@ pub(crate) struct Overrides(BTreeMap<String, String>);
 impl Overrides {
     pub(super) fn has(&self, section: &str, key: &str) -> bool {
         self.0.contains_key(&format!("{section}|{key}"))
+    }
+
+    /// The value the player fixed for a setting, for the whole emulator or for the game being started.
+    pub(super) fn get(&self, section: &str, key: &str) -> Option<&str> {
+        self.0.get(&format!("{section}|{key}")).map(String::as_str)
     }
 }
 
@@ -42,6 +50,9 @@ struct Definition {
     /// because Aster shows its own; shaders compiled in the background). Written once, see `apply_aster_defaults`.
     #[serde(default)]
     aster: Option<String>,
+    /// The emulator has this setting only for a single game (Cemu's game profiles): it is not on its global page.
+    #[serde(default)]
+    game: bool,
 }
 
 fn definitions() -> &'static [Definition] {
@@ -55,6 +66,11 @@ impl Definition {
     fn format(&self) -> Format {
         match (self.preset.as_str(), self.file.rsplit_once('.').map(|(_, ext)| ext)) {
             ("retroarch", _) => Format::Flat,
+            // xbased.ini: `name=value` lines, unquoted, `#` comments.
+            ("xbased", _) => Format::Plain,
+            ("mame" | "mednafen", _) => Format::Space,
+            ("mgba" | "snes9x" | "mupen64plus", _) => Format::ExactIni,
+            ("mesen", _) => Format::Json,
             ("azahar" | "eden", _) => Format::Qt,
             (_, Some("toml")) => Format::Toml,
             (_, Some("xml")) => Format::Xml,
@@ -65,7 +81,7 @@ impl Definition {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Format { Ini, Qt, Flat, Toml, Xml, Yaml }
+enum Format { Ini, ExactIni, Qt, Flat, Plain, Space, Toml, Xml, Yaml, Json }
 
 #[derive(Deserialize, Serialize)]
 struct Edit {
@@ -104,6 +120,74 @@ fn safe_file(path: &Path) -> bool {
         }
 }
 
+#[cfg(windows)]
+fn user_folder(name: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_RoamingAppData};
+    crate::emulator_bios::windows_known_directory(match name {
+        "documents" => &FOLDERID_Documents,
+        "local" => &FOLDERID_LocalAppData,
+        "roaming" => &FOLDERID_RoamingAppData,
+        _ => return None,
+    })
+}
+
+#[cfg(not(windows))]
+fn user_folder(_: &str) -> Option<PathBuf> { None }
+
+// Standalone emulators can share settings across multiple installations. Only
+// use an existing, recognizable location, or Aster's own new portable profile.
+fn standalone_root(preset: &str, binary: &Path, managed: bool) -> Option<PathBuf> {
+    let exe = binary.file_name()?;
+    if !super::DETECTABLE.iter().any(|entry| entry.id == preset
+        && entry.executables.iter().any(|name| exe.eq_ignore_ascii_case(*name))) { return None; }
+    let root = binary.parent()?;
+    let local = |file: &str| root.join(file).is_file();
+    let existing = |dir: PathBuf, file: &str| dir.join(file).is_file().then_some(dir);
+    match preset {
+        "mame" => {
+            if local("ini/mame.ini") { return None; }
+            (managed || local("mame.ini")).then(|| root.to_path_buf())
+        }
+        "mednafen" => {
+            if ["MEDNAFEN_HOME", "HOME"].iter().any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty())) {
+                return None;
+            }
+            (managed || local("mednafen.cfg")).then(|| root.to_path_buf())
+        }
+        "mgba" => {
+            if local("portable.ini") {
+                let file = root.join("portable.ini");
+                if !safe_file(&file) { return None; }
+                let ini = read_firmware_config(&file, READ_ERROR).ok()??;
+                if emulator_ini::optional_windows_value(&ini, "portable", "path")?.is_some_and(|p| !p.is_empty()) {
+                    return None;
+                }
+                return Some(root.to_path_buf());
+            }
+            existing(user_folder("roaming")?.join("mGBA"), "config.ini")
+        }
+        "mesen" if local("settings.json") => Some(root.to_path_buf()),
+        "mesen" => {
+            let documents = user_folder("documents")?;
+            existing(documents.join("MesenCE"), "settings.json").or_else(|| existing(documents.join("Mesen2"), "settings.json"))
+        }
+        "mupen64plus" => existing(user_folder("roaming")?.join("Mupen64Plus"), "mupen64plus.cfg"),
+        "snes9x" => existing(root.to_path_buf(), "snes9x.conf"),
+        "melonds" => {
+            let portable = root.join("portable");
+            if portable.is_dir() { return existing(portable, "melonDS.toml"); }
+            let beside = existing(root.to_path_buf(), "melonDS.toml");
+            let installed = user_folder("local").map(|dir| dir.join("melonDS/melonDS"))
+                .and_then(|dir| existing(dir, "melonDS.toml"));
+            match (beside, installed) {
+                (Some(dir), None) | (None, Some(dir)) => Some(dir),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 fn root(profile: &Profile, binary: &Path) -> Option<PathBuf> {
     let binary = binary.canonicalize().ok()?;
     let root = binary.parent()?;
@@ -115,15 +199,22 @@ fn root(profile: &Profile, binary: &Path) -> Option<PathBuf> {
         "ppsspp" => profile.arguments.iter().any(|arg| arg.starts_with("--config") || arg.starts_with("--controlconfig")),
         "retroarch" => super::retroarch_uses_explicit_profile(args()),
         "dolphin" => super::dolphin_uses_explicit_profile(args()),
-        "xemu" => super::xemu_video::native_configuration(args()),
+        "xbased" => super::xbased_setup::own_configuration(args()),
         "xenia" => super::xenia_config_from_cli(args()),
         "rpcs3" => profile.arguments.iter().any(|arg| arg.split('=').next() == Some("--config")),
+        "mame" => args().any(|arg| matches!(arg, "-inipath" | "-noreadconfig" | "-norc")),
+        "mednafen" => args().any(|arg| arg == "-ovconfig"),
+        "mupen64plus" => args().any(|arg| matches!(arg, "--configdir" | "--corelib")),
+        "snes9x" => args().any(|arg| matches!(arg.to_ascii_lowercase().as_str(), "-conf" | "-nostdconf")),
         _ => false,
     };
     if redirected { return None; }
+    if matches!(profile.preset.as_str(), "mame" | "mednafen" | "mgba" | "mesen" | "mupen64plus" | "snes9x" | "melonds") {
+        return standalone_root(&profile.preset, &binary, managed);
+    }
     let portable = match profile.preset.as_str() {
         "dolphin" | "pcsx2" | "duckstation" => root.join("portable.txt").is_file(),
-        "xemu" | "xenia" => root.join("portable.txt").is_file(),
+        "xbased" | "xenia" => root.join("portable.txt").is_file(),
         "rpcs3" | "vita3k" | "cemu" => root.join("portable").is_dir(),
         "eden" | "azahar" => root.join("user").is_dir(),
         "ppsspp" => !root.join("installed.txt").exists(),
@@ -257,6 +348,50 @@ fn scalar_range(text: &str, format: Format, section: &str, key: &str) -> Option<
     result
 }
 
+/// xbased keeps the TV's widescreen, 480p, 720p and 1080i as flags of one hexadecimal value, `video=0xa0000`.
+/// The catalog has a row for each, named `video#<flag>`.
+const XBASED_VIDEO: u32 = 0x80000;
+
+fn xbased_flag(row: &Definition) -> Option<u32> {
+    if row.preset != "xbased" { return None; }
+    u32::from_str_radix(row.key.strip_prefix("video#")?, 16).ok()
+}
+
+fn xbased_video(text: &str) -> Option<u32> {
+    let value = text[scalar_range(text, Format::Plain, "", "video")?].to_ascii_lowercase();
+    u32::from_str_radix(value.trim_start_matches("0x"), 16).ok()
+}
+
+/// At its next start xbased drops the shader and stick choices of a file without this mark, taking them for an
+/// older version's.
+fn xbased_mark(text: &mut String, key: &str) -> Option<()> {
+    const CURRENT: u32 = 6;
+    let marked = matches!(key, "shaders" | "prebuild" | "stick.lshape" | "stick.rshape" | "stick.ldeadzone" | "stick.rdeadzone");
+    let version = scalar_range(text, Format::Plain, "", "shaders.reset").and_then(|range| text[range].parse::<u32>().ok()).unwrap_or(0);
+    if !marked || version >= CURRENT { return Some(()); }
+    set_line(text, Format::Plain, "shaders.reset", Some(&CURRENT.to_string()))
+}
+
+/// One `name = value` line of a file without sections.
+fn set_line(text: &mut String, format: Format, key: &str, value: Option<&str>) -> Option<()> {
+    match (scalar_range(text, format, "", key), value) {
+        (Some(range), Some(value)) => text.replace_range(range, value),
+        (Some(range), None) => {
+            let start = text[..range.start].rfind('\n').map_or(0, |index| index + 1);
+            let end = text[range.end..].find('\n').map_or(text.len(), |index| range.end + index + 1);
+            text.replace_range(start..end, "");
+        }
+        (None, Some(value)) => {
+            if text.lines().any(|line| line.split_once('=').is_some_and(|(name, _)| name.trim() == key)) { return None; }
+            if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
+            let separator = if format == Format::Plain { "=" } else { " = " };
+            text.push_str(&format!("{key}{separator}{value}\n"));
+        }
+        (None, None) => {}
+    }
+    Some(())
+}
+
 fn table<'a>(mut table: &'a dyn TableLike, section: &str) -> Option<&'a dyn TableLike> {
     for name in section.split('.').filter(|name| !name.is_empty()) {
         table = table.get(name)?.as_table_like()?;
@@ -264,11 +399,73 @@ fn table<'a>(mut table: &'a dyn TableLike, section: &str) -> Option<&'a dyn Tabl
     Some(table)
 }
 
+const MAME_HEADER: &str = "# Aster preferences";
+
+// MAME and Mednafen separate names and values with spaces. Keep the emulator's
+// alignment and comments, and refuse duplicate declarations instead of guessing.
+fn space_range(text: &str, key: &str) -> Result<Option<Range<usize>>, &'static str> {
+    let mut offset = 0;
+    let mut found = None;
+    for line in text.split_inclusive('\n') {
+        offset += line.len();
+        let line = line.trim_start_matches('\u{feff}').trim_start();
+        if line.split_whitespace().next() != Some(key) { continue; }
+        let raw = line[key.len()..].trim_start();
+        let value = raw.split(['#', ';']).next().ok_or(READ_ERROR)?.trim_end();
+        if found.is_some() || value.split_whitespace().count() != 1 { return Err(READ_ERROR); }
+        let start = offset - raw.len();
+        found = Some(start..start + value.len());
+    }
+    Ok(found)
+}
+
+// An Aster-created preferences file must not turn off the managed BGFX setup.
+// Any extra user setting restores the usual precedence of a native INI.
+pub(super) fn mame_preferences_only(path: &Path) -> bool {
+    if !safe_file(path) { return false; }
+    let Ok(Some(text)) = read_firmware_config(path, READ_ERROR) else { return false; };
+    let mut lines = text.lines();
+    if lines.next() != Some(MAME_HEADER) { return false; }
+    let mut names = std::collections::BTreeSet::new();
+    lines.all(|line| {
+        let mut words = line.split_whitespace();
+        let Some(key) = words.next() else { return true; };
+        let Some(value) = words.next() else { return false; };
+        words.next().is_none() && names.insert(key) && definitions().iter().any(|row|
+            row.preset == "mame" && row.key == key && row.options.iter().any(|(id, _)| id == value))
+    })
+}
+
+// Mesen writes a JSON document containing controller maps and game history.
+// Edit only an unambiguous existing scalar in the expected section, preserving
+// the original encoding, property order, whitespace and unrelated numbers.
+fn json_range(text: &str, row: &Definition) -> Option<Range<usize>> {
+    let doc: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let scalar = doc.get(&row.section)?.get(&row.key)?;
+    if !scalar.is_boolean() && !scalar.is_u64() { return None; }
+    let quoted = format!("\"{}\"", row.key);
+    let mut keys = text.match_indices(quoted.as_str());
+    let (at, _) = keys.next()?;
+    if keys.next().is_some() { return None; }
+    let rest = text[at + quoted.len()..].trim_start().strip_prefix(':')?.trim_start();
+    let token = scalar.to_string();
+    if !rest.starts_with(&token) { return None; }
+    let start = text.len() - rest.len();
+    Some(start..start + token.len())
+}
+
 fn read_raw(text: &str, row: &Definition) -> Result<Option<String>, &'static str> {
+    if let Some(flag) = xbased_flag(row) {
+        return Ok(xbased_video(text).map(|video| u8::from(video & flag != 0).to_string()));
+    }
     Ok(match row.format() {
         Format::Qt | Format::Ini => emulator_ini::optional_windows_value(text, &row.section, &row.key)
             .ok_or(READ_ERROR)?.map(str::to_owned),
-        Format::Xml | Format::Yaml | Format::Flat => scalar_range(text, row.format(), &row.section, &row.key)
+        Format::ExactIni => emulator_ini::optional_exact_value(text, &row.section, &row.key)
+            .ok_or(READ_ERROR)?.map(str::to_owned),
+        Format::Space => space_range(text, &row.key)?.map(|range| text[range].to_owned()),
+        Format::Json => Some(text[json_range(text, row).ok_or(READ_ERROR)?].to_owned()),
+        Format::Xml | Format::Yaml | Format::Flat | Format::Plain => scalar_range(text, row.format(), &row.section, &row.key)
             .map(|range| text[range].to_owned()),
         Format::Toml => {
             let doc: DocumentMut = text.trim_start_matches('\u{feff}').parse().map_err(|_| READ_ERROR)?;
@@ -305,26 +502,55 @@ fn typed_value(row: &Definition, raw: &str, previous: Option<&str>) -> String {
 }
 
 fn replace_scalar(text: &mut String, row: &Definition, value: Option<&str>) -> Option<()> {
+    if let Some(flag) = xbased_flag(row) {
+        let on = value.map_or(XBASED_VIDEO & flag != 0, |value| value == "1");
+        let video = xbased_video(text).unwrap_or(XBASED_VIDEO);
+        let video = if on { video | flag } else { video & !flag };
+        let written = format!("0x{video:x}");
+        return set_line(text, Format::Plain, "video", (value.is_some() || video != XBASED_VIDEO).then_some(written.as_str()));
+    }
+    if row.preset == "xbased" && value.is_some() { xbased_mark(text, &row.key)?; }
     match row.format() {
+        Format::ExactIni => match value {
+            Some(value) => emulator_ini::set_or_add(text, &row.section, &row.key, value),
+            None => emulator_ini::clear_exact(text, &row.section, &row.key),
+        },
+        Format::Json => {
+            let range = json_range(text, row)?;
+            let new = value?;
+            if matches!(&text[range.clone()], "true" | "false") != matches!(new, "true" | "false") { return None; }
+            text.replace_range(range, new);
+            (read_raw(text, row).ok()?.as_deref() == Some(new)).then_some(())
+        }
+        Format::Space => {
+            match (space_range(text, &row.key).ok()?, value) {
+                (Some(range), Some(value)) => text.replace_range(range, value),
+                (Some(range), None) => {
+                    let start = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+                    let end = text[range.end..].find('\n').map_or(text.len(), |i| range.end + i + 1);
+                    text.replace_range(start..end, "");
+                }
+                (None, Some(value)) => {
+                    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+                    if !text.is_empty() && !text.ends_with('\n') { text.push_str(newline); }
+                    text.push_str(&format!("{} {value}{newline}", row.key));
+                }
+                (None, None) => {}
+            }
+            Some(())
+        }
         Format::Ini | Format::Qt => match value {
             Some(value) => emulator_ini::set_or_add_windows(text, &row.section, &row.key, value),
             None => emulator_ini::clear_windows(text, &row.section, &row.key),
         },
         Format::Xml => xml_change(text, row, value),
-        Format::Flat | Format::Yaml => {
+        Format::Flat | Format::Plain => {
             if row.format() == Format::Flat && text.lines().any(|line| line.trim_start().starts_with("#include")) { return None; }
-            match (scalar_range(text, row.format(), &row.section, &row.key), value) {
+            set_line(text, row.format(), &row.key, value)
+        }
+        Format::Yaml => {
+            match (scalar_range(text, Format::Yaml, &row.section, &row.key), value) {
                 (Some(range), Some(value)) => text.replace_range(range, value),
-                (Some(range), None) if row.format() == Format::Flat => {
-                    let start = text[..range.start].rfind('\n').map_or(0, |index| index + 1);
-                    let end = text[range.end..].find('\n').map_or(text.len(), |index| range.end + index + 1);
-                    text.replace_range(start..end, "");
-                }
-                (None, Some(value)) if row.format() == Format::Flat => {
-                    if text.lines().any(|line| line.split_once('=').is_some_and(|(key, _)| key.trim() == row.key)) { return None; }
-                    if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
-                    text.push_str(&format!("{} = {value}\n", row.key));
-                }
                 (None, None) => {}
                 _ => return None,
             }
@@ -335,7 +561,7 @@ fn replace_scalar(text: &mut String, row: &Definition, value: Option<&str>) -> O
             let mut doc: DocumentMut = text.trim_start_matches('\u{feff}').parse().ok()?;
             let mut table: &mut dyn TableLike = doc.as_table_mut();
             for part in row.section.split('.').filter(|part| !part.is_empty()) {
-                table = crate::emulator_bios::table_at(table, part).ok()?;
+                table = crate::emulator_bios::table_at(table, part)?;
             }
             if let Some(value) = value {
                 let mut new: Value = value.parse().ok()?;
@@ -384,6 +610,14 @@ pub(crate) struct NativeRow {
     core: Option<&'static str>,
 }
 
+impl NativeRow {
+    /// A setting with no value stored anywhere: the emulator's own default.
+    fn unset(row: &'static Definition) -> Self {
+        Self { id: row.id(), label: &row.label, group: &row.group, options: &row.options, selected: None,
+            effective: row.fallback.clone(), general: false, folder: row.folder, core: row.core.as_deref() }
+    }
+}
+
 /// Andrea, 10 Dec: «Impostazioni dei core». A core's options are listed when its library is installed; its
 /// folder under `config` is made, the way RetroArch makes it, only when an option is saved: a core not started
 /// yet shows its defaults until then.
@@ -406,12 +640,12 @@ fn rows(profile: &Profile, settings: &Settings) -> Result<Vec<NativeRow>, &'stat
     let binary = crate::library::real_path(&profile.executable);
     let binary = Path::new(&binary);
     let root = root(profile, binary).ok_or(UNAVAILABLE)?;
+    follow_profile(profile, binary, settings);
     let mut files = BTreeMap::new();
-    let result: Vec<_> = definitions().iter().filter(|row| row.preset == profile.preset && core_available(&root, row)).filter_map(|row| {
+    let result: Vec<_> = definitions().iter().filter(|row| row.preset == profile.preset && !row.game && core_available(&root, row)).filter_map(|row| {
         let path = root.join(&row.file);
         if core_folder_missing(&root, row) {
-            return Some(NativeRow { id: row.id(), label: &row.label, group: &row.group, options: &row.options, selected: None,
-                effective: row.fallback.clone(), general: false, folder: row.folder, core: row.core.as_deref() });
+            return Some(NativeRow::unset(row));
         }
         let loaded = files.entry(path.clone()).or_insert_with(|| load_config(&path)).as_ref().ok()?;
         let (stored, qt_default) = config_for_row(&path, loaded, row).ok()?;
@@ -431,8 +665,7 @@ fn rows(profile: &Profile, settings: &Settings) -> Result<Vec<NativeRow>, &'stat
 fn general_value(settings: &Settings, profile: &Profile, row: &Definition) -> Option<String> {
     use super::emulator_audio::AudioLayout::{Stereo, Surround51, Surround71};
     if row.group == "Audio" {
-        let layout = super::emulator_audio::selected(settings, profile)?;
-        if !super::emulator_audio::supported(profile).contains(&layout) { return None; }
+        let layout = super::emulator_audio::closest(profile, super::emulator_audio::selected(settings, profile)?)?;
         return Some(match (row.preset.as_str(), row.key.as_str(), layout) {
             ("pcsx2", "ExpansionMode", Stereo) => "Disabled",
             ("pcsx2", "ExpansionMode", Surround51) => "Surround51",
@@ -442,6 +675,8 @@ fn general_value(settings: &Settings, profile: &Profile, row: &Definition) -> Op
             ("rpcs3", "Audio Format", Surround71) => "Surround 7.1",
             ("cemu", "TVChannels", Stereo) => "1",
             ("cemu", "TVChannels", Surround51) => "2",
+            ("xbased", "audio", Stereo) => "stereo",
+            ("xbased", "audio", Surround51) => "5.1",
             _ => return None,
         }.to_owned());
     }
@@ -472,14 +707,8 @@ pub(crate) async fn save_emulator_native_setting(
         if super::managed_binary_running(binary).map_err(|_| WRITE_ERROR)? {
             return Err("Close the emulator before changing its settings");
         }
-        let row = definitions().iter().find(|row| row.preset == profile.preset && row.id() == key).ok_or(WRITE_ERROR)?;
+        let row = definitions().iter().find(|row| row.preset == profile.preset && !row.game && row.id() == key).ok_or(WRITE_ERROR)?;
         if !core_available(&root, row) { return Err(WRITE_ERROR); }
-        if core_folder_missing(&root, row) {
-            let folder = root.join(&row.file);
-            let folder = folder.parent().ok_or(WRITE_ERROR)?;
-            if !root.ancestors().all(rom_discovery::plain_path) { return Err(WRITE_ERROR); }
-            fs::create_dir_all(folder).map_err(|_| WRITE_ERROR)?;
-        }
         if let Some(value) = &value {
             let valid = if row.folder {
                 let folder = Path::new(value);
@@ -490,6 +719,16 @@ pub(crate) async fn save_emulator_native_setting(
             };
             if !valid { return Err(WRITE_ERROR); }
         }
+        if core_folder_missing(&root, row) {
+            let path = root.join(&row.file);
+            let folder = path.parent().ok_or(WRITE_ERROR)?;
+            if !folder.ancestors().filter(|dir| dir.exists()).all(rom_discovery::plain_path) {
+                return Err(WRITE_ERROR);
+            }
+            fs::create_dir_all(folder).map_err(|_| WRITE_ERROR)?;
+        }
+        // The profile's own values land first, so the choice made now is the last one and stays.
+        follow_profile(&profile, binary, &settings);
         change(&root.join(&row.file), row, value.as_deref())?;
         rows(&profile, &settings)
     }).await.map_err(|_| WRITE_ERROR)?.map_err(str::to_owned)
@@ -511,7 +750,7 @@ pub(crate) async fn reset_emulator_native_settings(state: tauri::State<'_, AppSt
             return Err("Close the emulator before changing its settings");
         }
         let mut files = std::collections::BTreeSet::new();
-        for row in definitions().iter().filter(|row| row.preset == profile.preset && !row.folder
+        for row in definitions().iter().filter(|row| row.preset == profile.preset && !row.folder && !row.game
             && core_available(&root, row) && !core_folder_missing(&root, row)) {
             let path = root.join(&row.file);
             let Ok(loaded) = load_config(&path) else { continue; };
@@ -535,6 +774,9 @@ fn change(path: &Path, row: &Definition, value: Option<&str>) -> Result<(), &'st
     let mut loaded = load_config(path)?;
     let (before, before_default) = config_for_row(path, &loaded, row)?;
     let mut updated = loaded.original.clone().unwrap_or_default();
+    if row.preset == "mame" && loaded.original.is_none() && value.is_some() {
+        updated.push_str(&format!("{MAME_HEADER}\r\n"));
+    }
     let qt_default = format!("{}\\default", row.key);
     let id = row.id();
     let mut previous = loaded.edits.remove(&id);
@@ -681,11 +923,58 @@ pub(super) fn apply_aster_defaults(profile: &Profile, binary: &Path) {
     }
 }
 
+/// The rows of xbased each part of the Aster profile decides.
+const XBASED_PROFILE: [(&str, &[&str]); 4] = [
+    ("graphics", &["scale", "upscale", "aniso", "video#20000"]),
+    ("widescreen", &["video#10000", "aspect"]),
+    ("crt", &["crt"]),
+    ("audio", &["audio"]),
+];
+
+/// The keys whose part of the profile differs from the one last seen; all of them the first time.
+fn changed_by_profile(seen: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Vec<&'static str> {
+    XBASED_PROFILE.iter().filter(|(part, _)| seen.get(*part) != now.get(*part)).flat_map(|(_, keys)| keys.iter().copied()).collect()
+}
+
+/// Andrea, 22 Dec: xbased follows the emulation profile (improvement, 16:9, CRT, surround). The last choice wins:
+/// a profile chosen after them takes back the values set by hand in xbased's own settings, and one of those
+/// chosen after the profile stays. A game's own settings are not touched.
+pub(super) fn follow_profile(profile: &Profile, binary: &Path, settings: &Settings) {
+    if profile.preset != "xbased" || !super::profile_has_managed_graphics(profile, settings, None) { return; }
+    let Some(preference) = super::graphics_preference(settings, &profile.id) else { return; };
+    let Some(path) = root(profile, binary).map(|root| root.join("xbased.ini")).filter(|path| path.is_file()) else { return; };
+    let mark = path.with_file_name("xbased.ini.aster-profile.json");
+    if !safe_file(&mark) { return; }
+    let audio = super::emulator_audio::selected(settings, profile).and_then(|layout| super::emulator_audio::closest(profile, layout));
+    let now: BTreeMap<String, String> = [
+        ("graphics", super::xbased_setup::sharpness(preference.graphics).1.to_owned()),
+        ("widescreen", preference.widescreen.to_string()),
+        ("crt", preference.crt.to_string()),
+        ("audio", format!("{audio:?}")),
+    ].into_iter().map(|(part, value)| (part.to_owned(), value)).collect();
+    let Ok(old) = read_firmware_config(&mark, READ_ERROR) else { return; };
+    let seen: BTreeMap<String, String> = old.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+    let keys = changed_by_profile(&seen, &now);
+    // Its own file is being used: the profile is followed as soon as xbased is closed.
+    if keys.is_empty() || super::managed_binary_running(binary).unwrap_or(true) { return; }
+    for row in definitions().iter().filter(|row| row.preset == "xbased" && keys.contains(&row.key.as_str())) {
+        let chosen = load_config(&path).is_ok_and(|loaded| loaded.edits.contains_key(&row.id()));
+        if chosen && change(&path, row, None).is_err() {
+            crate::log::warn("emulator settings: xbased could not follow the emulation profile");
+            return;
+        }
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&now) {
+        let _ = write_emulator_config(&mark, old.as_deref(), &text, WRITE_ERROR);
+    }
+    crate::log::info(&format!("emulator settings: xbased follows the emulation profile ({})", keys.join(", ")));
+}
+
 /// Only entries still present in the native file can supersede an Aster-generated launch option.
 pub(super) fn overrides(profile: &Profile, binary: &Path) -> Overrides {
     let Some(root) = root(profile, binary) else { return Overrides::default(); };
     let mut files = BTreeMap::new();
-    Overrides(definitions().iter().filter(|row| row.preset == profile.preset).filter_map(|row| {
+    Overrides(definitions().iter().filter(|row| row.preset == profile.preset && !row.game).filter_map(|row| {
         let path = root.join(&row.file);
         if !journal(&path).is_file() { return None; }
         let loaded = files.entry(path.clone()).or_insert_with(|| load_config(&path)).as_ref().ok()?;
@@ -696,172 +985,45 @@ pub(super) fn overrides(profile: &Profile, binary: &Path) -> Overrides {
 }
 
 // ───── Settings of one game ─────
-// Andrea, 14 Dec: «Per ogni gioco emulato… una nuova tab… Emulazione… Ogni impostazione in questa pagina si
-// applica solo a questo gioco», where the emulator has a configuration per game. PCSX2, DuckStation and Dolphin
-// read a small ini per game on top of the global one, so a choice is one key written there. RPCS3 reads a custom
-// configuration per game, which Aster already writes before each launch from RPCS3's database
-// (`rpcs3_database::apply`): there the choices are kept beside it and laid over the database's at launch.
-// PPSSPP is left out: its per-game file replaces the global values instead of sitting on top of them.
-const GAME_UNAVAILABLE: &str = "This game cannot have its own emulator settings";
-const GAME_OWN_CONFIG: &str = "This game already has a custom configuration made in RPCS3";
-
-#[derive(Deserialize, Serialize, Default)]
-struct GameChoice {
-    section: String,
-    key: String,
-    raw: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    previous: Option<String>,
-}
-
-#[derive(Deserialize, Serialize, Default)]
-struct GameChoices { values: BTreeMap<String, GameChoice> }
-
-struct GameConfig { path: PathBuf, yaml: bool }
-
-impl GameConfig {
-    fn choices_file(&self) -> PathBuf { crate::rpcs3_database::game_choices_file(&self.path) }
-    fn choices(&self) -> Result<(Option<String>, GameChoices), &'static str> {
-        let text = read_firmware_config(&self.choices_file(), READ_ERROR)?;
-        let choices = text.as_deref().map(serde_json::from_str).transpose().map_err(|_| READ_ERROR)?.unwrap_or_default();
-        Ok((text, choices))
-    }
-}
-
-/// The section a setting has in the game's own file, when the emulator reads it from there.
-fn game_section(row: &Definition) -> Option<String> {
-    if row.folder || row.core.is_some() { return None; }
-    Some(match (row.preset.as_str(), row.file.as_str(), row.section.as_str()) {
-        ("pcsx2", _, "EmuCore/GS" | "EmuCore" | "Framerate" | "SPU2/Output") => row.section.clone(),
-        ("duckstation", _, "GPU" | "Display" | "Main" | "Audio" | "Console" | "BIOS") => row.section.clone(),
-        ("dolphin", "User/Config/Dolphin.ini", "Core" | "DSP") => row.section.clone(),
-        ("dolphin", "User/Config/GFX.ini", section) => format!("Video_{section}"),
-        ("rpcs3", "portable/config/config.yml", _) => row.section.clone(),
-        _ => return None,
-    })
-}
-
-fn game_config(profile: &Profile, root: &Path, rom: &Path) -> Result<GameConfig, &'static str> {
-    let folder = |file: &str| -> Result<PathBuf, &'static str> {
-        let text = read_firmware_config(&root.join(file), READ_ERROR)?.unwrap_or_default();
-        let name = emulator_ini::value(&text, "Folders", "GameSettings").map(str::trim).filter(|name| !name.is_empty())
-            .unwrap_or("gamesettings").to_owned();
-        Ok(root.join(name))
-    };
-    let (path, yaml) = match profile.preset.as_str() {
-        "pcsx2" => {
-            let (serial, crc) = crate::rom_signatures::verified_pcsx2_identity(rom).ok_or(GAME_UNAVAILABLE)?;
-            let folder = folder("inis/PCSX2.ini")?;
-            let path = folder.join(format!("{serial}_{crc:08X}.ini"));
-            let older = folder.join(format!("{crc:08X}.ini"));
-            (if !path.exists() && older.is_file() { older } else { path }, false)
-        }
-        "duckstation" => {
-            let serial = crate::rom_signatures::verified_ps1_disc_id(rom).ok_or(GAME_UNAVAILABLE)?;
-            (folder("settings.ini")?.join(format!("{serial}.ini")), false)
-        }
-        "dolphin" => {
-            let (id, revision) = crate::rom_signatures::verified_dolphin_disc(rom).ok_or(GAME_UNAVAILABLE)?;
-            (root.join("User/GameSettings").join(format!("{id}r{revision}.ini")), false)
-        }
-        "rpcs3" => {
-            let serial = crate::rpcs3_database::serial(rom).ok_or(GAME_UNAVAILABLE)?;
-            (root.join("portable/config/custom_configs").join(format!("config_{serial}.yml")), true)
-        }
-        _ => return Err(GAME_UNAVAILABLE),
-    };
-    let plain = path.ancestors().skip(1).filter(|folder| folder.exists()).all(rom_discovery::plain_path);
-    let file = match fs::symlink_metadata(&path) {
-        Ok(meta) => meta.is_file() && rom_discovery::plain_path(&path),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    };
-    if !plain || !file { return Err(GAME_UNAVAILABLE); }
-    if yaml && read_firmware_config(&path, READ_ERROR)?.is_some_and(|text| !text.starts_with(crate::rpcs3_database::MARK)) {
-        return Err(GAME_OWN_CONFIG);
-    }
-    Ok(GameConfig { path, yaml })
-}
-
-fn game_rows(profile: &Profile, settings: &Settings, rom: &Path) -> Result<Vec<NativeRow>, &'static str> {
-    let binary = crate::library::real_path(&profile.executable);
-    let root = root(profile, Path::new(&binary)).ok_or(UNAVAILABLE)?;
-    let config = game_config(profile, &root, rom)?;
-    let (_, choices) = config.choices()?;
-    let text = if config.yaml { None } else { read_firmware_config(&config.path, READ_ERROR)? };
-    let result: Vec<_> = rows(profile, settings)?.into_iter().filter_map(|mut native| {
-        let row = definitions().iter().find(|row| row.preset == profile.preset && row.id() == native.id)?;
-        let section = game_section(row)?;
-        let stored = text.as_deref().and_then(|text| emulator_ini::optional_windows_value(text, &section, &row.key).flatten())
-            .map(display);
-        native.selected = choices.values.get(&native.id).map(|choice| display(&choice.raw))
-            .filter(|value| config.yaml || stored.as_ref() == Some(value));
-        // A value the player wrote in the emulator's own per-game page is shown as what the game uses.
-        if let Some(value) = native.selected.clone().or(stored) { native.effective = value; }
-        native.general = false;
-        Some(native)
-    }).collect();
-    if result.is_empty() { return Err(GAME_UNAVAILABLE); }
-    Ok(result)
-}
-
-fn game_change(profile: &Profile, root: &Path, rom: &Path, key: &str, value: Option<&str>) -> Result<(), &'static str> {
-    let config = game_config(profile, root, rom)?;
-    let row = definitions().iter().find(|row| row.preset == profile.preset && row.id() == key).ok_or(WRITE_ERROR)?;
-    let section = game_section(row).ok_or(WRITE_ERROR)?;
-    if value.is_some_and(|value| !row.options.iter().any(|(id, _)| id == value)) { return Err(WRITE_ERROR); }
-    let (stored, mut choices) = config.choices()?;
-    let folder = config.path.parent().ok_or(WRITE_ERROR)?;
-    if !folder.exists() { fs::create_dir_all(folder).map_err(|_| WRITE_ERROR)?; }
-    if !folder.is_dir() || !rom_discovery::plain_path(folder) { return Err(WRITE_ERROR); }
-    let old = choices.values.remove(key);
-    if config.yaml {
-        if let Some(value) = value {
-            choices.values.insert(key.to_owned(), GameChoice { section, key: row.key.clone(), raw: value.to_owned(), previous: None });
-        }
-    } else {
-        let original = read_firmware_config(&config.path, READ_ERROR)?;
-        let mut text = original.clone().unwrap_or_default();
-        let current = emulator_ini::optional_windows_value(&text, &section, &row.key).ok_or(READ_ERROR)?.map(str::to_owned);
-        let owned = old.as_ref().is_some_and(|choice| current.as_deref().is_some_and(|value| display(value) == display(&choice.raw)));
-        let before = if owned { old.and_then(|choice| choice.previous) } else { current.clone() };
-        match value {
-            Some(value) => {
-                emulator_ini::set_or_add_windows(&mut text, &section, &row.key, value).ok_or(WRITE_ERROR)?;
-                choices.values.insert(key.to_owned(), GameChoice { section, key: row.key.clone(), raw: value.to_owned(), previous: before });
-            }
-            // A value changed since inside the emulator is the player's: it stays.
-            None if owned => match before {
-                Some(before) => emulator_ini::set_or_add_windows(&mut text, &section, &row.key, &before),
-                None => emulator_ini::clear_windows(&mut text, &section, &row.key),
-            }.ok_or(WRITE_ERROR)?,
-            None => {}
-        }
-        write_emulator_config(&config.path, original.as_deref(), &text, WRITE_ERROR)?;
-    }
-    let next = serde_json::to_string_pretty(&choices).map_err(|_| WRITE_ERROR)?;
-    write_emulator_config(&config.choices_file(), stored.as_deref(), &next, WRITE_ERROR)?;
-    Ok(())
-}
-
+// How each emulator takes them is in `emulator_game_settings.rs`; the page and its controls are the same.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GameSettings { profile: String, rows: Vec<NativeRow> }
 
-fn game_subject(state: &AppState, game: &str) -> Result<(Profile, Settings, PathBuf), &'static str> {
+struct GameSubject { profile: Profile, settings: Settings, rom: PathBuf, vita_title: Option<String> }
+
+fn game_subject(state: &AppState, game: &str) -> Result<GameSubject, &'static str> {
+    const UNKNOWN: &str = "This game cannot have its own emulator settings";
     let user = state.user.lock().unwrap();
-    let title = super::emulated_title(&user, game).ok_or(GAME_UNAVAILABLE)?;
+    let title = super::emulated_title(&user, game).ok_or(UNKNOWN)?;
     let profiles = saved_profiles(&user.settings);
-    let profile = super::game_profile(title, &profiles).ok_or(GAME_UNAVAILABLE)?.clone();
-    let rom = PathBuf::from(title.rom_path.as_ref().ok_or(GAME_UNAVAILABLE)?);
-    Ok((profile, user.settings.clone(), rom))
+    let profile = super::game_profile(title, &profiles).ok_or(UNKNOWN)?.clone();
+    let vita_title = (profile.preset == "vita3k").then(|| crate::vita3k_launch::stored_title(&title.args)).flatten().map(str::to_owned);
+    let rom = PathBuf::from(title.rom_path.as_ref().ok_or(UNKNOWN)?);
+    Ok(GameSubject { profile, settings: user.settings.clone(), rom, vita_title })
+}
+
+fn game_page(game: GameSubject, change: Option<(Option<String>, Option<String>)>) -> Result<GameSettings, &'static str> {
+    let binary = crate::library::real_path(&game.profile.executable);
+    let subject = game_settings::Subject { profile: &game.profile, binary: Path::new(&binary), rom: &game.rom, vita_title: game.vita_title.as_deref() };
+    let kept = game_settings::kept_folder();
+    if let Some((key, value)) = change {
+        if super::managed_binary_running(subject.binary).map_err(|_| WRITE_ERROR)? {
+            return Err("Close the emulator before changing its settings");
+        }
+        game_settings::save(&subject, &kept, key.as_deref(), value.as_deref())?;
+        if key.is_none() { crate::log::info(&format!("emulator settings: the game's own {} settings removed", game.profile.preset)); }
+    }
+    let rows = game_settings::rows(&subject, &game.settings, &kept)?;
+    Ok(GameSettings { rows, profile: game.profile.id })
 }
 
 #[tauri::command]
 pub(crate) async fn emulator_game_settings(state: tauri::State<'_, AppState>, game: String) -> Result<GameSettings, String> {
-    let (profile, settings, rom) = game_subject(&state, &game)?;
+    let game = game_subject(&state, &game)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _lock = CONFIGURATION.lock().map_err(|_| READ_ERROR)?;
-        Ok(GameSettings { rows: game_rows(&profile, &settings, &rom)?, profile: profile.id })
+        game_page(game, None)
     }).await.map_err(|_| READ_ERROR)?.map_err(str::to_owned)
 }
 
@@ -871,27 +1033,12 @@ pub(crate) async fn emulator_game_settings(state: tauri::State<'_, AppState>, ga
 pub(crate) async fn save_emulator_game_setting(
     state: tauri::State<'_, AppState>, game: String, key: Option<String>, value: Option<String>,
 ) -> Result<GameSettings, String> {
-    let (profile, settings, rom) = game_subject(&state, &game)?;
+    let game = game_subject(&state, &game)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _lock = CONFIGURATION.lock().map_err(|_| WRITE_ERROR)?;
-        let binary = crate::library::real_path(&profile.executable);
-        let binary = Path::new(&binary);
-        let root = root(&profile, binary).ok_or(UNAVAILABLE)?;
-        if super::managed_binary_running(binary).map_err(|_| WRITE_ERROR)? {
-            return Err("Close the emulator before changing its settings");
-        }
-        match key {
-            Some(key) => game_change(&profile, &root, &rom, &key, value.as_deref())?,
-            None => {
-                let (_, choices) = game_config(&profile, &root, &rom)?.choices()?;
-                for key in choices.values.keys() { game_change(&profile, &root, &rom, key, None)?; }
-                crate::log::info(&format!("emulator settings: the game's own {} settings removed", profile.preset));
-            }
-        }
-        Ok(GameSettings { rows: game_rows(&profile, &settings, &rom)?, profile: profile.id })
+        game_page(game, Some((key, value)))
     }).await.map_err(|_| WRITE_ERROR)?.map_err(str::to_owned)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -912,7 +1059,50 @@ mod tests {
             assert!(row.aster.as_ref().is_none_or(|wanted| row.options.iter().any(|(id, _)| id == wanted)), "{}", row.id());
             assert!(Path::new(&row.file).components().all(|part| matches!(part, std::path::Component::Normal(_))));
         }
-        assert_eq!(presets.len(), 13);
+        for emulator in super::super::DETECTABLE {
+            assert!(presets.iter().any(|name| name.as_str() == emulator.id), "{}", emulator.id);
+        }
+    }
+
+    #[test]
+    fn standalone_preferences_round_trip_in_native_files() {
+        let root = std::env::temp_dir().join(format!("aster-native-files-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        for (preset, key, initial, changed) in [
+            ("mame", "waitvsync", "waitvsync   0\r\nvideo bgfx\r\n", "1"),
+            ("mednafen", "sound.volume", "sound.volume 77\n; preserve\n", "65"),
+            ("mgba", "audioSync", "[ports.qt]\naudioSync=1\n", "0"),
+            ("mesen", "MasterVolume", r#"{"Audio":{"MasterVolume":77},"Video":{}}"#, "20"),
+            ("mupen64plus", "OnScreenDisplay", "[Core]\nOnScreenDisplay = True\n", "False"),
+            ("melonds", "Filter", "[Screen]\nFilter = true # keep\n", "false"),
+            ("snes9x", "FrameRate", "[Display]\nFrameRate = OFF # test\n", "ON"),
+        ] {
+            let definition = row(preset, key);
+            let path = root.join(&definition.file);
+            fs::write(&path, initial).unwrap();
+            change(&path, definition, Some(changed)).unwrap();
+            let saved = load_config(&path).unwrap();
+            let (current, _) = config_for_row(&path, &saved, definition).unwrap();
+            assert_eq!(current.as_deref(), Some(changed), "{preset}");
+            assert!(active(&saved.edits, definition, current.as_deref()).is_some());
+            change(&path, definition, None).unwrap();
+            assert_eq!(fs::read_to_string(path).unwrap(), initial, "{preset}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_preferences_do_not_guess_duplicate_keys_or_override_mame_video() {
+        assert!(space_range("sound 1\nsound 0\n", "sound").is_err());
+        assert!(json_range(r#"{"Audio":{"MasterVolume":0,"MasterVolume":40}}"#, row("mesen", "MasterVolume")).is_none());
+        let dir = std::env::temp_dir().join(format!("aster-native-mame-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("mame.ini");
+        change(&path, row("mame", "keepaspect"), Some("0")).unwrap();
+        assert!(mame_preferences_only(&path));
+        fs::write(&path, format!("{MAME_HEADER}\nkeepaspect 0\nvideo gdi\n")).unwrap();
+        assert!(!mame_preferences_only(&path));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -921,7 +1111,18 @@ mod tests {
             ("pcsx2", "upscale_multiplier", "[EmuCore/GS]\r\nupscale_multiplier=1\r\nRenderer=12\r\n", "3", "Renderer=12"),
             ("eden", "resolution_setup", "[Renderer]\nresolution_setup=2\nOther=6\n", "3", "Other=6"),
             ("retroarch", "video_smooth", "video_smooth = \"false\"\nvideo_driver = \"vulkan\"\n", "true", "video_driver = \"vulkan\""),
-            ("xemu", "aspect_ratio", "[display.ui]\naspect_ratio = 'auto' # keep\nother = 3\n", "16x9", "other = 3"),
+            ("mame", "keepaspect", "keepaspect   1    # keep\nvideo auto\n", "0", "    # keep\nvideo auto"),
+            ("mednafen", "sound.volume", "sound.volume 100\r\nsound 1\r\n", "65", "sound 1"),
+            ("mgba", "audioSync", "[ports.qt]\naudioSync=1\n[ports.sdl]\naudioSync=1\n", "0", "[ports.sdl]\naudioSync=1"),
+            ("mesen", "MasterVolume", r#"{"Audio":{"MasterVolume":95},"Video":{"Brightness":2}}"#, "20", r#""Brightness":2"#),
+            ("mupen64plus", "OnScreenDisplay", "[Core]\nOnScreenDisplay = True\nVersion = 1.01\n", "False", "Version = 1.01"),
+            ("melonds", "Filter", "[Screen]\nFilter = true # keep\n", "false", "# keep"),
+            ("snes9x", "Stretch:IntegerScaling", "[Display\\Win]\nStretch:IntegerScaling = FALSE # keep\n", "TRUE", "# keep"),
+            ("retroarch", "dosbox_pure_mouse_speed_factor", "dosbox_pure_mouse_speed_factor = \"1.0\"\n# keep\n", "1.5", "# keep"),
+            ("retroarch", "scummvm_analog_deadzone", "scummvm_analog_deadzone = \"15\"\n# keep\n", "20", "# keep"),
+            ("retroarch", "fbneo-hiscores", "fbneo-hiscores = \"enabled\"\n# keep\n", "disabled", "# keep"),
+            ("retroarch", "genesis_plus_gx_cd_latency", "genesis_plus_gx_cd_latency = \"enabled\"\n# keep\n", "disabled", "# keep"),
+            ("xbased", "aspect", "# keep\naspect=auto\nscale=2\n", "16:9", "scale=2"),
             ("rpcs3", "Resolution Scale", "Video:\n  Resolution Scale: 100 # keep\nAudio:\n  Other: 5\n", "200", "Other: 5"),
             ("cemu", "FPS", "<content><Graphic/><Audio><TVVolume>20</TVVolume></Audio></content>", "true", "<TVVolume>20</TVVolume>"),
         ] {
@@ -948,6 +1149,38 @@ mod tests {
         assert!(pending_defaults(&[row], text, &chosen, &none).is_empty());
         let given: BTreeMap<_, _> = [(row.id(), "false".to_owned())].into();
         assert!(pending_defaults(&[row], text, &Edits::new(), &given).is_empty());
+    }
+
+    #[test]
+    fn xbased_video_flags_are_separate_settings_of_one_value() {
+        let (wide, hd, interlaced) = (row("xbased", "video#10000"), row("xbased", "video#20000"), row("xbased", "video#40000"));
+        let before = "# mine\ngamedir=D:\\Xbox\nscale=2\n";
+        let mut text = before.to_owned();
+        assert_eq!(read_raw(&text, wide).unwrap(), None);
+        replace_scalar(&mut text, wide, Some("1")).unwrap();
+        replace_scalar(&mut text, hd, Some("1")).unwrap();
+        assert_eq!(text, format!("{before}video=0xb0000\n"));
+        replace_scalar(&mut text, interlaced, Some("1")).unwrap();
+        assert_eq!(read_raw(&text, interlaced).unwrap().as_deref(), Some("1"));
+        assert_eq!(read_raw(&text, wide).unwrap().as_deref(), Some("1"));
+        for row in [wide, hd, interlaced] { replace_scalar(&mut text, row, None).unwrap(); }
+        assert_eq!(text, before);
+        // Without the mark xbased would drop the choice at its next start.
+        replace_scalar(&mut text, row("xbased", "shaders"), Some("async")).unwrap();
+        assert_eq!(text, format!("{before}shaders.reset=6\nshaders=async\n"));
+    }
+
+    #[test]
+    fn a_new_profile_takes_back_only_what_it_decides() {
+        let part = |crt: &str, audio: &str| -> BTreeMap<String, String> {
+            [("graphics", "8"), ("widescreen", "true"), ("crt", crt), ("audio", audio)]
+                .into_iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect()
+        };
+        assert_eq!(changed_by_profile(&BTreeMap::new(), &part("false", "a")).len(), 8);
+        assert_eq!(changed_by_profile(&part("false", "a"), &part("true", "a")), ["crt"]);
+        assert_eq!(changed_by_profile(&part("false", "a"), &part("false", "b")), ["audio"]);
+        assert!(changed_by_profile(&part("false", "a"), &part("false", "a")).is_empty());
+        for (_, keys) in XBASED_PROFILE { for key in keys { row("xbased", key); } }
     }
 
     #[test]

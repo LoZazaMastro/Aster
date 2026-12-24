@@ -1,10 +1,17 @@
 use tauri::AppHandle;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering as AtomicOrdering};
 
+#[cfg(windows)]
+#[path = "guide_steam.rs"]
+mod steam_home;
 #[path = "guide_gesture.rs"]
 mod guide_gesture;
 #[path = "guide_pad_state.rs"]
 mod guide_pad_state;
+#[cfg(windows)]
+#[path = "steam_controller.rs"]
+#[allow(dead_code)] // Not started since 21 Dec: the Steam Controller is not supported (see the SDL hints below).
+mod steam_controller;
 #[cfg(any(windows, test))]
 #[path = "guide_call.rs"]
 mod guide_call;
@@ -13,13 +20,23 @@ static PAD_KIND: AtomicU8 = AtomicU8::new(0);
 static PAD_CONNECTED: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static INPUT_AVAILABLE: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static HOME_SHORTCUT: AtomicU8 = AtomicU8::new(0);
 
 #[tauri::command]
-pub(crate) fn guide_set_input_available(webview: tauri::Webview, available: bool) {
+pub(crate) fn guide_set_input_available(webview: tauri::Webview, available: bool, home_shortcut: Option<u8>) {
     #[cfg(windows)]
-    if webview.label() == "main" { INPUT_AVAILABLE.store(available, AtomicOrdering::Release); }
+    if webview.label() == "main" {
+        HOME_SHORTCUT.store(home_shortcut.unwrap_or(0), AtomicOrdering::Release);
+        INPUT_AVAILABLE.store(available, AtomicOrdering::Release);
+    }
     #[cfg(not(windows))]
-    let _ = (webview, available);
+    let _ = (webview, available, home_shortcut);
+}
+
+#[cfg(windows)]
+pub(crate) fn start_in_home_shortcut() -> bool {
+    matches!(HOME_SHORTCUT.load(AtomicOrdering::Acquire), 1 | 4 | 5)
 }
 
 #[cfg(windows)]
@@ -29,7 +46,17 @@ fn input_available() -> bool {
 #[cfg(windows)]
 static SDL_PAD_CONNECTED: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
+static STEAM_CONTROLLER: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+pub(crate) fn steam_controller_connected() -> bool {
+    STEAM_CONTROLLER.load(AtomicOrdering::Acquire)
+}
+#[cfg(windows)]
 static PHYSICAL_DUALSENSE: AtomicBool = AtomicBool::new(false);
+/// The connected DualSense is on Bluetooth: some games read it only on the cable.
+#[cfg(windows)]
+static DUALSENSE_WIRELESS: AtomicBool = AtomicBool::new(false);
+static XBOX_BRIDGE_PAD: AtomicBool = AtomicBool::new(false);
 
 /// Andrea, 14 Dec: the DualSense light bar follows Aster's accent colour, in Aster only. `0x01RRGGBB`; 0 = none yet.
 static PAD_LIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -178,8 +205,18 @@ pub(crate) fn sdl_pad_connected() -> bool {
 }
 
 #[cfg(windows)]
+pub(crate) fn xbox_bridge_pad_connected() -> bool {
+    XBOX_BRIDGE_PAD.load(AtomicOrdering::Acquire)
+}
+
+#[cfg(windows)]
 pub(crate) fn physical_dualsense_connected() -> bool {
     PHYSICAL_DUALSENSE.load(AtomicOrdering::Acquire)
+}
+
+#[cfg(windows)]
+pub(crate) fn dualsense_wireless() -> bool {
+    DUALSENSE_WIRELESS.load(AtomicOrdering::Acquire)
 }
 
 #[cfg(windows)]
@@ -257,6 +294,7 @@ mod native {
     use crate::external_keyboard::{self, KeyboardPad, Origin};
     use crate::pad_battery::{live_power, sdl_power, xinput_slot, BatteryReader};
     use super::guide_call::{Action as CallAction, Buttons as CallButtons, CallInput, Target as CallTarget};
+    use super::guide_gesture::PanelPress;
     use super::guide_pad_state::{active_press, PadEdges, PadIdentity, PadState};
     use tauri::{AppHandle, Emitter, Manager};
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -293,56 +331,65 @@ mod native {
         }
     }
 
-    /// What the pad did while the Control Center was open: each press with the program in front (up to 500 per opening), then a summary when it closes.
-    #[derive(Default)]
-    struct PanelInputLog { since: Option<Instant>, last: u32, presses: u32, elsewhere: u32, logged: u32, game: String }
-
-    fn pid_exe(pid: u32) -> String {
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-        if pid == std::process::id() { return "Aster".into(); }
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if handle.is_null() { return format!("pid {pid}"); }
-        let path = crate::launcher::exe_from_handle(handle);
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
-        path.and_then(|path| std::path::Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| format!("pid {pid}"))
+    /// Andrea, 21 Dec (Deathloop from Epic): with the game in front the pad kept switching between the
+    /// game and Aster's navigation for seconds at a time while the game changed display mode, and the
+    /// game lost its input meanwhile (the Xbox pad Aster shows it was parked at rest). Its window can
+    /// fail the renderer checks for a moment (busy, resized, recreated) while its own process still
+    /// has the front. A window of the same running game therefore keeps the pad, until another program
+    /// or Aster's Control Center takes the front. The game's own setup window or dialog still gets
+    /// Aster's controls, as before.
+    fn held_game(previous: Option<crate::audio_devices::GameProcess>, sampled: Option<crate::audio_devices::GameProcess>,
+        sampling: bool, front_pid: u32, alive: impl FnOnce(crate::audio_devices::GameProcess) -> bool,
+        front_is_prompt: impl FnOnce() -> bool) -> Option<crate::audio_devices::GameProcess> {
+        if sampled.is_some() || !sampling { return sampled; }
+        // While a display mode changes, Windows can report no window in front for seconds: still the game's.
+        let game = previous.filter(|game| game.pid != 0 && (game.pid == front_pid || front_pid == 0))?;
+        (alive(game) && !front_is_prompt()).then_some(game)
     }
 
-    fn button_name(button: u32) -> String {
-        ["A", "B", "X", "Y", "View", "Home", "Menu", "left stick", "right stick", "LB", "RB", "up", "down", "left", "right"]
-            .get(button as usize).map_or_else(|| format!("button {button}"), |name| (*name).to_owned())
+    /// The game to remember for the next check: the confirmed one, or the last one while nothing or Aster
+    /// itself is in front and it still runs. Another program in front makes Aster forget it.
+    fn remembered_game(previous: Option<crate::audio_devices::GameProcess>, current: Option<crate::audio_devices::GameProcess>,
+        front_pid: u32, own: u32, alive: impl FnOnce(crate::audio_devices::GameProcess) -> bool) -> Option<crate::audio_devices::GameProcess> {
+        current.or_else(|| previous.filter(|game| (front_pid == 0 || front_pid == own || front_pid == game.pid) && alive(*game)))
     }
 
-    impl PanelInputLog {
-        fn open(&self) -> bool { self.since.is_some() }
+    #[test]
+    fn a_game_is_remembered_until_another_program_takes_the_front() {
+        use crate::audio_devices::GameProcess;
+        let game = GameProcess { pid: 40, created: 7 };
+        assert!(remembered_game(Some(game), None, 0, 9, |_| true) == Some(game));
+        assert!(remembered_game(Some(game), None, 9, 9, |_| true) == Some(game));
+        assert!(remembered_game(Some(game), None, 40, 9, |_| true) == Some(game));
+        assert!(remembered_game(Some(game), None, 41, 9, |_| true).is_none());
+        assert!(remembered_game(Some(game), None, 0, 9, |_| false).is_none());
+        assert!(remembered_game(None, Some(game), 41, 9, |_| false) == Some(game));
+    }
 
-        fn sample(&mut self, now: Instant, panel_open: bool, buttons: u32, foreground: HWND) {
-            let pid = window_pid(foreground);
-            let Some(since) = self.since else {
-                // What was in front when the panel was asked for is the game being played.
-                self.game = PRESENTATION.lock().ok().and_then(|state| state.map(|request| request.previous_pid)).map(pid_exe).unwrap_or_else(|| pid_exe(pid));
-                *self = Self { since: Some(now), last: buttons, game: std::mem::take(&mut self.game), ..Self::default() };
-                crate::log::panel_input(&format!("Control Center input: opened over {}, in front now: {}", self.game, pid_exe(pid)));
-                return;
-            };
-            if !panel_open {
-                crate::log::panel_input(&format!("Control Center input: closed after {} ms, {} presses, {} of them with another program in front",
-                    now.duration_since(since).as_millis(), self.presses, self.elsewhere));
-                *self = Self::default();
-                return;
-            }
-            let fresh = buttons & !self.last;
-            self.last = buttons;
-            for button in (0..32).filter(|button| fresh & (1 << button) != 0) {
-                self.presses += 1;
-                let in_front = pid_exe(pid);
-                if pid != std::process::id() { self.elsewhere += 1; }
-                if self.logged < 500 {
-                    self.logged += 1;
-                    crate::log::panel_input(&format!("Control Center input: {} pressed, in front: {in_front}, game behind: {}", button_name(button), self.game));
-                }
-            }
-        }
+    #[test]
+    fn a_game_keeps_the_pad_while_its_own_process_is_in_front() {
+        use crate::audio_devices::GameProcess;
+        let game = GameProcess { pid: 40, created: 7 };
+        let other = GameProcess { pid: 41, created: 9 };
+        // A confirmed renderer is used as it is.
+        assert!(held_game(None, Some(game), true, 40, |_| true, || false) == Some(game));
+        assert!(held_game(Some(other), Some(game), true, 40, |_| true, || false) == Some(game));
+        // The same game's process in front keeps gameplay through a missed check.
+        assert!(held_game(Some(game), None, true, 40, |_| true, || false) == Some(game));
+        // No window in front at all, during a change of display mode.
+        assert!(held_game(Some(game), None, true, 0, |_| true, || false) == Some(game));
+        assert!(held_game(Some(game), None, true, 0, |_| false, || false).is_none());
+        // Never another program, Aster itself, a process that ended or a reused pid.
+        assert!(held_game(Some(game), None, true, 41, |_| true, || false).is_none());
+        assert!(held_game(Some(game), None, true, std::process::id(), |_| true, || false).is_none());
+        assert!(held_game(Some(game), None, true, 40, |_| false, || false).is_none());
+        // The Control Center, a Steam prompt or no pad stop the hold at once.
+        assert!(held_game(Some(game), None, false, 40, |_| true, || false).is_none());
+        // The game's own setup window or dialog goes back to Aster's controls.
+        assert!(held_game(Some(game), None, true, 40, |_| true, || true).is_none());
+        // Nothing was confirmed before: nothing to hold.
+        assert!(held_game(None, None, true, 40, |_| true, || false).is_none());
+        assert!(held_game(Some(GameProcess { pid: 0, created: 0 }), None, true, 0, |_| true, || false).is_none());
     }
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -386,6 +433,8 @@ mod native {
         id: u32,
         previous: isize,
         previous_pid: u32,
+        steam_origin: Option<HomeOrigin>,
+        closing_guide: Option<PanelPress>,
         login: Option<LoginSurface>,
         dashboard: bool,
         asked: Instant,
@@ -400,7 +449,10 @@ mod native {
         original_aspect: Option<f64>,
         selected_original: bool,
         releasing_dashboard: bool,
+        dashboard_recalled: bool,
         activation: Option<(Instant, u32)>,
+        launch_input: Option<u32>,
+        launch_serial: Option<u64>,
         phase: Phase,
     }
 
@@ -424,12 +476,32 @@ mod native {
         executable.rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case("flycast.exe"))
     }
 
-    fn freeze_under_panel(window: HWND) {
+    /// Every game rests under the panel (panel_hold.rs). One still starting is left to load.
+    fn freeze_under_panel(app: &AppHandle, p: &Presentation) {
+        let window = p.previous as HWND;
+        let game = p.game.or_else(|| (crate::launcher::foreground_is_tracked_game(window) && !hosted_target(*p))
+            .then_some(()).and(p.previous_creation).map(|created| crate::audio_devices::GameProcess { pid: p.previous_pid, created }));
+        if p.launch_serial.is_some() {
+            if game.is_some() { crate::log::info("Control Center: the game is still starting, it is not stopped"); }
+            return;
+        }
+        if let Some(game) = game.filter(|_| !crate::app_controller::process_elevated(p.previous_pid)) {
+            return crate::panel_hold::hold(app, window, game.pid, game.created);
+        }
+        freeze_known(window, game.is_some());
+    }
+
+    fn freeze_known(window: HWND, game: bool) {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW};
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(window, &mut pid) };
         if pid == 0 || pid == std::process::id() || FROZEN.load(std::sync::atomic::Ordering::Acquire) != 0 { return; }
+        // A game running as administrator is out of Aster's reach: the setup's helper holds it (setup_pad.rs).
+        if crate::app_controller::process_elevated(pid) {
+            if game { crate::setup_pad::hold_game(pid); }
+            return;
+        }
         unsafe {
             let process = OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if process.is_null() { return; }
@@ -444,9 +516,15 @@ mod native {
         }
     }
 
-    pub(super) fn thaw_under_panel() {
+    pub(super) fn thaw_under_panel(window: HWND) {
+        crate::panel_hold::release_before_return(window);
+        thaw_known();
+    }
+
+    fn thaw_known() {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::OpenProcess;
+        crate::setup_pad::release_game();
         let pid = FROZEN.swap(0, std::sync::atomic::Ordering::AcqRel);
         if pid == 0 { return; }
         unsafe {
@@ -458,6 +536,179 @@ mod native {
         }
     }
     static NEXT_ID: AtomicU32 = AtomicU32::new(0);
+    // Read on the UI thread, where promotion from popup to dashboard also runs.
+    pub(crate) fn main_panel_topmost(main: isize) -> Option<bool> {
+        match *PRESENTATION.lock().unwrap_or_else(|e| e.into_inner()) {
+            None => Some(false),
+            Some(p) if p.phase == Phase::Waiting => None,
+            Some(p) => Some(!p.detached && p.surface == main),
+        }
+    }
+
+    fn launch_panel_host(p: &Presentation, main: isize) -> bool {
+        p.phase == Phase::Visible && !p.releasing_dashboard && p.login.is_none()
+            && p.launch_input.is_some() && p.surface != 0
+            && if p.detached { p.surface != main && p.launch_serial.is_some() && !p.dashboard }
+               else { p.surface == main }
+    }
+
+    fn popup_awaits_renderer(p: &Presentation, main: isize, serial: Option<u64>) -> bool {
+        p.detached && launch_panel_host(p, main) && p.launch_serial == serial
+            && p.previous == main && p.game.is_none()
+    }
+
+    // Foreground negotiation may block through a display change. Start the
+    // recovery window at the first confirmed transfer, never on a retry.
+    fn renderer_activation(before: Presentation, confirmed: Instant, input: u32) -> (Instant, u32) {
+        let start = if before.game.is_none() { confirmed }
+            else { before.activation.map_or(confirmed, |(at, _)| at) };
+        (start, input)
+    }
+
+    // One popup can survive a launch: its return target changes from the
+    // launcher to the verified renderer without changing its ticket or HWND.
+    fn same_blur_target(before: Presentation, current: Presentation) -> bool {
+        current.id == before.id && current.surface == before.surface && current.detached
+            && current.phase == Phase::Visible && !current.releasing_dashboard
+            && current.previous == before.previous && current.previous_pid == before.previous_pid
+            && current.previous_creation == before.previous_creation && current.game == before.game
+            && current.activation.map(|v| v.0) == before.activation.map(|v| v.0)
+    }
+
+    // Some games reactivate their renderer while resizing their startup window.
+    // The deadline belongs to the first handoff and never restarts on a retry.
+    fn renderer_reactivated(p: &Presentation, front: isize, serial: Option<u64>,
+        input: Option<u32>, now: Instant) -> bool {
+        front != 0 && front == p.previous && p.game.is_some() && p.detached
+            && serial.is_some() && p.launch_serial == serial && launch_panel_host(p, p.previous)
+            && p.activation.is_some_and(|(at, tick)| {
+                now.saturating_duration_since(at) < Duration::from_millis(800) && Some(tick) == input
+            })
+    }
+
+    // Promoting a popup can race the first renderer activation. Only the
+    // normal launch watcher may identify that game and take focus back.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(super) enum Promotion {
+        Ready,
+        Wait { surface: isize, serial: u64 },
+        Cancel,
+    }
+
+    fn promotion_step(current: Option<Presentation>, ticket: u32, main: isize, front: isize,
+        active: Option<u64>, previous: Promotion, elapsed: Duration) -> Promotion {
+        let pending = matches!(previous, Promotion::Wait { .. });
+        let Some(p) = current.filter(|p| p.id == ticket && p.detached && launch_panel_host(p, main))
+            else { return if pending { Promotion::Cancel } else { Promotion::Ready }; };
+        let Some(serial) = active.filter(|&s| p.launch_serial == Some(s))
+            else { return if pending { Promotion::Cancel } else { Promotion::Ready }; };
+        let waiting = Promotion::Wait { surface: p.surface, serial };
+        if pending && (previous != waiting || elapsed >= Duration::from_secs(1)) {
+            return Promotion::Cancel;
+        }
+        if front == p.surface || front == main { return Promotion::Ready; }
+        if pending || popup_awaits_renderer(&p, main, active) { waiting } else { Promotion::Ready }
+    }
+
+    pub(super) fn check_promotion(app: &AppHandle, ticket: u32, previous: Promotion, elapsed: Duration) -> Promotion {
+        let current = *PRESENTATION.lock().unwrap();
+        if previous == Promotion::Ready && !current.is_some_and(|p| p.id == ticket && p.detached && p.launch_serial.is_some()) {
+            return Promotion::Ready;
+        }
+        let Some(main) = app.get_window("main").and_then(|w| w.hwnd().ok()) else { return Promotion::Cancel };
+        promotion_step(current, ticket, main.0 as isize, unsafe { GetForegroundWindow() } as isize,
+            crate::launch_curtain::panel_launch(), previous, elapsed)
+    }
+
+    fn launch_panel_claim(p: &Presentation, main: isize, serial: u64, ticket: u32,
+        front: isize, renderer: Option<crate::audio_devices::GameProcess>) -> bool {
+        p.id == ticket && launch_panel_host(p, main)
+            && p.launch_serial.is_none_or(|bound| bound == serial)
+            && (!p.detached || renderer.is_some())
+            && ((p.previous == main && p.game.is_none()) || (p.game.is_some() && p.game == renderer
+                && p.previous == front && p.activation.is_some_and(|(at, _)| at.elapsed() < Duration::from_millis(800))))
+    }
+
+    pub(crate) fn launch_panel_ticket(main: isize) -> Option<(u32, u32)> {
+        let p = (*PRESENTATION.lock().unwrap())?;
+        // Launchers and games can advance the system input stamp while taking focus.
+        // Match it across the dispatch, not across the entire game startup.
+        let input = last_user_input()?;
+        launch_panel_host(&p, main).then_some((p.id, input))
+    }
+
+    // Home may already be open on either surface when a launcher or its
+    // renderer receives activation. The game becomes Back's destination only
+    // after its identity is known. A passive client is never a return target.
+    pub(crate) fn retain_launch_panel(app: &AppHandle, serial: u64, main: isize, front: isize,
+        renderer: Option<crate::audio_devices::GameProcess>, (ticket, input): (u32, u32)) {
+        let eligible = move |p: &Presentation| launch_panel_claim(p, main, serial, ticket, front, renderer);
+        let Some(p) = PRESENTATION.lock().unwrap().filter(eligible) else { return; };
+        let app_copy = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let hwnd = p.surface as HWND;
+            let source = front as HWND;
+            if !crate::launch_curtain::launch_current(serial) || !super::input_available()
+                || !crate::app_controller::input_desktop_matches() || !is_main_window(&app_copy, main as HWND)
+                || unsafe { GetForegroundWindow() } != source || last_user_input() != Some(input) { return; }
+            let owner = window_pid(source);
+            let Some(birth) = crate::launch_curtain::live_process_creation(owner) else { return; };
+            let mut next = p;
+            if let Some(game) = renderer {
+                if crate::launch_curtain::live_process_creation(game.pid) != Some(game.created) { return; }
+                next.previous = front;
+                next.previous_pid = owner;
+                next.previous_creation = Some(birth);
+                next.game = Some(game);
+                if !same_hosted_game(next, source) { return; }
+            } else if !crate::launch_curtain::steam_panel_may_yield(source, p.launch_input == Some(input)) {
+                return;
+            }
+            let current = || PRESENTATION.lock().unwrap().is_some_and(|item|
+                item.surface == p.surface && item.detached == p.detached && eligible(&item));
+            if !current()
+                || unsafe { GetForegroundWindow() } != source || last_user_input() != Some(input) { return; }
+            if p.detached {
+                let Some(game) = renderer else { return; };
+                let live_popup = || crate::launch_curtain::panel_launch() == Some(serial) && current()
+                    && crate::app_controller::input_desktop_matches()
+                    && app_copy.get_webview_window(PANEL_WINDOW).is_some_and(|w| w.hwnd().is_ok_and(|h| h.0 == hwnd))
+                    && window_pid(hwnd) == std::process::id()
+                    && unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 };
+                if !live_popup() || window_pid(source) != owner || unsafe { IsIconic(source) != 0 || IsWindowVisible(source) == 0 }
+                    || crate::launch_curtain::live_process_creation(owner) != Some(birth)
+                    || !same_hosted_game(next, source) || last_user_input() != Some(input)
+                    || unsafe { GetForegroundWindow() } != source { return; }
+                if unsafe { SetForegroundWindow(hwnd) } == 0 && game.pid == owner {
+                    retry_game_focus(hwnd, source, game, owner, Some(birth), Some(input), false, live_popup);
+                }
+            } else {
+                crate::launcher::focus_window_firmly(hwnd);
+            }
+            if unsafe { GetForegroundWindow() } != hwnd || !current() { return; }
+            {
+                let mut state = PRESENTATION.lock().unwrap();
+                let Some(active) = state.as_mut().filter(|item| item.surface == p.surface && eligible(item)) else { return; };
+                let before = *active;
+                if renderer.is_some() {
+                    next.dashboard = active.dashboard;
+                    *active = next;
+                }
+                // A successful foreground request can itself advance the Windows input stamp.
+                active.launch_input = last_user_input();
+                if renderer.is_some() {
+                    let confirmed = Instant::now();
+                    let tick = if active.detached { active.launch_input.unwrap_or(input) } else { input };
+                    active.activation = Some(renderer_activation(before, confirmed, tick));
+                }
+            }
+            let label = if p.detached { PANEL_WINDOW } else { "main" };
+            if let Some(view) = app_copy.get_webview(label) { let _ = view.set_focus(); }
+            crate::diagnostics::record_window_event("overlay-launch-focus");
+            crate::log::info(&format!("Panel retained during launch: renderer={} host={label}", renderer.is_some()));
+        });
+    }
+
     pub fn presented() -> bool {
         PRESENTATION.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
@@ -475,6 +726,10 @@ mod native {
     /// The window of another program that Aster was brought in front of, while it still is.
     pub fn presented_window() -> Option<isize> {
         PRESENTATION.lock().unwrap().filter(|item| item.phase != Phase::Returning && item.login.is_none()).map(|item| item.previous)
+    }
+
+    pub(crate) fn diagnostic_panel_game() -> Result<Option<crate::audio_devices::GameProcess>, ()> {
+        Ok(PRESENTATION.try_lock().map_err(|_| ())?.as_ref().and_then(|p| p.game))
     }
 
     // Windows also counts controller reports (including the neutral report of
@@ -514,11 +769,15 @@ mod native {
         assert_eq!(user_input(20, u32::MAX - 30, u32::MAX - 10), u32::MAX - 30);
     }
 
-    pub(super) fn last_user_input() -> Option<u32> {
+    fn raw_input_tick() -> Option<u32> {
         let mut input = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-        if unsafe { GetLastInputInfo(&mut input) } == 0 { return None; }
+        (unsafe { GetLastInputInfo(&mut input) } != 0).then_some(input.dwTime)
+    }
+
+    pub(super) fn last_user_input() -> Option<u32> {
+        let raw = raw_input_tick()?;
         let accepted = ACCEPTED_INPUT.load(Ordering::Acquire);
-        let value = user_input(input.dwTime, accepted, PAD_ACTIVE_TICK.load(Ordering::Acquire));
+        let value = user_input(raw, accepted, PAD_ACTIVE_TICK.load(Ordering::Acquire));
         if value != accepted { ACCEPTED_INPUT.store(value, Ordering::Release); }
         Some(value)
     }
@@ -538,14 +797,15 @@ mod native {
         let old = p.previous as HWND;
         let Some(created) = p.previous_creation else { return false };
         if hwnd.is_null() || old.is_null() || hwnd == old || p.previous_pid == 0
-            || window_pid(old) != p.previous_pid || unsafe { IsIconic(old) } == 0
+            || window_pid(old) != p.previous_pid || (!reactivate && unsafe { IsIconic(old) } == 0)
             || crate::launch_curtain::live_process_creation(p.previous_pid) != Some(created)
             || !same_hosted_game(p, old) { return false; }
         let Some(view) = app.get_webview(PANEL_WINDOW) else { return false };
         let parent = view.window();
         if parent.label() != PANEL_WINDOW || !parent.hwnd().is_ok_and(|h| h.0 == hwnd) { return false; }
         let valid = || {
-            if !super::input_available() || at.elapsed() >= Duration::from_millis(800)
+            if !super::input_available() || !crate::app_controller::input_desktop_matches()
+                || at.elapsed() >= Duration::from_millis(800)
                 || last_user_input() != Some(input) || window_pid(old) != p.previous_pid
                 || window_pid(hwnd) != std::process::id() { return false; }
             let owner = unsafe { GetWindow(hwnd, GW_OWNER) };
@@ -553,7 +813,7 @@ mod native {
                 || !app.get_window("main").and_then(|w| w.hwnd().ok()).is_some_and(|h| h.0 == owner)) {
                 return false;
             }
-            (unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && IsIconic(old) != 0
+            (unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && (IsIconic(old) != 0 || reactivate && p.game.is_some())
                 && GetAncestor(hwnd, GA_ROOT) == hwnd })
                 && current().is_some_and(|now| now.surface == p.surface && now.previous == p.previous
                     && now.activation == p.activation && now.previous_pid == p.previous_pid
@@ -565,7 +825,15 @@ mod native {
             // produce a new LastInputInfo timestamp. Recheck after synchronous focus events.
             let front = unsafe { GetForegroundWindow() };
             if !front.is_null() && front != old { return false; }
-            unsafe { SetForegroundWindow(hwnd) };
+            let requested = unsafe { SetForegroundWindow(hwnd) };
+            if requested == 0 && front == old && reactivate
+                && renderer_reactivated(&p, front as isize, crate::launch_curtain::panel_launch(), last_user_input(), Instant::now()) {
+                if let Some(game) = p.game {
+                    retry_game_focus(hwnd, old, game, p.previous_pid, Some(created), Some(input), false, || {
+                        valid() && crate::launch_curtain::panel_launch() == p.launch_serial
+                    });
+                }
+            }
             if !valid() || !parent.hwnd().is_ok_and(|h| h.0 == hwnd) { return false; }
         }
         if unsafe { GetForegroundWindow() } != hwnd { return false; }
@@ -583,10 +851,38 @@ mod native {
             for _ in 0..12 {
                 tokio::time::sleep(Duration::from_millis(65)).await;
                 let keep_watching = super::on_main(app.clone(), move |app| {
-                    let visible = PRESENTATION.lock().unwrap().is_some_and(|p| p.id == pending.id && p.phase == Phase::Visible);
-                    if !visible || last_user_input() != Some(input) { return false; }
+                    let visible = PRESENTATION.lock().unwrap().is_some_and(|p| p.id == pending.id && p.phase == Phase::Visible
+                        && p.surface == pending.surface && p.detached == pending.detached && !p.releasing_dashboard);
+                    if !visible || last_user_input() != Some(input) || !crate::app_controller::input_desktop_matches() {
+                        return false;
+                    }
                     let previous = pending.previous as HWND;
                     if window_pid(previous) != pending.previous_pid { return false; }
+                    let front = unsafe { GetForegroundWindow() };
+                    if pending.game.is_some() && (front.is_null() || front == previous) {
+                        if pending.detached {
+                            // A borderless renderer may briefly leave no foreground
+                            // at all. In that case the popup gets no second blur.
+                            if focus_opaque_popup(app, pending.id, true) {
+                                crate::diagnostics::record_window_event("overlay-focus-recovered");
+                            }
+                        } else if pending.previous_creation.is_some()
+                            && crate::launch_curtain::live_process_creation(pending.previous_pid) == pending.previous_creation
+                            && same_hosted_game(pending, previous)
+                            && is_main_window(app, pending.surface as HWND)
+                            && unsafe { GetForegroundWindow() } == front {
+                            let main = pending.surface as HWND;
+                            unsafe { SetForegroundWindow(main); }
+                            if unsafe { GetForegroundWindow() } == main {
+                                if let Some(view) = app.get_webview("main") { let _ = view.set_focus(); }
+                                crate::diagnostics::record_window_event(if pending.dashboard {
+                                    "dashboard-focus-recovered"
+                                } else { "overlay-focus-recovered" });
+                            }
+                        }
+                    } else if !front.is_null() && front as isize != pending.surface && !is_main_window(app, front) {
+                        return false;
+                    }
                     if pending.dashboard && !pending.detached {
                         repair_dashboard_order(pending.id);
                     }
@@ -618,9 +914,7 @@ mod native {
     }
 
     const SDL_INIT_GAMEPAD: u32 = 0x00002000;
-    const SDL_GAMEPAD_BUTTON_BACK: c_int = 4;
     const SDL_GAMEPAD_BUTTON_GUIDE: c_int = 5;
-    const SDL_GAMEPAD_BUTTON_START: c_int = 6;
     // SDL 3.2.26, from SOUTH through MISC6.
     const SDL_GAMEPAD_BUTTON_COUNT: c_int = 26;
 
@@ -635,15 +929,19 @@ mod native {
         youtube_back_held: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         panel_ticket: Option<u32>,
+        /// A Home chord is in progress on this pad: its buttons and triggers were left out of this sample, and
+        /// the interface must not take their absence for a release (guide_gesture.rs, ChordMute).
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        home_chord: bool,
     }
 
     impl NavigationPad {
-        fn new(id: u32, buttons: u32, axes: [i16; 6], youtube_back_held: bool, panel_ticket: Option<u32>) -> Self {
+        fn new(id: u32, buttons: u32, axes: [i16; 6], youtube_back_held: bool, panel_ticket: Option<u32>, home_chord: bool) -> Self {
             // Clip neutral stick noise and round the rest to keep idle SDL samples off the IPC.
             let axes = axes.map(|value| {
                 if value.unsigned_abs() < 3_000 { 0 } else { value / 128 * 128 }
             });
-            Self { id, buttons, axes, youtube_back_held, panel_ticket }
+            Self { id, buttons, axes, youtube_back_held, panel_ticket, home_chord }
         }
     }
 
@@ -656,6 +954,10 @@ mod native {
         guid: Option<[u8; 16]>,
         sdl_name: Option<String>,
         youtube_back_held: u32,
+        /// Which triggers, R1 and Start were already held when Home went down (guide_gesture.rs).
+        chord: super::guide_gesture::ChordButtons,
+        /// What a Home chord in progress hides from Aster's own interface.
+        mute: super::guide_gesture::ChordMute,
         /// The light bar colour last sent to this pad (`PAD_LIGHT` form); 0 = none.
         light: u32,
     }
@@ -830,6 +1132,10 @@ mod native {
             let pad_led = symbol!("SDL_SetGamepadLED", unsafe extern "C" fn(*mut c_void, u8, u8, u8) -> bool, optional);
             let pad_rumble = symbol!("SDL_RumbleGamepad", unsafe extern "C" fn(*mut c_void, u16, u16, u32) -> bool, optional);
             hint(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS".as_ptr().cast(), c"1".as_ptr().cast());
+            // Andrea, 21 Dec: no Steam Controller support. With Steam running, even in the background, its
+            // Desktop layout sends mouse and keys of its own, and no clean way exists to stop it while Aster
+            // is in front; reading the pad as well made every press arrive twice.
+            hint(c"SDL_JOYSTICK_HIDAPI_STEAM".as_ptr().cast(), c"0".as_ptr().cast());
             // Enhanced reports switch a Bluetooth DualSense or DualShock 4 to a report that only SDL reads,
             // until the pad is turned off: the WebView then sees no buttons. The main window has taken its
             // buttons from SDL since then («aster-navigation-pads»), and a game that uses the pad switches it
@@ -858,13 +1164,37 @@ mod native {
             external_keyboard::start(app.clone());
             let mut keyboard_probe = Instant::now();
             let mut guide_gesture = super::guide_gesture::GuideGesture::default();
+            let mut home_origin = None;
+            let mut panel_press = None;
+            let mut last_surface = None;
+            // The panel whose game took the front back: its ticket, since when, and how often Aster asked again.
+            let mut panel_lost: Option<(u32, Instant, u8)> = None;
             let mut volume_hold = super::guide_gesture::VolumeHold::default();
+            let mut pad_control_chord = super::guide_gesture::PadControlChord::default();
+            let mut pad_mouse = super::guide_gesture::PadMouseOverride::default();
+            let mut pad_mouse_check = Instant::now();
+            // A click of that mouse opened or reached another program's window: the mouse goes on there.
+            let mut mouse_clicked: Option<(u32, Instant, bool)> = None;
+            // The last program in front, for the moments when Windows names none.
+            let mut last_owner = 0u32;
+            let mut last_front: HWND = std::ptr::null_mut();
+            let mut nobody = crate::pad_front::Nobody::default();
+            // Another program is in front of Aster's page: the pad is not the page's (pad_front.rs).
+            let mut elsewhere = false;
+            let mut elsewhere_check: Option<(isize, Instant)> = None;
+            let mut elsewhere_told = Instant::now();
+            let mut mouse_window_check = Instant::now();
+            let mut mouse_raised = 0isize;
+            let mut keyboard_button = super::guide_gesture::KeyboardButton::default();
             let mut keyboard_click = None;
             let mut scan = Instant::now() - Duration::from_secs(1);
             let mut foreground_game = ForegroundGame::default();
             let mut call_input = CallInput::default();
-            let mut panel_input = PanelInputLog::default();
+            use crate::diagnostics::controller;
+            let mut controller_log = controller::Watch::new();
             let mut gameplay = false;
+            let mut last_renderer: Option<crate::audio_devices::GameProcess> = None;
+            let mut left_game_for: Option<(isize, Instant)> = None;
             let mut xbox_rumble = (crate::dualsense_xbox::Rumble::default(), Instant::now());
             let mut xbox_recipient: Option<u32> = None;
             let mut pad_signature = 0u64;
@@ -891,7 +1221,8 @@ mod native {
                 update();
                 let mut inventory = None;
                 let mut topology_changed = false;
-                if scan.elapsed() >= Duration::from_secs(1) {
+                let scan_due = scan.elapsed() >= Duration::from_secs(1);
+                if scan_due {
                     let mut count = 0;
                     let found = devices(&mut count);
                     let mut kind = 0;
@@ -908,14 +1239,19 @@ mod native {
                             let mapped = mapped_type(*id);
                             physical_playstation |= matches!(actual, 4..=6);
                             kind = kind.max(super::sdl_pad_kind(actual, mapped));
-                            if pads.contains_key(id) { continue }
+                            if let Some(current) = pads.get(id) {
+                                if current.identity.steam_controller() { kind = kind.max(1); }
+                                continue;
+                            }
                             let handle = open(*id);
                             if handle.is_null() { continue; }
                             let sdl_name = pad_name(gamepad_name, *id).filter(|name| !name.contains(['\n', '\r']));
                             let name = pad_name(joystick_name, *id).or_else(|| sdl_name.clone());
                             let vendor = pad_vendor.map_or(0, |read| read(*id));
                             let product = pad_product.map_or(0, |read| read(*id));
-                            let virtual_device = joystick_virtual.is_some_and(|read| read(*id));
+                            let steam_controller = matches!((vendor, product), (0x28de, 0x1302..=0x1305));
+                            if steam_controller { kind = kind.max(1); }
+                            let virtual_device = !steam_controller && joystick_virtual.is_some_and(|read| read(*id));
                             let identity = PadIdentity::new(*id, name, vendor, product, actual, mapped, virtual_device);
                             let xinput_slot = pad_guid.zip(pad_path).and_then(|(guid, path)| {
                                 let driver = guid(*id).data[14];
@@ -924,12 +1260,16 @@ mod native {
                                 xinput_slot(driver, CStr::from_ptr(path).to_bytes())
                             });
                             let guid = pad_guid.map(|read| read(*id).data);
-                            pads.insert(*id, LivePad { handle, guide_down: false, identity, xinput_slot, edges: PadEdges::default(), guid, sdl_name, youtube_back_held: 0, light: 0 });
+                            pads.insert(*id, LivePad { handle, guide_down: false, identity, xinput_slot, edges: PadEdges::default(), guid, sdl_name, youtube_back_held: 0, chord: Default::default(), mute: Default::default(), light: 0 });
                             topology_changed = true;
                         }
                         if topology_changed {
                             let mut connected: Vec<_> = pads.iter().filter(|(_, pad)| !pad.identity.is_virtual()).collect();
+                            super::STEAM_CONTROLLER.store(connected.iter().any(|(_, pad)| pad.identity.steam_controller()), Ordering::Release);
                             super::PHYSICAL_DUALSENSE.store(connected.iter().any(|(_, pad)| pad.identity.physical_dualsense()), Ordering::Release);
+                            super::DUALSENSE_WIRELESS.store(connected.iter().any(|(_, pad)| pad.identity.physical_dualsense()
+                                && pad_connection.map_or(0, |read| read(pad.handle)) == 2), Ordering::Release);
+                    super::XBOX_BRIDGE_PAD.store(connected.iter().any(|(_, pad)| pad.identity.becomes_xbox()), Ordering::Release);
                             connected.sort_by_key(|(id, _)| **id);
                             if let Ok(mut inventory) = super::CONNECTED_PADS.lock() {
                                 *inventory = connected.into_iter().map(|(_, pad)| super::ConnectedPad {
@@ -1014,19 +1354,26 @@ mod native {
                 // input. So every raw change of an axis is pad activity; the dead zone only decides «held».
                 let mut signature = 0u64;
                 let mut held = false;
+                let mut panel_buttons = 0u32;
+                let mut physical_activity = false;
                 for (&id, pad) in pads.iter() {
                     let mut buttons = 0u64;
                     for button in 0..SDL_GAMEPAD_BUTTON_COUNT { buttons |= u64::from(pressed(pad.handle, button)) << button; }
                     let mut sticks = 0u64;
+                    let mut deflected = false;
                     for index in 0..6 {
                         let value = axis(pad.handle, index);
                         held |= value.unsigned_abs() >= 3000;
+                        deflected |= value.unsigned_abs() >= 8000;
                         sticks = sticks.rotate_left(11) ^ u64::from(value as u16);
                     }
                     held |= buttons != 0;
+                    panel_buttons |= buttons as u32;
+                    physical_activity |= (deflected || buttons != 0) && !pad.identity.is_virtual();
                     signature = signature.rotate_left(13) ^ buttons ^ sticks.rotate_left(32) ^ u64::from(id);
                 }
                 if held || signature != pad_signature { note_pad_activity(); }
+                crate::panel_hold::note_pad(held);
                 pad_signature = signature;
                 let active_guid = pad_state.active_id.and_then(|id| pads.get(&id))
                     .filter(|pad| !pad.identity.is_virtual()).and_then(|pad| pad.guid);
@@ -1048,29 +1395,113 @@ mod native {
                 } else { None };
                 let call_options = matches!(call_target, Some(CallTarget::Options { .. }));
                 let previous_gameplay = gameplay;
-                let foreground_renderer = foreground_game.sample(now, foreground,
-                    !pads.is_empty() && !panel_open
-                        && crate::steam_dialog_frame::framed() != Some(foreground),
+                let sampling = !pads.is_empty() && !panel_open
+                    && crate::steam_dialog_frame::framed() != Some(foreground);
+                let foreground_renderer = foreground_game.sample(now, foreground, sampling,
                     || if crate::launch_curtain::configuration_navigation_window(foreground) { None }
                         else if crate::launch_curtain::covering_main() {
                             crate::launch_curtain::launching_renderer(foreground, now)
                         } else { crate::launcher::confirmed_foreground_game(&app, foreground) });
+                let foreground_renderer = held_game(last_renderer, foreground_renderer, sampling, window_pid(foreground),
+                    |game| crate::launch_curtain::live_process_creation(game.pid) == Some(game.created),
+                    || crate::launch_curtain::configuration_navigation_window(foreground)
+                        || crate::game_dialog::interactive(foreground).is_some());
+                // Leaving the game for another program: the game's cursor confinement must not follow. An overlay
+                // or a notice that takes the front for a moment is not leaving, so the same window has to stay
+                // there for a second, as in the cursor watchdog (launcher::watch_cursor_clip).
+                let front_pid = window_pid(foreground);
+                if foreground_renderer.is_none() && !panel_open && !foreground.is_null()
+                    && last_renderer.is_some_and(|game| game.pid != front_pid) && front_pid != std::process::id() {
+                    left_game_for = Some((foreground as isize, now));
+                }
+                if let Some((window, since)) = left_game_for {
+                    if window != foreground as isize { left_game_for = None; }
+                    else if now.saturating_duration_since(since) >= Duration::from_secs(1) {
+                        left_game_for = None;
+                        crate::launcher::free_cursor_after_game(foreground);
+                    }
+                }
+                last_renderer = remembered_game(last_renderer, foreground_renderer, front_pid, std::process::id(),
+                    |game| crate::launch_curtain::live_process_creation(game.pid) == Some(game.created));
                 gameplay = foreground_renderer.is_some();
+                if gameplay { pad_mouse.drop_followed(front_pid); }
                 // A game can switch the coils to rumble without disconnecting the pad.
                 if previous_gameplay && !gameplay { crate::pad_haptics::invalidate_wave_mode(); }
                 let xbox_requested = crate::dualsense_xbox::requested();
+                // Reuse SDL's current readings. Diagnostics never change what counts
+                // as user activity for the window manager or the Home gesture.
+                let links = (scan_due || topology_changed || inventory.is_some()).then(|| {
+                    let mut links = controller::Links::default();
+                    for pad in pads.values() {
+                        if pad.identity.is_virtual() {
+                            links.mirrored = links.mirrored.saturating_add(1);
+                            continue;
+                        }
+                        let count = match pad_connection.map_or(0, |read| read(pad.handle)) {
+                            1 => &mut links.wired,
+                            2 => &mut links.wireless,
+                            _ => &mut links.unknown,
+                        };
+                        *count = count.saturating_add(1);
+                        links.low |= controller::low_battery(pad.identity.battery);
+                    }
+                    links
+                });
+                let visible = panel.filter(|p| p.phase == Phase::Visible).map(|p| {
+                    let pid = window_pid(foreground);
+                    let front = if pid == 0 { controller::Front::Unknown }
+                        else if pid == std::process::id() { controller::Front::Aster }
+                        else if p.game.is_some_and(|game| game.pid == pid) { controller::Front::Game }
+                        else { controller::Front::Other };
+                    controller::Presentation {
+                        ticket: p.id, dashboard: p.dashboard, detached: p.detached,
+                        game: p.game.map(|game| (game.pid, game.created)), front,
+                    }
+                });
+                controller_log.sample(now, links, physical_activity, panel_buttons, visible, gameplay, xbox_requested);
+                // The panel inside Aster's window with its game in front again: the game reads the pad under it.
+                // After 400 ms of that Aster asks for the front back, three times at most for one panel.
+                let lost = panel.filter(|p| p.phase == Phase::Visible && !p.detached && !p.dashboard && p.login.is_none()
+                    && !p.releasing_dashboard && p.game.is_some() && !foreground.is_null()
+                    && foreground as isize != p.surface && window_pid(foreground) == p.previous_pid);
+                match (lost, panel_lost) {
+                    (Some(p), Some((id, since, tries))) if id == p.id => {
+                        if tries < 3 && now.duration_since(since) >= Duration::from_millis(400) {
+                            panel_lost = Some((id, now, tries + 1));
+                            let handle = app.clone();
+                            let _ = app.run_on_main_thread(move || reclaim_main_panel(&handle, id, tries + 1));
+                        }
+                    }
+                    (Some(p), _) => panel_lost = Some((p.id, now, 0u8)),
+                    (None, Some((id, _, tries))) if panel.is_some_and(|p| p.id == id) => panel_lost = Some((id, now, tries)),
+                    (None, _) => panel_lost = None,
+                }
+                // What a Home chord hides, followed in every sample and before anyone is handed the pad: the game
+                // behind the virtual pad below, Aster's interface further down. In a game too, so that nothing
+                // is ever left over from an earlier moment.
+                let home_shortcut = super::HOME_SHORTCUT.load(Ordering::Acquire);
+                for pad in pads.values_mut() {
+                    let mut all = 0u32;
+                    for button in 0..SDL_GAMEPAD_BUTTON_COUNT { all |= u32::from(pressed(pad.handle, button)) << button; }
+                    let positions: [i16; 6] = std::array::from_fn(|index| axis(pad.handle, index as c_int));
+                    let home = pressed(pad.handle, SDL_GAMEPAD_BUTTON_GUIDE) || super::guide_gesture::home_down(home_shortcut,
+                        pad.identity.touchpad_view(), |button| pressed(pad.handle, button));
+                    pad.mute.update(home, all, &positions);
+                }
                 if xbox_requested || xbox_recipient.is_some() {
-                    let source = pads.iter().filter(|(_, pad)| pad.identity.physical_dualsense()
+                    // Any real pad that is not an Xbox one already: the one in use first, then a DualSense.
+                    let source = pads.iter().filter(|(_, pad)| pad.identity.becomes_xbox()
                         && pad_connected.is_none_or(|connected| connected(pad.handle)))
-                        .min_by_key(|(id, _)| **id).filter(|_| xbox_requested);
+                        .min_by_key(|(id, pad)| (pad_state.active_id != Some(**id), !pad.identity.physical_dualsense(), **id))
+                        .filter(|_| xbox_requested);
                     // Stop the actual recipient on a pad switch or session end. Never clear
                     // another player's motors, and never replay old trigger values on a new pad.
                     if let Some(id) = xbox_recipient.filter(|&id| source.is_none_or(|(&next, _)| next != id)) {
-                        if let Some(pad) = pads.get(&id).filter(|pad| pad.identity.physical_dualsense()) {
+                        if let Some(pad) = pads.get(&id) {
                             if let Some(rumble) = pad_rumble {
                                 if rumble(pad.handle, 0, 0, 0) { crate::pad_haptics::invalidate_wave_mode(); }
                             }
-                            if let Some(effect) = pad_effect {
+                            if let Some(effect) = pad_effect.filter(|_| pad.identity.physical_dualsense()) {
                                 let state = crate::dualsense_xbox::trigger_effect(0, 0);
                                 effect(pad.handle, state.as_ptr().cast(), state.len() as c_int);
                             }
@@ -1078,19 +1509,31 @@ mod native {
                         xbox_recipient = None;
                         xbox_rumble.0 = [0; 4];
                     }
-                    let recipient = foreground_renderer.filter(|_| !crate::notice_overlay::choosing_in_game(foreground));
+                    // While the shortcut has made the pad a mouse and keyboard over the game, the virtual Xbox pad
+                    // rests as it does under a choice on screen, and the game gets it back when it is turned off.
+                    let recipient = foreground_renderer.filter(|_| !crate::notice_overlay::choosing_in_game(foreground)
+                        && pad_mouse.get(window_pid(foreground)) != Some(true));
                     let wanted = crate::dualsense_xbox::update(now, recipient, source.map(|(&id, pad)| {
                         let handle = pad.handle;
-                        (id, move || crate::dualsense_xbox::XboxInput::from_sdl(|button| pressed(handle, button), |index| axis(handle, index)))
+                        // Andrea, 23 Dec: Home + R2 / L2 is the volume, not the game's trigger. What is pressed
+                        // after Home never reaches the game, until it is let go; the sticks and whatever was
+                        // already held keep flowing.
+                        let mute = pad.mute;
+                        (id, move || crate::dualsense_xbox::XboxInput::from_sdl(
+                            |button| pressed(handle, button) && !mute.hides_from_game(button),
+                            |index| if mute.hides_axis_from_game(index) { 0 } else { axis(handle, index) }))
                     }));
                     // The game's vibration, played on the real pad: the two motors, and the trigger motors
                     // of an Xbox pad as the DualSense's own trigger vibration. A lasting one is renewed.
                     let renew = wanted != [0; 4] && now.duration_since(xbox_rumble.1) >= Duration::from_secs(2);
                     if let Some((&id, pad)) = source.filter(|_| wanted != xbox_rumble.0 || renew) {
+                        let sony = pad.identity.physical_dualsense();
+                        // A pad without motors in its triggers plays their vibration on the small motor, at half strength.
+                        let high = if sony { wanted[1] } else { wanted[1].max(wanted[2].max(wanted[3]) / 2) };
                         if let Some(rumble) = pad_rumble {
-                            if rumble(pad.handle, wanted[0], wanted[1], 3000) { crate::pad_haptics::invalidate_wave_mode(); }
+                            if rumble(pad.handle, wanted[0], high, 3000) && sony { crate::pad_haptics::invalidate_wave_mode(); }
                         }
-                        if let Some(effect) = pad_effect.filter(|_| wanted[2..] != xbox_rumble.0[2..]) {
+                        if let Some(effect) = pad_effect.filter(|_| sony && wanted[2..] != xbox_rumble.0[2..]) {
                             let state = crate::dualsense_xbox::trigger_effect(wanted[2], wanted[3]);
                             effect(pad.handle, state.as_ptr().cast(), state.len() as c_int);
                         }
@@ -1109,13 +1552,12 @@ mod native {
                         .filter(|pad| pad_connected.is_none_or(|connected| connected(pad.handle)));
                     let route = chosen.and_then(&power_way);
                     let method = match &route { Some(PowerWay::Xinput(_)) => "xinput", Some(PowerWay::Bluetooth(_)) => "bluetooth", None => "none" };
-                    let (vid, pid) = chosen.and_then(|pad| pad.identity.hardware()).unwrap_or_default();
                     let accepted = match route {
                         Some(PowerWay::Xinput(slot)) => xinput_power_off(slot),
                         Some(PowerWay::Bluetooth(address)) => bluetooth_power_off(address),
                         None => false,
                     };
-                    crate::log::info(&format!("pad: power vid={vid:04x} pid={pid:04x} method={method} current={} accepted={accepted}", chosen.is_some()));
+                    crate::log::info(&format!("pad: power method={method} current={} accepted={accepted}", chosen.is_some()));
                     if accepted {
                         power_off_check = Some((requested, Instant::now() + Duration::from_millis(2500)));
                     } else {
@@ -1136,7 +1578,8 @@ mod native {
                     } else { crate::log::info("pad: device disconnected after power request"); }
                 }
                 // A game held still under the Control Center never outlives the panel, however it went away.
-                if FROZEN.load(Ordering::Acquire) != 0 && PRESENTATION.lock().map_or(true, |panel| panel.is_none()) { thaw_under_panel(); }
+                if (FROZEN.load(Ordering::Acquire) != 0 || crate::setup_pad::holding() || crate::panel_hold::active())
+                    && PRESENTATION.lock().map_or(true, |panel| panel.is_none()) { thaw_under_panel(std::ptr::null_mut()); }
                 // The DualSense light bar: the accent colour while Aster is in front, its own blue in a game.
                 let light = match super::PAD_LIGHT.load(Ordering::Acquire) { 0 => 0, _ if gameplay => super::GAME_LIGHT, accent => accent };
                 if let Some(led) = pad_led.filter(|_| light != 0) {
@@ -1187,36 +1630,91 @@ mod native {
                     external_keyboard::observe(None, None);
                     keyboard_click = None;
                 }
-                // Andrea, 11 Dec: «non voglio che i comandi… nel pannello di controllo vadano a finire anche nel gioco».
-                // While the panel is open, every press goes to the log with the program in front, so a game that
-                // reacts to it can be told apart from a game that had the focus.
-                if panel_open || panel_input.open() {
-                    let mut buttons = 0u32;
-                    for pad in pads.values() {
-                        for button in 0..SDL_GAMEPAD_BUTTON_COUNT { buttons |= u32::from(pressed(pad.handle, button)) << button; }
-                    }
-                    panel_input.sample(now, panel_open, buttons, GetForegroundWindow());
-                }
+                let shortcut = super::HOME_SHORTCUT.load(Ordering::Acquire);
                 let mut guide_down = false;
                 let mut guide_previously_down = false;
                 for pad in pads.values_mut() {
-                    // Andrea, 11 Dec (E84): only Home opens the panel. Start + Back belongs to the games (RetroArch's
-                    // own menu among them).
-                    let down = pressed(pad.handle, SDL_GAMEPAD_BUTTON_GUIDE);
+                    let down = super::guide_gesture::home_down(shortcut, pad.identity.touchpad_view(),
+                        |button| pressed(pad.handle, button));
+                    // SDL can report a detached pad before the next device scan.
+                    // Losing its last sample must not synthesize a Home release.
+                    if (down || pad.guide_down) && pad_connected.is_some_and(|connected| !connected(pad.handle)) {
+                        pad.guide_down = false;
+                        continue;
+                    }
                     guide_down |= down;
                     guide_previously_down |= pad.guide_down;
                     pad.guide_down = down;
                 }
+                if guide_down || guide_previously_down { remember_guide(!guide_previously_down); }
                 // Andrea, 15 Dec: Home + RT raises the volume and Home + LT lowers it, one point a press, repeating
                 // while held like a keyboard's key. Such a press opens neither the panel nor the window manager.
+                // Andrea, 21 Dec: Home + Start (Options on PlayStation, + on Nintendo) turns the pad's mouse and keyboard
+                // on or off for whatever is in front, games included; with a button combination for Home, the
+                // combination + R1 does it. Like a Steam Input Guide chord, the extra button uses up the press, so Home
+                // never opens on release. With a combination, the combination + LT / RT changes the volume as well as
+                // the real Home button + LT / RT.
                 let mut trigger = 0;
-                for pad in pads.values().filter(|pad| pad.guide_down) {
-                    // SDL: axis 4 is the left trigger, 5 the right one, 0 to 32767.
-                    if axis(pad.handle, 5) > 12_000 { trigger = 1; } else if trigger == 0 && axis(pad.handle, 4) > 12_000 { trigger = -1; }
+                let mut chord_used = false;
+                let mut toggle_down = false;
+                for pad in pads.values_mut() {
+                    use super::guide_gesture::{CHORD_LT, CHORD_R1, CHORD_RT, CHORD_START};
+                    let combination = shortcut != 0 && pad.guide_down;
+                    let home = combination || if shortcut == 0 { pad.guide_down }
+                        else { pressed(pad.handle, 5) && pad_connected.is_none_or(|connected| connected(pad.handle)) };
+                    // SDL: axis 4 is the left trigger, 5 the right one, 0 to 32767; button 10 is R1, 6 is Start.
+                    let down = if axis(pad.handle, 4) > 12_000 { CHORD_LT } else { 0 }
+                        | if axis(pad.handle, 5) > 12_000 { CHORD_RT } else { 0 }
+                        | if pressed(pad.handle, 10) { CHORD_R1 } else { 0 }
+                        | if pressed(pad.handle, 6) { CHORD_START } else { 0 };
+                    // Only what is pressed after Home belongs to the chord: with RT, LT or R1 already held
+                    // (driving, aiming) Home is still Home.
+                    let fresh = pad.chord.fresh(home, down);
+                    let (left, right) = (fresh & CHORD_LT != 0, fresh & CHORD_RT != 0);
+                    if combination {
+                        // Andrea, 21 Dec: the combination + R1 (the right shoulder), not RT.
+                        let shoulder = fresh & CHORD_R1 != 0;
+                        chord_used |= left || right || shoulder;
+                        toggle_down |= shoulder;
+                        // With RT free again, the combination + LT / RT is the volume too: a pad without a Home
+                        // button keeps it.
+                        if right { trigger = 1; } else if trigger == 0 && left { trigger = -1; }
+                        continue;
+                    }
+                    if !home { continue; }
+                    // Start: Menu on Xbox, Options on PlayStation, + on Nintendo.
+                    if shortcut == 0 && fresh & CHORD_START != 0 {
+                        chord_used = true;
+                        toggle_down = true;
+                        continue;
+                    }
+                    if right { trigger = 1; } else if trigger == 0 && left { trigger = -1; }
                 }
-                if trigger != 0 { guide_gesture.consume(); }
                 let points = volume_hold.sample(now, trigger);
                 if points != 0 { crate::volume_watch::nudge(points); }
+                if now.duration_since(pad_mouse_check) >= Duration::from_secs(1) {
+                    pad_mouse_check = now;
+                    pad_mouse.expire(crate::launch_curtain::live_process_creation);
+                }
+                if pad_control_chord.sample(guide_previously_down, toggle_down) {
+                    // With no window in front for a moment, the program that was there last is the one meant.
+                    let pid = match window_pid(foreground) { 0 => last_owner, pid => pid };
+                    // Aster's own windows already work with the pad; there the shortcut only says so.
+                    let state = (pid != 0 && pid != std::process::id()).then(|| {
+                        // What the window does with the pad when no choice is held: the same scope the loop
+                        // below gives it (a setup window, a game's dialog and a Steam prompt count, not
+                        // only the apps Aster opened).
+                        let scope = controller_scope(&app, foreground);
+                        let default_on = crate::app_controller::pad_scope(gameplay, scope.is_some_and(|scope| !scope.allowed_over_game())
+                            && crate::launcher::foreground_is_tracked_game(foreground), scope).is_some();
+                        pad_mouse.toggle(pid, crate::launch_curtain::live_process_creation(pid), default_on)
+                    });
+                    mouse_clicked = None;
+                    mouse_raised = 0;
+                    if state == Some(true) { crate::app_hints::mouse_started(); }
+                    crate::log::info(&format!("pad mouse shortcut: pid={pid} game={gameplay} on={state:?}"));
+                    let _ = app.emit_to("main", "aster-pad-control-toggle", state);
+                }
                 let youtube_has_input = !panel_open && crate::site_viewer::TvPad::owns_navigation(foreground);
                 // Gameplay suppresses WebView navigation, but not a deliberate hold on the launch screen.
                 curtain_back.update(|| {
@@ -1234,7 +1732,10 @@ mod native {
                     // The TV also reads the raw pad. Do not queue its Back for the main view,
                     // even if the native child closes before the next browser input frame.
                     let main_buttons = crate::site_viewer::TvPad::main_navigation_buttons(&mut pad.youtube_back_held, buttons, youtube_has_input);
-                    navigation_pads.push(NavigationPad::new(id, main_buttons & !(1 << SDL_GAMEPAD_BUTTON_GUIDE), axes, pad.youtube_back_held != 0, panel_ticket));
+                    // While Home is held, and until all of its chord has been let go, none of it is navigation.
+                    let (mut shown, mut shown_axes) = (main_buttons, axes);
+                    pad.mute.hide(&mut shown, &mut shown_axes);
+                    navigation_pads.push(NavigationPad::new(id, shown & !(1 << SDL_GAMEPAD_BUTTON_GUIDE), shown_axes, pad.youtube_back_held != 0, panel_ticket, pad.mute.in_progress()));
                     pad.edges.sample(buttons, axes).then_some(id)
                 })) };
                 // Publish A and B before the UI can act on this sample. The 120 ms deadline is
@@ -1259,25 +1760,51 @@ mod native {
                         let _ = app.emit_to(target, "aster-pad-state", &pad_state);
                     }
                 }
-                if guide_down || guide_previously_down {
-                    *LAST_GUIDE_SAMPLE.lock().unwrap() = Some(now);
-                }
                 let input_available = super::input_available();
+                if guide_down && !guide_previously_down {
+                    home_origin = None;
+                    panel_press = panel.filter(|p| shortcut == 0 && trigger == 0 && input_available && visible_center(p)
+                        && p.surface == foreground as isize).and_then(|p| {
+                        let input = raw_input_tick();
+                        let press = PanelPress::begin(p.id, p.surface, GetForegroundWindow() as isize, now, input)?;
+                        let mut state = PRESENTATION.lock().unwrap();
+                        let current = state.as_mut().filter(|item| visible_center(item) && press.matches(item.id, item.surface))?;
+                        current.closing_guide = Some(press);
+                        Some(press)
+                    });
+                    if shortcut == 0 && input_available && !panel_open && !crate::launch_curtain::covering_main() {
+                        let current = (foreground as isize, foreground_renderer);
+                        let (window, game) = if foreground_renderer.is_some() || window_pid(foreground) == std::process::id() {
+                            current
+                        } else { last_surface.unwrap_or(current) };
+                        home_origin = Some(HomeOrigin { window, game, input: last_user_input(), pressed: now });
+                    }
+                }
+                last_surface = Some((foreground as isize, foreground_renderer));
                 let held_ms = guide_gesture.held(now).map_or(0, |held| held.as_millis());
-                if let Some(long) = guide_gesture.sample(now, guide_down, guide_previously_down,
+                if let Some(long) = guide_gesture.sample(now, guide_down, guide_previously_down, trigger != 0 || chord_used,
                     || !input_available || external_keyboard::dismiss(&app)).filter(|_| input_available) {
                     let handle = app.clone();
-                    // The launch screen is Aster's own window held above everything: it steps
-                    // aside first, so the panel or the window manager never opens underneath it.
-                    if dismiss_for_panel(&app) {
-                        crate::log::info("Home during the launch screen: launch screen dismissed first");
-                        std::thread::sleep(Duration::from_millis(120));
-                    }
                     let epoch_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis());
                     crate::log::info(&format!("{} held_ms={held_ms} epoch_ms={epoch_ms}",
                         if long { "Home held: dashboard requested" } else { "Home released: panel requested" }));
-                    let _ = app.run_on_main_thread(move || show(&handle, long, false));
+                    crate::home_timing::mark(if long { "pad-home-held" } else { "pad-home-released" });
+                    let origin = home_origin.take();
+                    let close = if long { None } else { panel_press.take() };
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(press) = close {
+                            return close_from_guide(&handle, press);
+                        }
+                        show_pad_home(&handle, long, origin);
+                    });
                     foreground = GetForegroundWindow();
+                }
+                if panel_press.is_some() && guide_gesture.held(now).is_none() {
+                    // A long press, volume chord or keyboard dismissal consumed it.
+                    if let Some(p) = PRESENTATION.lock().unwrap().as_mut().filter(|p| p.closing_guide == panel_press) {
+                        p.closing_guide = None;
+                    }
+                    panel_press = None;
                 }
                 let mut buttons = CallButtons::default();
                 if let Some(target) = call_target {
@@ -1314,27 +1841,114 @@ mod native {
                     }
                     None => {}
                 }
-                if gameplay || call_target.is_some() {
+                // The shortcut's choice for the program in front: on also over a game, off also in an app.
+                let front_owner = window_pid(foreground);
+                let aster = front_owner == std::process::id();
+                // A program that a click of the pad opened, or that the one with the mouse on opened by itself:
+                // the mouse goes on there. Never into a game, and never into an app with rules of its own.
+                let clicked_from = mouse_clicked.filter(|(from, at, by_hand)| *from != front_owner
+                    && now.duration_since(*at) <= Duration::from_millis(if *by_hand { 1500 } else { 6000 }));
+                if mouse_clicked.is_some_and(|(_, at, _)| now.duration_since(at) > Duration::from_secs(6)) { mouse_clicked = None; }
+                if front_owner != 0 && front_owner != last_owner {
+                    if clicked_from.is_some() { mouse_clicked = None; }
+                    if !aster && !gameplay && pad_mouse.get(front_owner).is_none() && !panel_open {
+                        let by_hand = clicked_from.is_some_and(|(_, _, by_hand)| by_hand);
+                        let opened = crate::pad_front::opened_by(front_owner, &pad_mouse.with_mouse());
+                        if (by_hand || (clicked_from.is_some() || opened.is_some())
+                            && !crate::launcher::foreground_is_tracked_game(foreground))
+                            && crate::launcher::app_navigation_id(foreground).is_none()
+                            && crate::pad_front::may_follow(foreground) {
+                            pad_mouse.follow(front_owner, crate::launch_curtain::live_process_creation(front_owner));
+                            crate::log::info(&format!("pad mouse: goes on in pid={front_owner}, {}", match opened {
+                                Some(parent) => format!("opened by pid={parent}"),
+                                None => "reached with a click".into(),
+                            }));
+                        }
+                    }
+                    last_owner = front_owner;
+                }
+                let forced = pad_mouse.get(front_owner);
+                // Whose the pad is. Aster's page may use it without the focus (Windows can refuse it at the
+                // start), but never from behind another program, whatever that program is.
+                if elsewhere_check.is_none_or(|(window, at)| window != foreground as isize || now.duration_since(at) >= Duration::from_millis(200)) {
+                    elsewhere_check = Some((foreground as isize, now));
+                    let subject = if foreground.is_null() { last_front } else { foreground };
+                    let away = !panel_open && !aster && !crate::launch_curtain::covering_main()
+                        && crate::steam_dialog_frame::framed() != Some(subject)
+                        && (!foreground.is_null() && forced == Some(true)
+                            || app.get_window("main").and_then(|main| main.hwnd().ok()).is_some_and(|main| crate::pad_front::covers(main.0, subject)));
+                    if !foreground.is_null() { last_front = foreground; }
+                    let changed = away != elsewhere;
+                    if changed || away && now.duration_since(elsewhere_told) >= Duration::from_secs(2) {
+                        elsewhere = away;
+                        elsewhere_told = now;
+                        let _ = app.emit_to("main", "aster-pad-elsewhere", away);
+                    }
+                    if changed && !pads.is_empty() {
+                        crate::log::info(&format!("pad: {} front={} mouse={forced:?} game={gameplay}",
+                            if away { "belongs to the program in front, not to Aster's page," } else { "back to Aster's page," },
+                            crate::pad_front::describe(foreground)));
+                    }
+                }
+                if nobody.due(now, foreground.is_null() && !pads.is_empty() && !panel_open && !gameplay && last_renderer.is_none()
+                    && input_available && last_owner != 0 && last_owner != std::process::id() && !crate::launch_curtain::covering_main()
+                    && crate::app_controller::input_desktop_matches()) {
+                    crate::pad_front::give_front(last_owner);
+                }
+                if gameplay && forced == Some(true) && now.duration_since(mouse_window_check) >= Duration::from_millis(400) {
+                    mouse_window_check = now;
+                    if let Some(window) = crate::game_dialog::beside(foreground).filter(|&window| window as isize != mouse_raised) {
+                        mouse_raised = window as isize;
+                        let focused = crate::game_dialog::raise(window);
+                        crate::log::info(&format!("pad mouse: a smaller window of the game brought in front of it, focused={focused}"));
+                    }
+                }
+                if (gameplay && forced != Some(true)) || call_target.is_some() {
+                    crate::app_hints::tick(&app, foreground as isize, None, false, false, false);
                     // Keep the keyboard responsive during a call even without a gamepad.
                     std::thread::sleep(Duration::from_millis(8));
                     continue;
                 }
+                // The same press must not click, submit a dialog or adjust the
+                // volume a second time through the desktop mapping.
+                // A trigger or button of a Home chord still down after Home was let go is not a press either.
+                let chord_ending = pads.values().any(|pad| pad.mute.active());
                 let controller = super::guide_pad_state::navigation_pad(pad_state.active_id, pads.keys().copied())
+                    .filter(|_| !guide_down && !guide_previously_down && !chord_ending)
                     .and_then(|id| pads.get(&id).map(|pad| (id, pad)));
                 let youtube_device = controller.filter(|_| !presented()).map(|(id, pad)| (id, pad.handle));
                 youtube_pad.tick(&app, foreground, youtube_device, axis, pressed);
+                // A game window is never driven as an app, even when the renderer checks missed it.
                 let scope = controller_scope(&app, foreground);
+                let scope = crate::app_controller::pad_scope(gameplay,
+                    scope.is_some_and(|scope| !scope.allowed_over_game()) && crate::launcher::foreground_is_tracked_game(foreground), scope);
+                let scope = match forced {
+                    Some(false) => None,
+                    Some(true) => scope.or(Some(Scope::Anywhere)),
+                    None => scope,
+                };
                 let origin = scope.filter(|_| !pads.is_empty()).and_then(|scope| Origin::tracked(foreground, scope));
+                // View, or a press of the touchpad: the keyboard by hand, for a field Windows says nothing about.
+                match controller.zip(scope).filter(|(_, scope)| external_keyboard::manual_scope(*scope)
+                    && !crate::site_viewer::TvPad::owns_navigation(foreground)) {
+                    None => keyboard_button.reset(),
+                    Some(((_, pad), scope)) => {
+                        let down = pressed(pad.handle, 4) || pressed(pad.handle, 20);
+                        let other = down && (0..SDL_GAMEPAD_BUTTON_COUNT).any(|button| button != 4 && button != 20 && pressed(pad.handle, button));
+                        if keyboard_button.sample(now, down, other) { external_keyboard::toggle_by_hand(&app, foreground, scope); }
+                    }
+                }
                 let typing = external_keyboard::present_for(&app, origin);
                 // A setup dialog must receive a neutral pad first. Opening a game
                 // with Enter, or still holding A from Aster, isn't a hint request.
                 let hinted = scope.filter(|scope| match scope {
                     Scope::Browser | Scope::Application => typing.is_none() && !crate::site_viewer::TvPad::owns_navigation(foreground),
-                    Scope::LaunchConfiguration if typing.is_some() => false,
-                    Scope::LaunchConfiguration | Scope::ManualConfiguration | Scope::GameDialog(_) | Scope::SteamPrompt(_)
+                    Scope::AppDialog | Scope::GameDialog(_) | Scope::LaunchConfiguration if typing.is_some() => false,
+                    Scope::AppDialog | Scope::LaunchConfiguration | Scope::ManualConfiguration | Scope::GameDialog(_) | Scope::SteamPrompt(_)
                     | Scope::OfferSetup | Scope::AssistedSetup =>
                         controller.is_some_and(|(id, _)| app_controller.ready_for(foreground, id, *scope)),
-                    Scope::AccountPanel | Scope::SetupPad => false,
+                    Scope::Anywhere => typing.is_none(),
+                    Scope::AccountPanel | Scope::SetupPad | Scope::ElevatedApp => false,
                 });
                 let (stirred, l3, r3) = controller.map_or((false, false, false), |(_, pad)| {
                     let moved = (0..6).any(|index| axis(pad.handle, index).unsigned_abs() > 9000);
@@ -1349,6 +1963,8 @@ mod native {
                             app_controller.reset();
                             keyboard_pad.update(&app, token, id, pad.handle, axis, pressed);
                         } else if app_controller.tick(foreground, scope, id, pad.handle, axis, pressed) {
+                            mouse_clicked = matches!(scope, Scope::Anywhere | Scope::Application | Scope::Browser | Scope::AppDialog)
+                                .then_some((front_owner, now, scope == Scope::Anywhere));
                             if let Some(origin) = origin { keyboard_click = Some(external_keyboard::Click::new(origin)); }
                             else if !matches!(scope, Scope::LaunchConfiguration | Scope::GameDialog(_) | Scope::SteamPrompt(_)) {
                                 crate::log::info("keyboard: click in a window Aster does not follow as an app or a page it opened; no keyboard is offered there");
@@ -1452,6 +2068,71 @@ mod native {
         same_process && visible && !minimized
     }
 
+    // A game can switch display modes with no foreground HWND for several
+    // seconds. A null handle is not an activation failure. Only wait for the
+    // exact renderer that owned the display when this dashboard opened.
+    fn switching_display(foreground: isize, game: crate::audio_devices::GameProcess,
+        owner: u32, creation: Option<u64>, visible: bool, minimized: bool) -> bool {
+        foreground == 0 && return_ready(owner == game.pid && creation == Some(game.created), visible, minimized)
+    }
+
+    pub(super) fn dashboard_switch_pending(ticket: u32) -> bool {
+        let Some(p) = *PRESENTATION.lock().unwrap() else { return false };
+        if p.id != ticket || p.phase != Phase::Returning || !p.dashboard || p.releasing_dashboard
+            || p.detached || p.login.is_some() || !super::input_available() { return false; }
+        let Some(game) = p.game else { return false };
+        if game.pid != p.previous_pid || Some(game.created) != p.previous_creation { return false; }
+        let original = p.previous as HWND;
+        switching_display(unsafe { GetForegroundWindow() } as isize, game,
+            window_pid(original), crate::launch_curtain::live_process_creation(game.pid),
+            unsafe { IsWindowVisible(original) } != 0, unsafe { IsIconic(original) } != 0)
+    }
+
+    pub(super) fn take_dashboard_recall(ticket: u32) -> bool {
+        let mut state = PRESENTATION.lock().unwrap();
+        state.as_mut().is_some_and(|p| p.id == ticket && std::mem::take(&mut p.dashboard_recalled))
+    }
+
+    #[test]
+    fn dashboard_waits_for_the_actual_foreground_across_a_long_display_switch() {
+        let game = crate::audio_devices::GameProcess { pid: 7, created: 100 };
+        let pending = |front| switching_display(front, game, 7, Some(100), true, false);
+        // Portal 2: 9.307 s of empty foreground before the same renderer returned.
+        let samples = [(0, 0), (3728, 0), (5015, 0), (9306, 0), (9307, 42)];
+        assert_eq!(samples.into_iter().find(|&(_, front)| !pending(front)), Some((9307, 42)));
+        assert!(!pending(91)); // Alt+Tab to another application
+    }
+
+    #[test]
+    fn dashboard_does_not_extend_return_for_a_lost_or_reused_renderer() {
+        let game = crate::audio_devices::GameProcess { pid: 7, created: 100 };
+        let pending = |pid, birth, visible, iconic| switching_display(0, game, pid, birth, visible, iconic);
+        assert!(!pending(8, Some(100), true, false));
+        assert!(!pending(7, Some(101), true, false));
+        assert!(!pending(7, None, true, false));
+        assert!(!pending(7, Some(100), false, false));
+        assert!(!pending(7, Some(100), true, true));
+    }
+
+    fn wait_for_replacement(expected: Option<u64>, current: Option<u64>, original_exists: bool) -> bool {
+        // A game can recreate its main window. An exited game or a different
+        // process reusing its PID cannot provide that replacement.
+        expected.map_or(original_exists, |birth| current == Some(birth))
+    }
+
+    #[test]
+    fn panel_return_waits_only_for_a_possible_replacement() {
+        assert!(wait_for_replacement(Some(17), Some(17), false));
+        assert!(!wait_for_replacement(Some(17), None, false));
+        assert!(!wait_for_replacement(Some(17), Some(19), false));
+        // Keep the existing retry budget for protected apps whose original
+        // handle can become visible again without exposing a process time.
+        assert!(wait_for_replacement(None, None, true));
+        assert!(!wait_for_replacement(None, None, false));
+        assert!(!wait_for_replacement(None, Some(19), false));
+        assert!(!return_identity(None, None, false));
+    }
+
     fn game_focus_allowed(original: isize, foreground: isize, birth: Option<u64>, current_birth: Option<u64>,
         input: Option<u32>, current_input: Option<u32>, current_request: bool, same_game: bool) -> bool {
         original != 0 && original == foreground && birth.is_some() && birth == current_birth
@@ -1465,6 +2146,160 @@ mod native {
     #[cfg(test)]
     mod windows_key_tests {
         use super::*;
+
+        #[test]
+        fn steam_status_opens_directly_into_a_popup_that_waits_for_its_renderer() {
+            let waiting = Presentation { id: 3, previous: 15, previous_pid: 101, steam_origin: None, closing_guide: None,
+                login: None, dashboard: false, asked: Instant::now(), retry_focus: true, was_minimized: false,
+                cloaked: false, detached: false, surface: 10, previous_creation: Some(50), game: None,
+                hosted_full: false, original_aspect: None, selected_original: false, releasing_dashboard: false,
+                dashboard_recalled: false, activation: None, launch_input: None, launch_serial: Some(21),
+                phase: Phase::Waiting };
+            let bind = |p: &mut Presentation| bind_launch_origin(p, 15, 21, 10, 70, 8);
+            for mut other in [Presentation { launch_serial: Some(22), ..waiting }, Presentation { previous: 14, ..waiting },
+                Presentation { login: Some(LoginSurface::Window), ..waiting }, Presentation { phase: Phase::Returning, ..waiting },
+                Presentation { surface: 11, ..waiting }, Presentation { dashboard: true, ..waiting }] {
+                assert!(!bind(&mut other));
+            }
+            let mut p = waiting;
+            assert!(bind(&mut p));
+            assert_eq!(p.previous, 10);
+            assert_eq!(p.previous_pid, std::process::id());
+            assert_eq!(p.previous_creation, Some(70));
+            assert!(!bind(&mut p));
+            let popup = Presentation { phase: Phase::Visible, detached: true, surface: 11, ..p };
+            let game = crate::audio_devices::GameProcess { pid: 202, created: 77 };
+            assert!(popup_awaits_renderer(&popup, 10, Some(21)));
+            assert!(!launch_panel_claim(&popup, 10, 21, 3, 15, None));
+            assert!(!launch_panel_claim(&popup, 10, 22, 3, 12, Some(game)));
+            assert!(launch_panel_claim(&popup, 10, 21, 3, 12, Some(game)));
+        }
+
+        fn launch_popup() -> Presentation {
+            Presentation { id: 3, previous: 10, previous_pid: 101, steam_origin: None, closing_guide: None,
+                login: None, dashboard: false, asked: Instant::now(), retry_focus: false, was_minimized: false,
+                cloaked: false, detached: true, surface: 11, previous_creation: Some(50), game: None,
+                hosted_full: false, original_aspect: None, selected_original: false, releasing_dashboard: false,
+                dashboard_recalled: false, activation: None, launch_input: Some(8), launch_serial: Some(21),
+                phase: Phase::Visible }
+        }
+
+        #[test]
+        fn preview_only_for_the_original_desktop_renderer() {
+            let p = Presentation { dashboard: true, detached: false, launch_serial: None,
+                game: Some(crate::audio_devices::GameProcess { pid: 101, created: 50 }), ..launch_popup() };
+            assert_eq!(preview_ticket(p, 10, 101, 50), Some((3, 11)));
+            for target in [(11, 101, 50), (10, 102, 50), (10, 101, 51)] {
+                assert!(preview_ticket(p, target.0, target.1, target.2).is_none());
+            }
+            for other in [Presentation { dashboard: false, ..p }, Presentation { detached: true, ..p },
+                Presentation { launch_serial: Some(12), ..p }, Presentation { game: None, ..p },
+                Presentation { releasing_dashboard: true, ..p }, Presentation { phase: Phase::Returning, ..p },
+                Presentation { previous_creation: None, ..p }, Presentation { surface: 0, ..p }] {
+                assert!(preview_ticket(other, 10, 101, 50).is_none());
+            }
+        }
+
+        #[test]
+        fn first_confirmation_supersedes_launcher_blur_without_renewing_retries() {
+            let popup = launch_popup();
+            let requested = Instant::now();
+            let confirmed = requested + Duration::from_millis(909);
+            let game = crate::audio_devices::GameProcess { pid: 202, created: 77 };
+            let bound = Presentation { previous: 12, previous_pid: game.pid, previous_creation: Some(game.created),
+                game: Some(game), activation: Some(renderer_activation(popup, confirmed, 8)), ..popup };
+            assert!(!same_blur_target(popup, bound));
+            assert!(same_blur_target(bound, bound));
+            assert!(renderer_reactivated(&bound, 12, Some(21), Some(8), confirmed + Duration::from_millis(21)));
+            let retry = Presentation { activation: Some(renderer_activation(bound, confirmed + Duration::from_millis(200), 9)), ..bound };
+            assert!(!renderer_reactivated(&retry, 12, Some(21), Some(9), confirmed + Duration::from_millis(800)));
+            assert!(!same_blur_target(bound, Presentation { previous_creation: Some(78), ..bound }));
+            assert!(!same_blur_target(bound, Presentation { releasing_dashboard: true, ..bound }));
+            assert!(!same_blur_target(bound, Presentation { surface: 13, ..bound }));
+        }
+
+        #[test]
+        fn promotion_waits_for_the_same_popup_across_renderer_resize() {
+            let popup = launch_popup();
+            let step = |p, front, previous, ms| promotion_step(Some(p), 3, 10, front, Some(21), previous, Duration::from_millis(ms));
+            let wait = step(popup, 12, Promotion::Ready, 0);
+            assert_eq!(wait, Promotion::Wait { surface: 11, serial: 21 });
+            // The tiny window grows at 451 ms. A third process briefly takes
+            // activation. No command should be sent to either of them.
+            for (ms, front) in [(180, 0), (451, 12), (484, 15), (640, 12)] {
+                assert_eq!(step(popup, front, wait, ms), wait);
+            }
+            let game = crate::audio_devices::GameProcess { pid: 202, created: 77 };
+            assert!(launch_panel_claim(&popup, 10, 21, 3, 12, Some(game)));
+            let retained = Presentation { previous: 12, previous_pid: 202, previous_creation: Some(77),
+                game: Some(game), activation: Some((Instant::now(), 8)), ..popup };
+            assert_eq!(step(retained, 11, wait, 656), Promotion::Ready);
+            assert_eq!(step(popup, 10, wait, 656), Promotion::Ready);
+            assert_eq!(step(popup, 11, Promotion::Ready, 0), Promotion::Ready);
+            assert_eq!(step(popup, 12, wait, 1000), Promotion::Cancel);
+            for changed in [Presentation { id: 4, ..popup }, Presentation { surface: 14, ..popup },
+                Presentation { login: Some(LoginSurface::Window), ..popup }, Presentation { releasing_dashboard: true, ..popup },
+                Presentation { phase: Phase::Returning, ..popup }] {
+                assert_eq!(step(changed, 11, wait, 640), Promotion::Cancel);
+            }
+            assert_eq!(promotion_step(Some(popup), 3, 10, 11, Some(22), wait, Duration::ZERO), Promotion::Cancel);
+            assert_eq!(promotion_step(None, 3, 10, 11, Some(21), wait, Duration::ZERO), Promotion::Cancel);
+        }
+
+        #[test]
+        fn promoted_dashboard_cannot_take_a_different_launch() {
+            let dashboard = Presentation { dashboard: true, detached: false, surface: 10, ..launch_popup() };
+            let game = crate::audio_devices::GameProcess { pid: 202, created: 77 };
+            for renderer in [None, Some(game)] {
+                let claim = |p: &Presentation, serial| launch_panel_claim(p, 10, serial, 3, 12, renderer);
+                assert!(claim(&dashboard, 21));
+                assert!(!claim(&dashboard, 22));
+                assert!(claim(&Presentation { launch_serial: None, ..dashboard }, 22));
+                assert!(!claim(&Presentation { releasing_dashboard: true, ..dashboard }, 21));
+            }
+        }
+
+        #[test]
+        fn early_popup_waits_for_its_renderer_without_claiming_unrelated_windows() {
+            let p = Presentation { id: 3, previous: 10, previous_pid: 101, steam_origin: None, closing_guide: None,
+                login: None, dashboard: false, asked: Instant::now(), retry_focus: false, was_minimized: false,
+                cloaked: false, detached: true, surface: 11, previous_creation: Some(50), game: None,
+                hosted_full: false, original_aspect: None, selected_original: false, releasing_dashboard: false,
+                dashboard_recalled: false, activation: None, launch_input: Some(8), launch_serial: Some(21),
+                phase: Phase::Visible };
+            let game = crate::audio_devices::GameProcess { pid: 202, created: 77 };
+            let claim = |item: &Presentation| launch_panel_claim(item, 10, 21, 3, 12, Some(game));
+            assert!(popup_awaits_renderer(&p, 10, Some(21)));
+            assert!(claim(&p));
+            assert!(!launch_panel_claim(&p, 10, 21, 3, 12, None));
+            assert!(!launch_panel_claim(&p, 10, 21, 4, 12, Some(game)));
+            assert!(!popup_awaits_renderer(&p, 10, None));
+            for other in [Presentation { launch_serial: Some(22), ..p }, Presentation { previous: 13, ..p },
+                Presentation { login: Some(LoginSurface::Window), ..p }, Presentation { phase: Phase::Returning, ..p },
+                Presentation { launch_input: None, ..p }, Presentation { releasing_dashboard: true, ..p },
+                Presentation { surface: 10, ..p }, Presentation { dashboard: true, ..p }] {
+                assert!(!popup_awaits_renderer(&other, 10, Some(21)));
+                assert!(!claim(&other));
+            }
+            let bound = Presentation { previous: 12, game: Some(game), activation: Some((Instant::now(), 8)), ..p };
+            assert!(!popup_awaits_renderer(&bound, 10, Some(21)));
+            assert!(claim(&bound));
+            let (at, _) = bound.activation.unwrap();
+            let second_blur = at + Duration::from_millis(73);
+            assert!(renderer_reactivated(&bound, 12, Some(21), Some(8), second_blur));
+            assert!(!renderer_reactivated(&bound, 12, Some(21), Some(8), at + Duration::from_millis(800)));
+            assert!(!renderer_reactivated(&bound, 12, Some(22), Some(8), second_blur));
+            assert!(!renderer_reactivated(&bound, 14, Some(21), Some(8), second_blur));
+            assert!(!renderer_reactivated(&bound, 12, Some(21), Some(9), second_blur));
+            assert!(!renderer_reactivated(&p, 10, Some(21), Some(8), second_blur));
+            assert!(!claim(&Presentation { activation: None, ..bound }));
+            assert!(!claim(&Presentation { previous: 14, ..bound }));
+            assert!(!claim(&Presentation { game: Some(crate::audio_devices::GameProcess { created: 78, ..game }), ..bound }));
+            let in_main = Presentation { detached: false, surface: 10, ..p };
+            assert!(!popup_awaits_renderer(&in_main, 10, Some(21)));
+            assert!(launch_panel_claim(&in_main, 10, 21, 3, 12, None));
+            assert!(claim(&in_main));
+        }
 
         #[test]
         fn a_hosted_game_prefers_its_own_focus_queue_only_while_the_request_is_current() {
@@ -1777,9 +2612,6 @@ mod native {
                     {
                         continue;
                     }
-                    if dismiss_for_panel(&app) {
-                        std::thread::sleep(Duration::from_millis(120));
-                    }
                     let handle = app.clone();
                     let _ = app.run_on_main_thread(move || show(&handle, true, true));
                 }
@@ -1959,16 +2791,19 @@ mod native {
             }
             // A Store game runs isolated: Windows refuses to attach to it (error 5). Ask again the way Windows
             // honours, after a key nobody sees (0xE8), as the window manager does (launcher::focus_window_firmly).
-            if hosted && valid() {
+            // An ordinary game too (Deathloop, 21 Dec: attached, and the request was refused all the same):
+            // without the foreground the panel would open over a game that still reads the pad.
+            if valid() {
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP};
                 let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: 0xE8, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
                 let taps = [key(0), key(KEYEVENTF_KEYUP)];
                 // Aster's own key is not the player's input.
                 note_pad_activity();
+                crate::launcher::note_own_key();
                 SendInput(taps.len() as u32, taps.as_ptr(), std::mem::size_of::<windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT>() as i32);
                 note_pad_activity();
                 let focused = GetForegroundWindow() == previous && SetForegroundWindow(target) != 0 || GetForegroundWindow() == target;
-                crate::log::info(&format!("Home focus recovery: dashboard={dashboard} hosted=true queue=silent-key focused={focused}"));
+                crate::log::info(&format!("Home focus recovery: dashboard={dashboard} hosted={hosted} queue=silent-key focused={focused}"));
                 if focused { return true; }
             }
         }
@@ -1976,41 +2811,123 @@ mod native {
     }
 
     fn controller_scope(app: &AppHandle, foreground: HWND) -> Option<Scope> {
-        if foreground.is_null() || presented() { return None; }
+        if foreground.is_null() { return None; }
+        if crate::launcher::native_dialog_navigation_window(foreground) {
+            return crate::app_controller::permits_game_input(foreground).then_some(Scope::AppDialog);
+        }
+        if presented() { return None; }
         if crate::steam_dialog_frame::framed() == Some(foreground) {
             return crate::steam_dialog_frame::controller_target(foreground).map(Scope::SteamPrompt);
         }
         if crate::amazon_games::signin::owns(foreground) || crate::artwork_account::owns(foreground) { return Some(Scope::AccountPanel); }
-        if crate::login_window::owns(foreground) { return Some(Scope::Browser); }
+        if crate::login_window::owns(foreground) {
+            return Some(if Scope::app_dialog(foreground) { Scope::AppDialog } else { Scope::Browser });
+        }
         if crate::launch_curtain::configuration_navigation_window(foreground) {
             if !super::gamepad_connected() { return None; }
-            if !crate::app_controller::permits_game_input(foreground) {
-                let state = app.state::<crate::store::AppState>();
-                let user = state.user.lock().unwrap_or_else(|e| e.into_inner());
-                crate::setup_pad::sync_preference(&user.settings);
-            }
             return Some(Scope::configuration(foreground));
         }
         if super::gamepad_connected() {
-            if let Some(dialog) = crate::game_dialog::tracked(foreground) {
+            if let Some(dialog) = crate::game_dialog::interactive(foreground) {
                 return (!crate::xenia_prompt::presented() && crate::app_controller::permits_game_input(foreground))
                     .then_some(Scope::GameDialog(dialog));
             }
         }
-        if crate::launcher::native_dialog_navigation_window(app, foreground) {
-            return Some(Scope::Application);
-        }
-        if crate::launcher::app_navigation_window(foreground) {
+        if crate::launcher::app_navigation_window(foreground)
+            && crate::app_controller::permits_game_input(foreground) {
+            // Andrea, 19 Dec: an app whose properties turn off Aster's mouse and keyboard
+            // gets the controller as it is.
+            if crate::launcher::app_navigation_id(foreground).is_some_and(|id| pad_control_off(app, &id)) { return None; }
+            if Scope::app_dialog(foreground) { return Some(Scope::AppDialog); }
             return Some(if crate::launcher::browser_navigation_window(foreground) { Scope::Browser } else { Scope::Application });
+        }
+        // Item 14: the same app running as administrator. Windows keeps Aster's input out of it, so the
+        // signed helper drives it (setup_pad::follow_elevated) and this loop sends nothing there.
+        if crate::launcher::app_navigation_window(foreground) && crate::app_controller::elevated(foreground)
+            && !crate::launcher::foreground_is_tracked_game(foreground)
+            && !crate::launcher::app_navigation_id(foreground).is_some_and(|id| pad_control_off(app, &id)) {
+            crate::setup_pad::follow_elevated(foreground);
         }
         None
     }
 
+    fn pad_control_off(app: &AppHandle, id: &str) -> bool {
+        let state = app.state::<crate::store::AppState>();
+        let user = state.user.lock().unwrap_or_else(|e| e.into_inner());
+        user.settings.aster.as_ref().and_then(|prefs| prefs.get("appPadControlOff")).and_then(|apps| apps.get(id))
+            .and_then(serde_json::Value::as_bool).unwrap_or(false)
+    }
+
     fn cloak(hwnd: HWND, hidden: bool) -> bool {
+        crate::home_timing::mark(if hidden { "main-cloak" } else { "main-uncloak" });
         let value = i32::from(hidden);
         unsafe {
             DwmSetWindowAttribute(hwnd, DWMWA_CLOAK as u32, (&value as *const i32).cast(),
                 std::mem::size_of_val(&value) as u32) >= 0
+        }
+    }
+
+    /// What closing the Control Center does to main and to the popup, in this order.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum CloseStep {
+        /// The finestra d'avvio is main: put it on top, right under the popup, before anything goes.
+        CurtainUnderPanel,
+        /// No launch is covering the screen: main stops being topmost as before.
+        DropTopmost,
+        HidePanel,
+    }
+
+    /// Andrea, 21 Dec: opening the Control Center during a launch and closing it showed, for a frame,
+    /// the windows the finestra d'avvio hides. Closing dropped main's topmost (the curtain lives in main)
+    /// and the curtain's watchdog raised it again only later. While the curtain covers the screen it
+    /// keeps topmost and is placed first; only then does the Control Center go.
+    fn close_order(curtain_covering: bool) -> [CloseStep; 2] {
+        if curtain_covering { [CloseStep::CurtainUnderPanel, CloseStep::HidePanel] }
+        else { [CloseStep::DropTopmost, CloseStep::HidePanel] }
+    }
+
+    #[test]
+    fn the_curtain_covers_before_the_control_center_goes() {
+        assert_eq!(close_order(true), [CloseStep::CurtainUnderPanel, CloseStep::HidePanel]);
+        assert_eq!(close_order(false), [CloseStep::DropTopmost, CloseStep::HidePanel]);
+        // Never a step that lowers main while the curtain covers.
+        assert!(!close_order(true).contains(&CloseStep::DropTopmost));
+    }
+
+    /// Main gives up topmost after a presentation, except while the launch curtain lives in it:
+    /// then it stays topmost, placed right under `panel` (or at the top) so no frame shows what it hides.
+    fn release_main_topmost(window: &tauri::Window, panel: Option<HWND>) {
+        static WAITING_FOR_CURTAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        for step in close_order(crate::launch_curtain::covering_main()) {
+            match step {
+                CloseStep::CurtainUnderPanel => if let Ok(main) = window.hwnd() {
+                    let after = panel.filter(|panel| !panel.is_null() && *panel != main.0).unwrap_or(HWND_TOPMOST);
+                    unsafe { SetWindowPos(main.0, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) };
+                    if unsafe { GetWindowLongPtrW(main.0, GWL_EXSTYLE) } & WS_EX_TOPMOST as isize == 0 {
+                        unsafe { SetWindowPos(main.0, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) };
+                    }
+                    // The window library still records main as always on top. Clear that once the curtain has
+                    // lowered main itself, so a later style change cannot raise main over the game; by then
+                    // the call changes nothing on screen (HWND_NOTOPMOST on a window that is not topmost).
+                    // One waiting thread is enough, however many panels close meanwhile.
+                    if WAITING_FOR_CURTAIN.swap(true, Ordering::AcqRel) { continue; }
+                    let app = window.app_handle().clone();
+                    std::thread::spawn(move || {
+                        let deadline = Instant::now() + Duration::from_secs(600);
+                        while crate::launch_curtain::covering_main() && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        WAITING_FOR_CURTAIN.store(false, Ordering::Release);
+                        let ui = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            if PRESENTATION.lock().unwrap_or_else(|e| e.into_inner()).is_some() || crate::launch_curtain::covering_main() { return; }
+                            if let Some(main) = ui.get_window("main") { main.set_always_on_top(false).ok(); }
+                        });
+                    });
+                },
+                CloseStep::DropTopmost => { window.set_always_on_top(false).ok(); }
+                CloseStep::HidePanel => {}
+            }
         }
     }
 
@@ -2042,6 +2959,11 @@ mod native {
         if let Some(pending) = pending {
             release_opening_frame(pending.id);
             restore_main_visibility(app, pending);
+            if pending.phase == Phase::Visible {
+                // A destroyed WebView need not deliver pagehide. Retire only its own portal.
+                let _ = app.emit_to("main", "aster-guide", serde_json::json!({ "lostTicket": pending.id }));
+                crate::diagnostics::record_window_event("overlay-window-lost");
+            }
         }
     }
 
@@ -2049,47 +2971,141 @@ mod native {
         !window.is_null() && app.get_window("main").and_then(|main| main.hwnd().ok()).is_some_and(|main| main.0 == window)
     }
 
+
+    // Windows may briefly report no foreground while transferring activation.
+    // A blurred window gets no second event when that transfer eventually ends.
     pub(super) fn panel_blurred(app: &AppHandle, hwnd: isize) {
         let state = *PRESENTATION.lock().unwrap();
         let Some(pending) = state.filter(|item| item.detached && item.surface == hwnd) else { return; };
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(45)).await;
-            let _ = super::on_main(app, move |app| {
-                let state = *PRESENTATION.lock().unwrap();
-                if !state.is_some_and(|item| item.id == pending.id && item.surface == hwnd && item.phase == Phase::Visible) { return; }
-                let foreground = unsafe { GetForegroundWindow() };
-                if foreground.is_null() || foreground as isize == hwnd { return; }
-                // Andrea, 17 Dec (Syndicate): «il pannello di controllo non ha il focus e non lo posso comandare».
-                // An exclusive game that switches display mode hands activation to the next window, Aster's own
-                // main one, while the popup stays on top: the pad then belonged to neither. Same process, so the
-                // focus can simply be taken back by the popup.
-                if is_main_window(app, foreground) {
+            for attempt in 0..=12 {
+                tokio::time::sleep(Duration::from_millis(if attempt == 0 { 45 } else { 80 })).await;
+                let retry = super::on_main(app.clone(), move |app| {
+                    let state = *PRESENTATION.lock().unwrap();
+                    let Some(current) = state.filter(|p| p.id == pending.id && p.surface == hwnd
+                        && p.detached && p.phase == Phase::Visible && !p.releasing_dashboard) else { return false; };
+                    if !same_blur_target(pending, current) {
+                        crate::diagnostics::record_window_event("overlay-blur-superseded");
+                        return false;
+                    }
+                    let foreground = unsafe { GetForegroundWindow() };
                     let popup = hwnd as HWND;
-                    let taken = unsafe { SetForegroundWindow(popup) != 0 || GetForegroundWindow() == popup };
-                    if taken { if let Some(view) = app.get_webview(PANEL_WINDOW) { let _ = view.set_focus(); } }
-                    crate::log::info(&format!("Control Center focus taken back from Aster's main window: {taken}"));
-                    if taken { return; }
-                }
-                // Let the activation watchdog handle the exclusive-fullscreen minimize only during
-                // opening. A later Alt+Tab always releases the overlay.
-                if pending.activation.is_some_and(|(at, input)| at.elapsed() < Duration::from_millis(800)
-                    && last_user_input() == Some(input)) && unsafe { IsIconic(pending.previous as HWND) } != 0 { return; }
-                if let Some(window) = app.get_webview_window(PANEL_WINDOW) { let _ = window.destroy(); }
-            }).await;
+                    if foreground == popup || crate::launcher::native_dialog_navigation_window(foreground) { return false; }
+                    if attempt == 0 { crate::diagnostics::record_window_event("overlay-focus-lost"); }
+
+                    // Only reactivate over the same game during its initial handoff.
+                    if (foreground.is_null() || foreground as isize == current.previous) && current.game.is_some()
+                        && focus_opaque_popup(app, current.id, true) {
+                        crate::diagnostics::record_window_event("overlay-focus-recovered");
+                        return false;
+                    }
+                    // If the main window took activation, both surfaces belong to us.
+                    let main = is_main_window(app, foreground);
+                    if main && super::input_available() && crate::app_controller::input_desktop_matches()
+                        && unsafe { GetForegroundWindow() } == foreground && current_request() == Some(current.id) {
+                        unsafe { SetForegroundWindow(popup); }
+                        if unsafe { GetForegroundWindow() } == popup {
+                            if let Some(view) = app.get_webview(PANEL_WINDOW) { let _ = view.set_focus(); }
+                            crate::diagnostics::record_window_event("overlay-focus-recovered");
+                            return false;
+                        }
+                    }
+                    let opening = current.activation.is_some_and(|(at, input)| at.elapsed() < Duration::from_millis(800)
+                        && last_user_input() == Some(input)) && unsafe { IsIconic(current.previous as HWND) } != 0;
+                    // A first game window may be much smaller than its renderer for
+                    // several frames. Keep the existing observation budget. Only
+                    // the launch tracker can authorize focus over a new process.
+                    let awaiting = current.game.is_none() && current.launch_serial.is_some()
+                        && is_main_window(app, current.previous as HWND)
+                        && popup_awaits_renderer(&current, current.previous, crate::launch_curtain::panel_launch());
+                    // Do not tear down the popup between a renderer reactivation
+                    // and the launch watcher's next verified focus request.
+                    let settling = current.game.is_some() && foreground as isize == current.previous
+                        && renderer_reactivated(&current, foreground as isize, crate::launch_curtain::panel_launch(),
+                            last_user_input(), Instant::now())
+                        && same_hosted_game(current, foreground);
+                    if attempt < 12 && (foreground.is_null() || main || opening || awaiting || settling) { return true; }
+                    // Steam may activate before Guide is released. Give that same
+                    // press the remainder of the existing blur observation budget.
+                    if attempt < 12 && visible_center(&current) && current.closing_guide.is_some_and(|press|
+                        press.matches(current.id, hwnd) && guide_uninterrupted(press)) && passive_steam_home(foreground) {
+                        return true;
+                    }
+                    // The handoff failed or another application is in front. Never
+                    // dismiss a replacement panel or a popup which just regained focus.
+                    let window = app.get_webview_window(PANEL_WINDOW);
+                    if let Some(window) = window.filter(|w| w.hwnd().is_ok_and(|h| h.0 == popup)) {
+                        if PRESENTATION.lock().unwrap().is_some_and(|p| same_blur_target(pending, p))
+                            && unsafe { GetForegroundWindow() } == foreground && window.destroy().is_ok() {
+                            crate::diagnostics::record_window_event("overlay-blur-dismissed");
+                        }
+                    }
+                    false
+                }).await;
+                if !matches!(retry, Ok(true)) { break; }
+            }
         });
     }
 
-    static LAST_GUIDE_SAMPLE: Mutex<Option<Instant>> = Mutex::new(None);
-    pub(super) fn sampled_guide() -> bool {
-        LAST_GUIDE_SAMPLE.lock().unwrap().is_some_and(|at| at.elapsed() <= Duration::from_millis(220))
+    struct GuideSpan {
+        start: u64,
+        last: u64,
+        at: Instant,
     }
 
-    fn dismiss_for_panel(app: &AppHandle) -> bool {
-        if crate::xenia_prompt::presented() { return false; }
-        let Some(id) = crate::launch_curtain::dismiss_all() else { return false; };
-        let _ = app.emit_to("main", "game-launch-dismiss", id);
-        true
+    // SDL and the WebView do not share controller IDs. Compare when the
+    // buttons were sampled, not when a stalled UI finally calls the bridge.
+    static GUIDE_SPANS: Mutex<std::collections::VecDeque<GuideSpan>> =
+        Mutex::new(std::collections::VecDeque::new());
+
+    fn remember_guide(new_press: bool) {
+        let epoch = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let at = Instant::now();
+        let mut spans = GUIDE_SPANS.lock().unwrap_or_else(|e| e.into_inner());
+        if !new_press {
+            if let Some(span) = spans.back_mut() {
+                span.last = epoch;
+                span.at = at;
+                return;
+            }
+        }
+        if spans.len() == 8 { spans.pop_front(); }
+        spans.push_back(GuideSpan { start: epoch, last: epoch, at });
+    }
+
+    fn overlaps_guide(spans: &std::collections::VecDeque<GuideSpan>, window_ms: Option<[u64; 2]>) -> bool {
+        let recent = || spans.back().is_some_and(|s| s.at.elapsed() <= Duration::from_millis(220));
+        let Some([start, end]) = window_ms else { return recent(); };
+        if start == 0 || start > end { return recent(); }
+        // One frame at 30 Hz. Long holds use the last sample, including
+        // volume chords and presses that never generated a UI event.
+        const FRAME_MS: u64 = 34;
+        spans.iter().rev().any(|s| {
+            if s.start == 0 || s.last < s.start { return recent(); }
+            s.start <= end.saturating_add(FRAME_MS) && start <= s.last.saturating_add(FRAME_MS)
+        })
+    }
+
+    pub(super) fn sampled_guide(window_ms: Option<[u64; 2]>) -> bool {
+        overlaps_guide(&GUIDE_SPANS.lock().unwrap_or_else(|e| e.into_inner()), window_ms)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn guide_matches_the_observed_press_even_when_the_ui_is_late() {
+        let at = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        let spans = std::collections::VecDeque::from([
+            GuideSpan {start: 100, last: 160, at},
+            GuideSpan {start: 440, last: 3200, at},
+        ]);
+        assert!(overlaps_guide(&spans, Some([108, 172])));
+        assert!(overlaps_guide(&spans, Some([454, 1104])));
+        assert!(overlaps_guide(&spans, Some([3176, 3220])));
+        assert!(!overlaps_guide(&spans, Some([220, 290])));
+        assert!(!overlaps_guide(&spans, Some([3260, 3300])));
+        assert!(!overlaps_guide(&spans, Some([370, 340])));
+        assert!(!overlaps_guide(&spans, None));
     }
 
     // A Home press while the host is yielding belongs to this presentation only.
@@ -2119,7 +3135,23 @@ mod native {
         assert_eq!(slot, Some(8));
     }
 
+    // A held Home belongs to the panel that was opening, even if its IPC hasn't returned.
+    static DASHBOARD_AFTER_PANEL: AtomicU32 = AtomicU32::new(0);
+
+    fn request_dashboard(app: &AppHandle, panel: Presentation) {
+        DASHBOARD_AFTER_PANEL.store(0, Ordering::Release);
+        let _ = consume_ticket(panel.id);
+        let _ = app.emit_to("main", "aster-dashboard", panel.detached.then_some(panel.id));
+    }
+
     pub(super) fn finish_panel_open(app: &AppHandle, id: u32) {
+        let current = *PRESENTATION.lock().unwrap();
+        if let Some(panel) = current.filter(|p| p.id == id && !p.dashboard && p.phase == Phase::Visible) {
+            if DASHBOARD_AFTER_PANEL.load(Ordering::Acquire) == id {
+                request_dashboard(app, panel);
+                return;
+            }
+        }
         if !PRESENTATION.lock().unwrap().is_some_and(|p| p.id == id && !p.dashboard
             && p.phase == Phase::Visible && p.login.is_none()) || !consume_ticket(id) { return; }
         let _ = app.emit_to("main", "aster-guide", serde_json::json!({ "closeTicket": id }));
@@ -2135,37 +3167,101 @@ mod native {
 
     pub(super) fn superseded(id: u32) -> bool { *SUPERSEDED.lock().unwrap() == Some(id) }
 
-    fn supersedes_return(game_panel: bool, returning: bool, detached: bool) -> bool {
-        game_panel && returning && detached
+    fn supersedes_return(phase: Phase, detached: bool, dashboard: bool, login: bool) -> bool {
+        phase == Phase::Returning && detached && !dashboard && !login
     }
 
     #[test]
-    fn only_a_game_panel_handing_back_is_superseded() {
-        assert!(supersedes_return(true, true, true));
-        // Still opening: parity decides, so open then Home closes once it is up.
-        assert!(!supersedes_return(true, false, true));
-        // Inside Aster's own window the window state is shared with the next presentation.
-        assert!(!supersedes_return(true, true, false));
-        // The window manager, a sign-in screen or no confirmed game keep their own handling.
-        assert!(!supersedes_return(false, true, true));
+    fn only_a_detached_control_center_handing_back_can_be_reopened() {
+        assert!(supersedes_return(Phase::Returning, true, false, false));
+        assert!(!supersedes_return(Phase::Waiting, true, false, false));
+        assert!(!supersedes_return(Phase::Visible, true, false, false));
+        assert!(!supersedes_return(Phase::Returning, false, false, false));
+        assert!(!supersedes_return(Phase::Returning, true, true, false));
+        assert!(!supersedes_return(Phase::Returning, true, false, true));
     }
 
-    // Ends a detached return when the game itself is in front, or can be put there because only
-    // the closing popup (or nothing) stands in front of it. Anything else keeps the old return.
-    fn take_return(app: &AppHandle, p: Presentation) -> bool {
-        if crate::launch_curtain::live_process_creation(p.previous_pid) != p.previous_creation { return false; }
-        let original = p.previous as HWND;
-        let target = if hosted_target(p) {
-            same_hosted_game(p, original).then_some(original)
-        } else if unsafe { IsWindow(original) != 0 } && window_pid(original) == p.previous_pid { Some(original) }
-            else { crate::launcher::main_windows(&[p.previous_pid]).into_iter().next() };
-        let Some(target) = target else { return false };
-        let foreground = unsafe { GetForegroundWindow() };
-        if window_pid(foreground) != p.previous_pid {
-            if !foreground.is_null() && foreground as isize != p.surface { return false; }
-            crate::launcher::focus_window(target);
+    // One application can own several windows. A browser or a shared app host
+    // must not be resumed on a different window merely because its PID matches.
+    fn reclaim_app_window(
+        original: isize,
+        popup: isize,
+        created: Option<u64>,
+        mut observe: impl FnMut() -> Option<(u64, isize)>,
+        focus: impl FnOnce(),
+    ) -> bool {
+        if original == 0 || original == popup { return false; }
+        let Some(expected) = created else { return false };
+        let Some((live, front)) = observe() else { return false };
+        if live != expected { return false; }
+        if front == original { return true; }
+        if front != popup && front != 0 { return false; }
+        focus();
+        observe() == Some((expected, original))
+    }
+
+    #[test]
+    fn app_return_rechecks_the_exact_window_after_focus() {
+        for before in [0, 20] {
+            for after in [Some((7, 10)), Some((7, 11)), Some((8, 10)), Some((7, 20)), Some((7, 0)), None] {
+                let mut samples = [Some((7, before)), after].into_iter();
+                let mut requested = false;
+                let resumed = reclaim_app_window(10, 20, Some(7), || samples.next().unwrap(), || requested = true);
+                assert!(requested);
+                assert_eq!(resumed, after == Some((7, 10)));
+            }
         }
-        if window_pid(unsafe { GetForegroundWindow() }) != p.previous_pid { return false; }
+    }
+
+    #[test]
+    fn app_return_never_redirects_another_window_or_an_unverified_process() {
+        let no_focus = || -> () { panic!("unexpected focus request") };
+        assert!(reclaim_app_window(10, 20, Some(7), || Some((7, 10)), no_focus));
+        assert!(!reclaim_app_window(10, 20, None, || None, no_focus));
+        for sample in [Some((7, 11)), Some((8, 20)), None] {
+            assert!(!reclaim_app_window(10, 20, Some(7), || sample, no_focus));
+        }
+    }
+
+    fn take_return(app: &AppHandle, p: Presentation) -> bool {
+        let original = p.previous as HWND;
+        let target = if p.game.is_none() {
+            if p.previous_pid == 0 || p.previous_pid == std::process::id() { return false; }
+            let observe = || {
+                if !crate::app_controller::input_desktop_matches()
+                    || !PRESENTATION.lock().unwrap().is_some_and(|item| item.id == p.id && item.phase == Phase::Returning)
+                {
+                    return None;
+                }
+                let created = crate::launch_curtain::live_process_creation(p.previous_pid)?;
+                if unsafe { IsWindowVisible(original) == 0 || IsIconic(original) != 0 }
+                    || window_pid(original) != p.previous_pid
+                {
+                    return None;
+                }
+                let front = unsafe { GetForegroundWindow() };
+                if front as isize == p.surface && window_pid(front) != std::process::id() { return None; }
+                Some((created, front as isize))
+            };
+            if !reclaim_app_window(p.previous, p.surface, p.previous_creation, observe, || {
+                crate::launcher::focus_window(original);
+            }) { return false; }
+            original
+        } else {
+            if crate::launch_curtain::live_process_creation(p.previous_pid) != p.previous_creation { return false; }
+            let target = if hosted_target(p) {
+                same_hosted_game(p, original).then_some(original)
+            } else if unsafe { IsWindow(original) != 0 } && window_pid(original) == p.previous_pid { Some(original) }
+                else { crate::launcher::main_windows(&[p.previous_pid]).into_iter().next() };
+            let Some(target) = target else { return false };
+            let foreground = unsafe { GetForegroundWindow() };
+            if window_pid(foreground) != p.previous_pid {
+                if !foreground.is_null() && foreground as isize != p.surface { return false; }
+                crate::launcher::focus_window(target);
+            }
+            if window_pid(unsafe { GetForegroundWindow() }) != p.previous_pid { return false; }
+            target
+        };
         {
             let mut state = PRESENTATION.lock().unwrap();
             if !state.is_some_and(|item| item.id == p.id && item.phase == Phase::Returning) { return false; }
@@ -2193,6 +3289,193 @@ mod native {
             unsafe { IsIconic(original) } != 0, unsafe { IsWindowVisible(original) } != 0)
     }
 
+    #[derive(Clone, Copy)]
+    struct HomeOrigin {
+        window: isize,
+        game: Option<crate::audio_devices::GameProcess>,
+        input: Option<u32>,
+        pressed: Instant,
+    }
+
+    fn passive_steam_home(front: HWND) -> bool {
+        crate::launch_curtain::steam_window(front)
+            && ["Steam", "Steam Big Picture Mode"].iter().any(|name| crate::launcher::window_title(front).eq_ignore_ascii_case(name))
+            && crate::steam_dialog_frame::framed() != Some(front)
+            && crate::launch_curtain::passive_steam_window(front)
+    }
+
+    fn steam_return_matches(expected: Option<crate::audio_devices::GameProcess>,
+        actual: Option<crate::audio_devices::GameProcess>, main: bool) -> bool {
+        expected == actual && main == expected.is_none()
+    }
+
+    #[test]
+    fn steam_home_never_substitutes_another_game_or_a_reused_process() {
+        let game = crate::audio_devices::GameProcess { pid: 7, created: 100 };
+        assert!(steam_return_matches(Some(game), Some(game), false));
+        assert!(steam_return_matches(None, None, true));
+        assert!(!steam_return_matches(None, None, false));
+        assert!(!steam_return_matches(Some(game), None, true));
+        assert!(!steam_return_matches(None, Some(game), false));
+        assert!(!steam_return_matches(Some(game), Some(crate::audio_devices::GameProcess { pid: 7, created: 101 }), false));
+        assert!(!steam_return_matches(Some(game), Some(crate::audio_devices::GameProcess { pid: 9, created: 100 }), false));
+    }
+
+    fn steam_origin_live(app: &AppHandle, origin: HomeOrigin) -> bool {
+        let original = origin.window as HWND;
+        if original.is_null() || unsafe { IsWindowVisible(original) == 0 || IsIconic(original) != 0 } { return false; }
+        steam_return_matches(origin.game, origin.game.and_then(|_| crate::launcher::confirmed_foreground_game(app, original)),
+            is_main_window(app, original))
+    }
+
+    fn steam_took_home(app: &AppHandle, origin: HomeOrigin, front: HWND) -> bool {
+        let original = origin.window as HWND;
+        if front.is_null() || front == original || original.is_null() || origin.input.is_none()
+            || origin.pressed.elapsed() > Duration::from_millis(1500)
+            || origin.input != last_user_input() || super::HOME_SHORTCUT.load(Ordering::Acquire) != 0 { return false; }
+        passive_steam_home(front) && steam_origin_live(app, origin)
+    }
+
+    // Retarget only after activation, or if the original window itself
+    // regained focus during preparation. Never accept a replacement process.
+    fn apply_steam_origin(app: &AppHandle, pending: &mut Presentation) {
+        let Some(origin) = pending.steam_origin.take() else { return };
+        let source = pending.previous as HWND;
+        if pending.login.is_some() || !passive_steam_home(source)
+            || window_pid(source) != pending.previous_pid || pending.previous_creation.is_none()
+            || crate::launch_curtain::live_process_creation(pending.previous_pid) != pending.previous_creation {
+            return;
+        }
+        let original = origin.window as HWND;
+        let owner = window_pid(original);
+        let Some(birth) = crate::launch_curtain::live_process_creation(owner) else { return };
+        if !steam_origin_live(app, origin) || window_pid(original) != owner { return; }
+        pending.previous = origin.window;
+        pending.previous_pid = owner;
+        pending.previous_creation = Some(birth);
+        pending.game = origin.game;
+        pending.hosted_full = origin.game.is_some_and(|game| game.pid != owner)
+            && crate::gaming_mode::hosted_shape(original) == Some(true);
+        pending.original_aspect = origin.game.and_then(|_| monitor_aspect(original));
+        crate::log::info("Home retained the original return window after Steam activation");
+    }
+
+    fn visible_center(p: &Presentation) -> bool {
+        p.phase == Phase::Visible && !p.dashboard && !p.releasing_dashboard && p.login.is_none()
+    }
+
+    fn guide_uninterrupted(press: PanelPress) -> bool {
+        press.uninterrupted(Instant::now(), raw_input_tick(), super::HOME_SHORTCUT.load(Ordering::Acquire))
+    }
+
+    // Keep a short Guide bound to its panel until the frontend finishes closing.
+    // The usual game input filter can hide a real click near a pad report.
+    fn close_from_guide(app: &AppHandle, press: PanelPress) {
+        if !super::input_available() { return; }
+        let front = unsafe { GetForegroundWindow() };
+        let on_panel = front as isize == press.surface;
+        let steam = !on_panel && !front.is_null() && crate::launch_curtain::steam_window(front);
+        let uninterrupted = guide_uninterrupted(press);
+        let may_recover = uninterrupted && (on_panel || (steam && passive_steam_home(front)))
+            && unsafe { GetForegroundWindow() == front };
+        {
+            let mut state = PRESENTATION.lock().unwrap();
+            let Some(p) = state.as_mut().filter(|p| visible_center(p) && press.matches(p.id, p.surface)
+                && p.closing_guide == Some(press)) else { return };
+            p.closing_guide = may_recover.then_some(press.released(front as isize));
+        }
+        if !front.is_null() && !on_panel && !steam && uninterrupted && unsafe { GetForegroundWindow() == front } {
+            return show(app, false, false);
+        }
+        crate::diagnostics::record_window_event("overlay-request");
+        if on_panel && unsafe { GetForegroundWindow() == front } {
+            let _ = app.emit_to("main", "aster-guide", None::<u32>);
+        } else {
+            // A toggle would present a new panel over Steam. Even if Windows
+            // refuses activation, dismiss only the panel that owned this press.
+            let _ = app.emit_to("main", "aster-guide", serde_json::json!({ "closeTicket": press.ticket }));
+        }
+    }
+
+    // Steam may activate on release, while the panel is fading out. Check
+    // again immediately before the normal return and never force activation.
+    fn recover_closing_panel(p: &Presentation, press: PanelPress) {
+        let front = unsafe { GetForegroundWindow() };
+        let panel = p.surface as HWND;
+        if !visible_center(p) || !press.matches(p.id, p.surface) || !press.may_return(front as isize)
+            || front as isize == p.previous
+            || !super::input_available() || !crate::app_controller::input_desktop_matches()
+            || !passive_steam_home(front) || window_pid(panel) != std::process::id()
+            || unsafe { IsWindowVisible(panel) == 0 || IsIconic(panel) != 0 }
+            || !guide_uninterrupted(press)
+            || unsafe { GetForegroundWindow() != front } { return; }
+        unsafe { SetForegroundWindow(panel); }
+        let restored = unsafe { GetForegroundWindow() == panel };
+        crate::log::info(&format!("Home Steam activation before panel return: restored={restored}"));
+    }
+
+    // Steam also receives the physical button. A passive Steam window may activate
+    // between button down and button up, or just after the panel becomes visible.
+    fn show_pad_home(app: &AppHandle, dashboard: bool, origin: Option<HomeOrigin>) {
+        let Some(origin) = origin.filter(|_| !presented() && super::input_available()) else {
+            return show(app, dashboard, false);
+        };
+        let front = unsafe { GetForegroundWindow() };
+        let conflict = steam_took_home(app, origin, front);
+        if conflict && unsafe { GetForegroundWindow() == front } {
+            crate::launch_curtain::panel_requested();
+            let original = origin.window as HWND;
+            let restored = unsafe { SetForegroundWindow(original) != 0 || GetForegroundWindow() == original }
+                || (is_main_window(app, original) && focus_from_guide_gesture(original, front));
+            crate::log::info(&format!("Home Steam activation before panel: restored={restored}"));
+        }
+        show(app, dashboard, false);
+        super::steam_home::check(app, origin.game, conflict);
+
+        // Windows may refuse to activate the game before Aster owns the
+        // foreground. Keep Steam as the activation source for the focus checks,
+        // but never make it Back's destination just because Home raised it.
+        let interrupted = conflict && unsafe { GetForegroundWindow() == front }
+            && steam_took_home(app, origin, front);
+        let ticket = {
+            let mut state = PRESENTATION.lock().unwrap();
+            if let Some(p) = state.as_mut().filter(|p| interrupted && p.phase == Phase::Waiting
+                && p.asked >= origin.pressed && p.previous == front as isize && p.login.is_none()
+                && p.previous_creation.is_some() && p.game.is_none()) {
+                p.steam_origin = Some(origin);
+            }
+            state.filter(|p| p.previous == origin.window || p.steam_origin.is_some()).map(|p| p.id)
+        };
+        if ticket.is_none() && !(dashboard && is_main_window(app, origin.window as HWND)) { return; }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            for _ in 0..6 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let front = unsafe { GetForegroundWindow() } as isize;
+                if front == 0 || front == origin.window || window_pid(front as HWND) == std::process::id() { continue; }
+                let pending = *PRESENTATION.lock().unwrap();
+                if pending.is_some_and(|p| Some(p.id) == ticket && p.phase == Phase::Waiting) { continue; }
+                let _ = super::on_main(app, move |app| {
+                    let active = front as HWND;
+                    if unsafe { GetForegroundWindow() != active } || !steam_took_home(app, origin, active) { return; }
+                    let current = *PRESENTATION.lock().unwrap();
+                    let target = match (current, ticket) {
+                        (Some(p), Some(id)) if p.id == id && p.phase == Phase::Visible && !p.releasing_dashboard => p.surface,
+                        (None, None) if dashboard => origin.window,
+                        _ => return,
+                    } as HWND;
+                    if target.is_null() || window_pid(target) != std::process::id()
+                        || unsafe { GetForegroundWindow() != active || IsWindowVisible(target) == 0 || IsIconic(target) != 0 } { return; }
+                    let restored = unsafe { SetForegroundWindow(target) != 0 || GetForegroundWindow() == target }
+                        || focus_from_guide_gesture(target, active);
+                    crate::log::info(&format!("Home Steam activation after panel: restored={restored}"));
+                    super::steam_home::check(app, origin.game, true);
+                }).await;
+                break;
+            }
+        });
+    }
+
     fn show(app: &AppHandle, dashboard: bool, from_windows_key: bool) {
         show_for(app, dashboard, from_windows_key, None);
     }
@@ -2200,15 +3483,39 @@ mod native {
     fn show_for(app: &AppHandle, dashboard: bool, from_windows_key: bool, returning: Option<Presentation>) {
         if !super::input_available() { return; }
         let asked = Instant::now();
+        crate::launch_curtain::panel_requested();
         let event = if dashboard { "aster-dashboard" } else { "aster-guide" };
+        crate::diagnostics::record_window_event(if dashboard { "dashboard-request" } else { "overlay-request" });
         let Some(window) = app.get_window("main") else { return };
         let Ok(hwnd) = window.hwnd() else { return };
         let presentation = *PRESENTATION.lock().unwrap();
         let mut phase = presentation.map(|item| item.phase);
         let mut returning = returning;
         if let Some(p) = presentation.filter(|p| matches!(p.phase, Phase::Waiting | Phase::Returning)) {
+            if dashboard && p.phase == Phase::Waiting && !p.dashboard {
+                DASHBOARD_AFTER_PANEL.store(p.id, Ordering::Release);
+                return;
+            }
+            // Home during a display switch recalls the existing dashboard.
+            // Its outstanding Back command must not send it away a second time.
+            if p.surface == hwnd.0 as isize && dashboard_switch_pending(p.id)
+                && crate::app_controller::input_desktop_matches() && unsafe { GetForegroundWindow().is_null() } {
+                crate::launcher::focus_window(hwnd.0);
+                if unsafe { GetForegroundWindow() } == hwnd.0 {
+                    let mut state = PRESENTATION.lock().unwrap();
+                    let Some(current) = state.as_mut().filter(|item| item.id == p.id && item.phase == Phase::Returning)
+                        else { return; };
+                    current.phase = Phase::Visible;
+                    current.dashboard_recalled = true;
+                    drop(state);
+                    repair_dashboard_order(p.id);
+                    if !dashboard { let _ = app.emit_to("main", event, None::<u32>); }
+                    return;
+                }
+            }
             let game_panel = !dashboard && !p.dashboard && p.login.is_none() && p.game.is_some();
-            if supersedes_return(game_panel, p.phase == Phase::Returning, p.detached) && take_return(app, p) {
+            // Home and the window manager may interrupt a detached Control Center return.
+            if supersedes_return(p.phase, p.detached, p.dashboard, p.login.is_some()) && take_return(app, p) {
                 // The new request wins over the hand-back still in progress.
                 phase = None;
                 returning = returning.or(Some(p));
@@ -2227,9 +3534,16 @@ mod native {
         if !dashboard && crate::launcher::xbox_game_bar(app, foreground) {
             if crate::app_controller::open_game_bar(foreground) { return; }
         }
-        // Tab and the Windows key do not pass through the controller loop.
-        dismiss_for_panel(app);
         let login = login_surface(foreground);
+        // Preserve the live popup and its ticket through the launch handoff.
+        // The dashboard mounts in main, but promotion waits for confirmed focus.
+        if dashboard && login.is_none() {
+            if let Some(p) = presentation.filter(|p| popup_awaits_renderer(p, hwnd.0 as isize,
+                crate::launch_curtain::panel_launch())) {
+                request_dashboard(app, p);
+                return;
+            }
+        }
         // A visible presentation with another program in front was left behind: the panel closed
         // without guide_restore, or the game took the foreground back. Aster is then topmost but
         // not focused, so the game would keep the pad under the panel. Release it and present anew.
@@ -2244,7 +3558,7 @@ mod native {
                     if let Some(popup) = app.get_webview_window(PANEL_WINDOW) { let _ = popup.destroy(); }
                 }
                 crate::log::warn("Home presentation was left open behind another window; presenting again");
-                let _ = window.set_always_on_top(false);
+                release_main_topmost(&window, None);
                 phase = None;
             }
         }
@@ -2259,12 +3573,26 @@ mod native {
                 if dashboard { "window manager" } else { "Control Center" }));
             crate::launcher::to_front(app);
             let _ = window.set_focus();
+        } else if presentation.is_none() && login.is_none() && foreground != hwnd.0
+            && crate::launch_curtain::steam_progress_behind_cover(hwnd.0, foreground)
+            && crate::app_controller::input_desktop_matches() && unsafe { GetForegroundWindow() == foreground } {
+            // Record the launch screen, not Steam's disappearing progress window,
+            // as Back's destination. Only trust the actual foreground sampled below.
+            if unsafe { SetForegroundWindow(hwnd.0) } == 0
+                && crate::launch_curtain::steam_progress_behind_cover(hwnd.0, foreground) {
+                focus_from_guide_gesture(hwnd.0, foreground);
+            }
         }
         // The Control Center is always its own window over whatever is in front, Aster included
         // (Andrea, 9 Dec, request 103): Aster's page is never brought forward under it. Only the window
         // manager (dashboard) still opens inside Aster's window.
         let foreground = unsafe { GetForegroundWindow() };
-        if phase == Some(Phase::Visible) || (dashboard && foreground == hwnd.0 && login.is_none()) {
+        if let Some(p) = presentation.filter(|p| dashboard && phase == Some(Phase::Visible) && !p.dashboard) {
+            request_dashboard(app, p);
+            return;
+        }
+        if phase == Some(Phase::Visible) || (dashboard && foreground == hwnd.0 && login.is_none()
+            && !crate::launch_curtain::covering_main() && !crate::launch_curtain::preparing_cover()) {
             if from_windows_key && !dashboard {
                 let _ = app.emit_to("main", event, serde_json::json!({ "windowsKey": null }));
             } else {
@@ -2283,7 +3611,14 @@ mod native {
             let _ = app.emit_to("main", event, None::<u32>);
             return;
         }
-        if own && login.is_none() && (dashboard || panel == Some(foreground)) {
+        if own && login.is_none() && panel == Some(foreground) {
+            // A popup with no presentation is orphaned. A long press must still reach the manager.
+            if dashboard {
+                if let Some(popup) = app.get_webview_window(PANEL_WINDOW) { let _ = popup.destroy(); }
+                crate::launcher::to_front(app);
+                let _ = app.emit_to("main", event, None::<u32>);
+                return;
+            }
             crate::log::info(&format!("Home ignored: Aster is in front and {} is already showing",
                 if dashboard { "the window manager" } else { "its panel" }));
             return;
@@ -2304,14 +3639,19 @@ mod native {
         let cloaked = was_minimized && cloak(hwnd.0, true);
         if cloaked { unsafe { ShowWindow(hwnd.0, SW_SHOWNOACTIVATE) }; }
         let pending = Presentation { id, previous: foreground as isize, previous_pid, login, dashboard, asked,
+            steam_origin: None,
+            closing_guide: None,
             retry_focus: from_windows_key || (!dashboard && login.is_none() && !own), was_minimized, cloaked,
             detached: false, surface: hwnd.0 as isize, previous_creation, game, activation: None,
+            launch_input: (foreground == hwnd.0).then(last_user_input).flatten(),
+            launch_serial: crate::launch_curtain::panel_launch(),
             hosted_full: prior.is_some() || game.is_some_and(|g| g.pid != previous_pid)
                 && crate::gaming_mode::hosted_shape(foreground) == Some(true),
             original_aspect: prior.and_then(|r| r.original_aspect).or_else(|| game.and_then(|_| monitor_aspect(foreground))),
-            selected_original: false, releasing_dashboard: false,
+            selected_original: false, releasing_dashboard: false, dashboard_recalled: false,
             phase: Phase::Waiting };
         *PRESENTATION.lock().unwrap() = Some(pending);
+        crate::home_timing::mark(if dashboard { "open-requested-dashboard" } else { "open-requested-panel" });
         crate::webview_memory::panel_requested(app);
         let sent = if from_windows_key && !dashboard {
             app.emit_to("main", event, serde_json::json!({ "windowsKey": id }))
@@ -2505,6 +3845,8 @@ mod native {
                     let _ = window.destroy();
                     return deny("initial monitor geometry");
                 }
+                // Item 52: the panel animates like the rest of Aster, whatever Windows says (motion.rs).
+                crate::motion::follow(window.as_ref());
                 NewWindowResponse::Create { window }
             }
             Err(error) => {
@@ -2519,6 +3861,45 @@ mod native {
     fn detached_refused(step: &str) -> bool {
         crate::log::warn(&format!("Control Center separate window refused: {step}"));
         false
+    }
+
+    /// Andrea, 23 Dec: «con il Control Center aperto il gioco continua a ricevere il controller». Every
+    /// opening says whether Aster's window really is the one in front with the keyboard, and what was in
+    /// front before. A game that still moves under the panel after «foreground=true» reads the pad from
+    /// behind, which no window can prevent; after «foreground=false» it simply kept the front.
+    fn log_panel_open(dashboard: bool, place: &str, surface: HWND, p: &Presentation) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
+        let front = unsafe { GetForegroundWindow() };
+        let obtained = !surface.is_null() && front == surface;
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let queue = obtained && unsafe { GetGUIThreadInfo(0, &mut info) } != 0;
+        let before = if p.previous_pid == std::process::id() { "Aster" } else if p.game.is_some() { "game" } else { "program" };
+        let line = format!("{} open: where={place} foreground={obtained} active={} keyboard={} before={before} class={} in_front_now={}",
+            if dashboard { "Window manager" } else { "Control Center" },
+            queue && info.hwndActive == surface, queue && !info.hwndFocus.is_null(),
+            focus_window_class(p.previous as HWND), if obtained { String::from("Aster") } else { focus_window_class(front) });
+        if obtained { crate::log::info(&line); } else { crate::log::warn(&line); }
+        obtained
+    }
+
+    /// The panel shown inside Aster's window over a game, and the game in front again by its own doing: it
+    /// would read the pad under a panel that answers the same buttons. Aster asks for the front again, the
+    /// way the window manager does. The separate window needs none of this: it closes when it loses the front.
+    fn reclaim_main_panel(app: &AppHandle, id: u32, attempt: u8) {
+        let Some(p) = PRESENTATION.lock().unwrap().filter(|p| p.id == id && p.phase == Phase::Visible && !p.detached
+            && !p.dashboard && p.login.is_none() && !p.releasing_dashboard) else { return; };
+        let main = p.surface as HWND;
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_null() || front == main || window_pid(front) != p.previous_pid || !is_main_window(app, main)
+            || !super::input_available() || !crate::app_controller::input_desktop_matches() { return; }
+        let taken = crate::launcher::focus_window_firmly(main) && unsafe { GetForegroundWindow() } == main;
+        if taken {
+            if let Some(view) = app.get_webview("main") { let _ = view.set_focus(); }
+            crate::log::info(&format!("Control Center: the game had taken the front back under the panel; Aster has it again (attempt {attempt})"));
+        } else {
+            crate::log::warn(&format!("Control Center: the game has the front under the panel and Windows refused to give it back (attempt {attempt}, in front: {})",
+                focus_window_class(unsafe { GetForegroundWindow() })));
+        }
     }
 
     // ApplicationFrameHost can own several unrelated windows. The frame may
@@ -2571,6 +3952,21 @@ mod native {
         if let Some(p) = PRESENTATION.lock().unwrap().as_mut().filter(|p| p.id == id) {
             p.releasing_dashboard = false;
         }
+    }
+
+    fn preview_ticket(p: Presentation, handle: isize, pid: u32, created: u64) -> Option<(u32, isize)> {
+        (p.dashboard && p.phase == Phase::Visible && !p.detached && !p.releasing_dashboard
+            && p.login.is_none() && p.launch_serial.is_none() && p.surface != 0
+            && p.previous == handle && p.previous_pid == pid && p.previous_creation == Some(created)
+            && p.game.is_some_and(|g| (g.pid, g.created) == (pid, created)))
+            .then_some((p.id, p.surface))
+    }
+
+    pub(crate) fn desktop_return_preview(handle: isize, pid: u32, created: u64) -> Option<(u32, isize)> {
+        let p = (*PRESENTATION.lock().unwrap())?;
+        let ticket = preview_ticket(p, handle, pid, created)?;
+        (!crate::gaming_mode::active() && !crate::launch_curtain::has_projection(handle as _)
+            && !crate::launch_curtain::projected_before(handle as _, pid, created)).then_some(ticket)
     }
 
     pub(crate) fn hosted_dashboard_ticket(handle: isize, pid: u32, created: u64) -> Option<u32> {
@@ -2812,6 +4208,7 @@ mod native {
             }
             crate::native_cursor::hide_on_entry(target);
             finish_exclusive_activation(app.clone(), pending);
+            log_panel_open(pending.dashboard, if change.detached { "separate window" } else { "Aster's window" }, target, &pending);
             crate::log::info(&format!("Home UWP switch complete: dashboard={} minimized={minimized} elapsed_ms={}", pending.dashboard, pending.asked.elapsed().as_millis()));
             return Some(true);
         }
@@ -2887,7 +4284,7 @@ mod native {
         if change.detached {
             if let Some(window) = app.get_webview_window(PANEL_WINDOW) { let _ = window.destroy(); }
         } else {
-            if let Some(window) = app.get_window("main") { let _ = window.set_always_on_top(false); }
+            if let Some(window) = app.get_window("main") { release_main_topmost(&window, None); }
             crate::window_previews::clear();
             abort_wait(app, pending);
         }
@@ -2897,6 +4294,19 @@ mod native {
     thread_local! {
         static PANEL_BLACK: std::cell::RefCell<Option<(u32, crate::launch_curtain::PanelBlack)>> =
             const { std::cell::RefCell::new(None) };
+    }
+
+    // Steam's automatic status window can still own the foreground while
+    // Home opens. Only rebind the same pending popup, before it becomes visible.
+    fn bind_launch_origin(p: &mut Presentation, front: isize, serial: u64, main: isize, birth: u64, input: u32) -> bool {
+        if p.phase != Phase::Waiting || p.dashboard || p.login.is_some() || p.game.is_some()
+            || p.previous != front || p.launch_serial != Some(serial) || p.launch_input.is_some()
+            || p.steam_origin.is_some() || main == 0 || main == front || p.surface != main { return false; }
+        p.previous = main;
+        p.previous_pid = std::process::id();
+        p.previous_creation = Some(birth);
+        p.launch_input = Some(input);
+        true
     }
 
     fn present_detached(app: &AppHandle, id: u32, deferred: &mut Option<HostedSwitch>) -> bool {
@@ -2910,6 +4320,14 @@ mod native {
         if !fit_panel(hwnd.0, previous, true) {
             return detached_refused("show");
         }
+        crate::home_timing::mark("panel-shown");
+        let main = request.surface as HWND;
+        let progress = request.launch_serial.filter(|&serial| request.launch_input.is_none()
+            && request.game.is_none() && request.steam_origin.is_none() && request.previous == previous as isize
+            && request.previous_creation.is_some() && window_pid(previous) == request.previous_pid
+            && crate::launch_curtain::live_process_creation(request.previous_pid) == request.previous_creation
+            && is_main_window(app, main) && crate::app_controller::input_desktop_matches()
+            && crate::launch_curtain::steam_progress_for_panel(main, previous, Some(serial)));
         if unsafe { GetForegroundWindow() } != previous || !detached_requested(app, id)
             || !same_hosted_game(request, previous) || unsafe { GetForegroundWindow() } != previous {
             let _ = popup.destroy();
@@ -2920,11 +4338,21 @@ mod native {
         if !focused && !retry_panel_focus(hwnd.0, previous, request, activation.map(|(_, input)| input)) {
             *deferred = yield_game_frame(app, hwnd.0, request, true, activation.map(|(_, input)| input));
             if deferred.is_some() { return false; }
+            log_panel_open(false, "separate window", hwnd.0, &request);
             let _ = popup.destroy();
             return detached_refused("focus refused by Windows");
         }
         let Some(mut pending) = take_waiting(id) else { let _ = popup.destroy(); return detached_refused("request ended"); };
-        pending.previous = previous as isize;
+        if pending.previous == previous as isize { apply_steam_origin(app, &mut pending); }
+        else { pending.previous = previous as isize; pending.steam_origin = None; }
+        if let Some(serial) = progress.filter(|&s| crate::launch_curtain::panel_launch() == Some(s)
+            && unsafe { GetForegroundWindow() } == hwnd.0 && is_main_window(app, main)) {
+            if let (Some(birth), Some(input)) = (crate::launch_curtain::live_process_creation(std::process::id()), last_user_input()) {
+                if bind_launch_origin(&mut pending, previous as isize, serial, main as isize, birth, input) {
+                    crate::log::info("Control Center waiting for renderer after Steam progress");
+                }
+            }
+        }
         pending.phase = Phase::Visible;
         pending.detached = true;
         pending.surface = hwnd.0 as isize;
@@ -2937,28 +4365,171 @@ mod native {
         *PRESENTATION.lock().unwrap() = Some(pending);
         crate::native_cursor::hide_on_entry(hwnd.0);
         finish_exclusive_activation(app.clone(), pending);
-        freeze_under_panel(previous);
+        freeze_under_panel(app, &pending);
+        crate::home_timing::mark("panel-focused");
         crate::log::info("Control Center shown in separate window");
+        log_panel_open(false, "separate window", hwnd.0, &pending);
         true
     }
 
+    fn waiting_game_window(main: isize, front: isize, previous: isize, expected_pid: u32,
+        actual_pid: u32, expected_birth: Option<u64>, actual_birth: Option<u64>) -> bool {
+        (front == 0 || front == main) && previous != 0 && previous != main && expected_pid != 0
+            && expected_pid == actual_pid && expected_birth.is_some() && expected_birth == actual_birth
+    }
+
+    #[test]
+    fn waiting_panel_keeps_back_target_across_activation_but_never_another_app() {
+        for front in [0, 100] {
+            assert!(waiting_game_window(100, front, 200, 21, 21, Some(10), Some(10)));
+            assert!(!waiting_game_window(100, front, 200, 21, 22, Some(10), Some(10)));
+            assert!(!waiting_game_window(100, front, 200, 21, 21, Some(10), Some(11)));
+            assert!(!waiting_game_window(100, front, 200, 21, 21, None, None));
+        }
+        assert!(!waiting_game_window(100, 300, 200, 21, 21, Some(10), Some(10)));
+    }
+
+    // The main WebView may finish mounting after the launch window yielded
+    // to the game. Keep Back bound to the game, never to Aster itself or a
+    // different process which happened to take focus during that interval.
+    fn waiting_source(app: &AppHandle, pending: &mut Presentation, main: HWND, front: HWND) -> Option<HWND> {
+        if pending.steam_origin.is_some_and(|origin| origin.window == front as isize) {
+            apply_steam_origin(app, pending);
+        } else if pending.previous != front as isize {
+            pending.steam_origin = None;
+        }
+        let previous = pending.previous as HWND;
+        if pending.login.is_some() {
+            return (front == previous && window_pid(front) == pending.previous_pid
+                && login_surface(front) == pending.login).then_some(front);
+        }
+        let pid = window_pid(front);
+        if super::guide_gesture::same_presentation_owner(pending.previous_pid, pid) {
+            if !same_hosted_game(*pending, front) { return None; }
+            if let Some(game) = pending.game.filter(|g| g.pid == pid) {
+                if crate::launch_curtain::live_process_creation(pid) != Some(game.created)
+                    || (front != previous && crate::launcher::confirmed_foreground_game(app, front) != Some(game)) {
+                    return None;
+                }
+            }
+            return Some(front);
+        }
+        if !crate::app_controller::input_desktop_matches() { return None; }
+        // Windows reports NULL briefly between activations. If the main window
+        // already came forward, use the same validated target for Back too.
+        if front.is_null() || front == main {
+            let game = pending.game?;
+            return (waiting_game_window(main as isize, front as isize, pending.previous, pending.previous_pid,
+                window_pid(previous), pending.previous_creation, crate::launch_curtain::live_process_creation(pending.previous_pid))
+                && crate::launch_curtain::live_process_creation(game.pid) == Some(game.created)
+                && same_hosted_game(*pending, previous)).then_some(previous);
+        }
+        let serial = pending.launch_serial?;
+        if previous != main || pending.launch_input.is_none() || pending.launch_input != last_user_input() { return None; }
+        let game = crate::launcher::confirmed_foreground_game(app, front)?;
+        let id = crate::launcher::window_game_id(game.pid)?;
+        if game.pid != pid || !crate::launch_curtain::panel_launch_matches(serial, &id)
+            || unsafe { GetForegroundWindow() } != front { return None; }
+        pending.previous = front as isize;
+        pending.previous_pid = game.pid;
+        pending.previous_creation = Some(game.created);
+        pending.original_aspect = monitor_aspect(front);
+        pending.game = Some(game);
+        pending.retry_focus = true;
+        Some(front)
+    }
+
+    fn previous_popup(ticket: u32, old: isize, main: isize, thread: u32,
+        active: Option<(u32, isize)>, popup: Option<(isize, u32)>) -> bool {
+        old != 0 && old != main && thread != 0
+            && active == Some((ticket, main)) && popup == Some((old, thread))
+    }
+
+    #[test]
+    fn only_a_committed_dashboard_retires_its_previous_popup() {
+        let close = |active, popup| previous_popup(4, 20, 10, 70, active, popup);
+        assert!(close(Some((4, 10)), Some((20, 70))));
+        assert!(!close(None, Some((20, 70))));
+        assert!(!close(Some((4, 20)), Some((20, 70))));
+        assert!(!close(Some((5, 10)), Some((20, 70))));
+        assert!(!close(Some((4, 10)), None));
+        assert!(!close(Some((4, 10)), Some((30, 70))));
+        assert!(!close(Some((4, 10)), Some((20, 71))));
+        assert!(!close(Some((4, 10)), Some((10, 70))));
+        assert!(!previous_popup(4, 10, 10, 70, Some((4, 10)), Some((10, 70))));
+    }
+
     pub(super) fn present(app: &AppHandle, id: u32, detached: bool, deferred: &mut Option<HostedSwitch>) -> bool {
+        crate::steam_update_client::yield_foreground();
         if detached { return present_detached(app, id, deferred); }
         let Some(window) = app.get_window("main") else { return false };
         let Ok(hwnd) = window.hwnd() else { return false };
+        // The dashboard mounts in main. Transfer ownership only after that commit, retaining
+        // the original game for Back. Closing the popup first would restore the game and
+        // route another pad sample to it, or leave the dashboard behind a cloaked window.
+        let current = *PRESENTATION.lock().unwrap();
+        if let Some(p) = current.filter(|p| p.id == id && p.phase == Phase::Visible && p.detached) {
+            let foreground = unsafe { GetForegroundWindow() };
+            let Some(popup) = app.get_webview_window(PANEL_WINDOW) else { return false };
+            let identity = || {
+                let handle = popup.hwnd().ok()?.0;
+                let mut pid = 0;
+                let thread = unsafe { GetWindowThreadProcessId(handle, &mut pid) };
+                (pid == std::process::id() && thread != 0).then_some((handle as isize, thread))
+            };
+            let Some((old, thread)) = identity() else { return false };
+            if old != p.surface || old == hwnd.0 as isize { return false; }
+            if !super::input_available() || foreground as isize != p.surface && foreground != hwnd.0 { return false; }
+            if window.set_always_on_top(true).is_err() { return false; }
+            if p.cloaked && !cloak(hwnd.0, false) {
+                release_main_topmost(&window, None);
+                return false;
+            }
+            unsafe { ShowWindow(hwnd.0, SW_SHOWNOACTIVATE); SetForegroundWindow(hwnd.0); }
+            if unsafe { GetForegroundWindow() } != hwnd.0 {
+                release_main_topmost(&window, None);
+                if p.cloaked { cloak(hwnd.0, true); }
+                return false;
+            }
+            {
+                let mut state = PRESENTATION.lock().unwrap();
+                let Some(panel) = state.as_mut().filter(|item| item.id == id && item.detached
+                    && item.phase == Phase::Visible && item.surface == p.surface) else { return false; };
+                panel.dashboard = true;
+                panel.detached = false;
+                panel.surface = hwnd.0 as isize;
+                panel.activation = last_user_input().map(|input| (Instant::now(), input));
+                let promoted = *panel;
+                drop(state);
+                finish_exclusive_activation(app.clone(), promoted);
+            }
+            // WebView2's window.close() only closes Wry's child container.
+            // Retire the captured top-level window once main owns the ticket.
+            // Destroyed events must see the committed dashboard and no held lock.
+            let active = PRESENTATION.lock().unwrap().filter(|item| item.phase == Phase::Visible
+                && item.dashboard && !item.detached && !item.releasing_dashboard)
+                .map(|item| (item.id, item.surface));
+            if previous_popup(id, old, hwnd.0 as isize, thread, active, identity()) && popup.destroy().is_err() {
+                crate::log::warn("Control Center: could not retire the previous popup");
+            }
+            release_opening_frame(id);
+            if let Some(view) = app.get_webview("main") { let _ = view.set_focus(); }
+            crate::native_cursor::hide_on_entry(hwnd.0);
+            return true;
+        }
         // Keep Waiting visible to the SDL loop until the native focus change completes.
         // Taking the request here briefly routed the pad back to the game during opening.
         let Some(mut pending) = PRESENTATION.lock().unwrap()
             .filter(|item| item.id == id && item.phase == Phase::Waiting) else { return false };
         if !super::input_available() { abort_wait(app, pending); return false; }
         if let Some(window) = app.get_webview_window(PANEL_WINDOW) { let _ = window.destroy(); }
-        let foreground = unsafe { GetForegroundWindow() };
-        if (pending.login.is_some() && (foreground as isize != pending.previous || login_surface(foreground) != pending.login)) ||
-            !super::guide_gesture::same_presentation_owner(pending.previous_pid, window_pid(foreground)) ||
-            !same_hosted_game(pending, foreground) {
+        let front = unsafe { GetForegroundWindow() };
+        let Some(foreground) = waiting_source(app, &mut pending, hwnd.0, front) else {
+            crate::log::info(&format!("Home waiting: source changed id={id} previous_pid={} front_pid={} class={}",
+                pending.previous_pid, window_pid(front), focus_window_class(front)));
             abort_wait(app, pending);
             return false;
-        }
+        };
         // Home is already visible and active. Neither the z-order nor the
         // exclusive-game watchdog needs to change to show its own overlay.
         if !pending.dashboard && pending.login.is_none() && !pending.was_minimized
@@ -2968,11 +4539,12 @@ mod native {
             crate::native_cursor::hide_on_entry(hwnd.0);
             crate::log::info(&format!("Control Center shown inside Aster's window present_ms={} already_active=true",
                 pending.asked.elapsed().as_millis()));
+            log_panel_open(false, "Aster's window", hwnd.0, &pending);
             return true;
         }
         // A game may replace its splash window while the interface opens.
-        let original = pending;
         pending.previous = foreground as isize;
+        let original = pending;
         // Never show a blank main frame between a parked projection and its first live card.
         let held = pending.dashboard && pending.login.is_none()
             && crate::launch_curtain::has_projection(foreground)
@@ -2984,13 +4556,13 @@ mod native {
         }
         if pending.cloaked && !cloak(hwnd.0, false) {
             if held { crate::window_previews::clear(); }
-            let _ = window.set_always_on_top(false);
+            release_main_topmost(&window, None);
             abort_wait(app, pending);
             return false;
         }
         if let Some(login) = pending.login {
             if !login.suspend(app, foreground) {
-                let _ = window.set_always_on_top(false);
+                release_main_topmost(&window, None);
                 abort_wait(app, pending);
                 return false;
             }
@@ -3002,8 +4574,11 @@ mod native {
             if !held { crate::window_previews::hold(hwnd.0 as isize, foreground as isize); }
         } else { crate::window_previews::clear(); }
         let input = last_user_input();
-        if pending.game.is_some() && unsafe { GetForegroundWindow() } != foreground && unsafe { GetForegroundWindow() } != hwnd.0 {
-            let _ = window.set_always_on_top(false);
+        let current = unsafe { GetForegroundWindow() };
+        if pending.game.is_some() && !current.is_null() && current != foreground && current != hwnd.0 {
+            crate::log::info(&format!("Home activating: source changed id={id} previous_pid={} front_pid={} class={}",
+                pending.previous_pid, window_pid(current), focus_window_class(current)));
+            release_main_topmost(&window, None);
             crate::window_previews::clear();
             abort_wait(app, pending);
             return false;
@@ -3017,25 +4592,32 @@ mod native {
         } else {
             crate::launcher::to_front(app);
         }
-        let focused = unsafe { GetForegroundWindow() == hwnd.0 ||
-            ((pending.game.is_none() || GetForegroundWindow() == foreground) && SetForegroundWindow(hwnd.0) != 0) };
+        let front = unsafe { GetForegroundWindow() };
+        let focused = front == hwnd.0 || ((pending.game.is_none() || front.is_null() || front == foreground)
+            && unsafe { SetForegroundWindow(hwnd.0) != 0 });
         if !focused && !retry_panel_focus(hwnd.0, foreground, original, input) {
             *deferred = yield_game_frame(app, hwnd.0, original, false, input);
             if deferred.is_some() { return false; }
-            let _ = window.set_always_on_top(false);
+            release_main_topmost(&window, None);
             if pending.was_minimized { unsafe { ShowWindow(hwnd.0, SW_SHOWMINNOACTIVE) }; }
             if let Some(login) = pending.login { login.resume(app, foreground, true); }
             crate::window_previews::clear();
             take_waiting(pending.id);
             crate::log::warn("Home presentation could not acquire foreground focus");
+            log_panel_open(pending.dashboard, "Aster's window", hwnd.0, &pending);
             return false;
         }
+        apply_steam_origin(app, &mut pending);
         pending.phase = Phase::Visible;
         *PRESENTATION.lock().unwrap() = Some(pending);
         crate::native_cursor::hide_on_entry(hwnd.0);
         if pending.login.is_none() { finish_exclusive_activation(app.clone(), pending); }
         if !pending.dashboard && pending.login.is_none() {
             crate::log::info(&format!("Control Center shown inside Aster's window present_ms={}", pending.asked.elapsed().as_millis()));
+        }
+        if pending.login.is_none() {
+            log_panel_open(pending.dashboard, "Aster's window", hwnd.0, &pending);
+            freeze_under_panel(app, &pending);
         }
         true
     }
@@ -3050,6 +4632,10 @@ mod native {
 
     pub(super) fn current_request() -> Option<u32> {
         PRESENTATION.lock().unwrap().map(|request| request.id)
+    }
+
+    pub(super) fn latest_panel_released(ticket: u32) -> bool {
+        NEXT_ID.load(Ordering::Acquire) == ticket && current_request().is_none()
     }
 
     // The host can own the foreground while the renderer is still resuming.
@@ -3155,10 +4741,101 @@ mod native {
         (m.right > m.left && m.bottom > m.top).then(|| (m.right - m.left) as f64 / (m.bottom - m.top) as f64)
     }
 
+    // Lowering the main window can synchronously switch the display mode.
+    // Preserve evidence that the game was in front immediately before it.
+    // A null foreground alone never establishes a successful return.
+    fn desktop_return_input(original: isize, front: isize, confirmed: Option<u32>, now: Option<u32>) -> Option<u32> {
+        if original == 0 { return None; }
+        if front == original { return now; }
+        if front == 0 && confirmed == now { return confirmed; }
+        None
+    }
+
+    #[test]
+    fn null_after_a_confirmed_return_requires_unchanged_input() {
+        let tick = Some(52);
+        assert_eq!(desktop_return_input(11, 0, tick, tick), tick);
+        assert_eq!(desktop_return_input(11, 11, None, tick), tick);
+        assert_eq!(desktop_return_input(11, 0, None, tick), None);
+        assert_eq!(desktop_return_input(11, 0, tick, Some(53)), None);
+        assert_eq!(desktop_return_input(11, 0, tick, None), None);
+        assert_eq!(desktop_return_input(11, 12, tick, tick), None);
+        assert_eq!(desktop_return_input(0, 0, tick, tick), None);
+    }
+
+    // A restore can be queued before the game actually leaves its minimized
+    // state. Observe the same renderer twice without issuing another command.
+    async fn observed_game_return(previous: isize, pid: u32, created: u64, current: impl Fn() -> bool) -> bool {
+        let mut seen = false;
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let target = previous as HWND;
+            if !current() || crate::gaming_mode::active() || !crate::app_controller::input_desktop_matches()
+                || window_pid(target) != pid || crate::launch_curtain::live_process_creation(pid) != Some(created) {
+                return false;
+            }
+            let front = unsafe { GetForegroundWindow() };
+            if !front.is_null() && front != target { return false; }
+            let ready = front == target && unsafe {
+                IsWindowVisible(target) != 0 && IsIconic(target) == 0 && GetForegroundWindow() == target
+            };
+            if seen && ready { return current(); }
+            seen = ready;
+        }
+        false
+    }
+
+    // Some renderers minimize a second time *after* a successful return, while
+    // switching video mode. Desktop Mode has no continuous game focus keeper.
+    // Follow this handoff only. Never reactivate over a desktop, taskbar or app.
+    fn watch_desktop_return(p: Presentation, confirmed: Option<u32>) {
+        let Some(game) = p.game else { return; };
+        if game.pid != p.previous_pid || p.previous_creation != Some(game.created)
+            || crate::gaming_mode::active() { return; }
+        let front = unsafe { GetForegroundWindow() } as isize;
+        let Some(input) = desktop_return_input(p.previous, front, confirmed, last_user_input()) else { return; };
+        tauri::async_runtime::spawn(async move {
+            let mut empty = 0;
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let current = || NEXT_ID.load(Ordering::Acquire) == p.id && current_request().is_none()
+                    && last_user_input() == Some(input) && super::input_available()
+                    && !crate::launch_curtain::covering_main() && !crate::launch_curtain::preparing_cover();
+                if !current() { return; }
+                let front = unsafe { GetForegroundWindow() };
+                if front as isize == p.previous { empty = 0; continue; }
+                if !front.is_null() { return; }
+                empty += 1;
+                if empty < 6 { continue; }
+                let original = p.previous as HWND;
+                if window_pid(original) != game.pid || crate::launch_curtain::live_process_creation(game.pid) != Some(game.created)
+                    || !crate::app_controller::input_desktop_matches() || !current()
+                    || unsafe { IsWindowVisible(original) == 0 || !GetForegroundWindow().is_null() } {
+                    return;
+                }
+                // IsIconic can lag the display change. A visible renderer still
+                // switching modes needs time, not another activation request.
+                if unsafe { IsIconic(original) == 0 } { continue; }
+                let accepted = crate::launcher::focus_window(original);
+                crate::log::info(&format!("Panel return: renderer minimized after display switch, restore requested={accepted}"));
+                if !accepted {
+                    crate::diagnostics::record_window_event("overlay-return-retry");
+                } else if observed_game_return(p.previous, game.pid, game.created, current).await {
+                    crate::diagnostics::record_window_event("overlay-return-recovered");
+                }
+                return;
+            }
+        });
+    }
+
     pub fn restore(app: &AppHandle, restore_foreground: bool, retry: bool) -> bool {
         let state = *PRESENTATION.lock().unwrap();
         if let Some(p) = state { release_opening_frame(p.id); }
-        let restored = restore_panel(app, state, restore_foreground, retry);
+        let mut confirmed = None;
+        crate::home_timing::mark("close-requested");
+        let restored = restore_panel(app, state, restore_foreground, retry, &mut confirmed);
+        crate::home_timing::mark(if unsafe { GetForegroundWindow() } as isize == state.map_or(0, |p| p.previous)
+            { "close-input-returned" } else { "close-done-elsewhere" });
         if let Some(r) = state.filter(|p| restored && restore_foreground && !p.dashboard
             && p.phase == Phase::Returning && p.login.is_none() && p.game.is_some() && consume_ticket(p.id)) {
             let frame = r.previous as HWND;
@@ -3168,6 +4845,10 @@ mod native {
                 show_for(app, false, false, Some(r));
                 if current_request().is_some() { return true; }
             }
+        }
+        if let Some(request) = state.filter(|p| restored && (restore_foreground || p.selected_original)
+            && p.phase != Phase::Waiting && p.login.is_none()) {
+            watch_desktop_return(request, confirmed);
         }
         if let Some(request) = state.filter(|p| restored && p.hosted_full && p.phase != Phase::Waiting
             && (restore_foreground || p.selected_original)) {
@@ -3181,10 +4862,14 @@ mod native {
         restored
     }
 
-    fn restore_panel(app: &AppHandle, state: Option<Presentation>, restore_foreground: bool, retry: bool) -> bool {
-        let Some(mut request) = state else { thaw_under_panel(); return true };
+    fn restore_panel(app: &AppHandle, state: Option<Presentation>, restore_foreground: bool, retry: bool,
+        confirmed: &mut Option<u32>) -> bool {
+        let Some(mut request) = state else { thaw_under_panel(std::ptr::null_mut()); return true };
+        if let Some(press) = request.closing_guide.take().filter(|_| restore_foreground) {
+            recover_closing_panel(&request, press);
+        }
         // B is up by now (the caller waited for it), so the game gets nothing of the press that closed the panel.
-        thaw_under_panel();
+        thaw_under_panel(request.previous as HWND);
         if request.phase == Phase::Waiting {
             take_waiting(request.id);
             abort_wait(app, request);
@@ -3226,6 +4911,13 @@ mod native {
             }
             *PRESENTATION.lock().unwrap() = None;
             restore_main_visibility(app, request);
+            // During a launch the finestra d'avvio goes on top, right under the popup, before the popup goes.
+            if crate::launch_curtain::covering_main() {
+                if let Some(main) = app.get_window("main") {
+                    let popup = app.get_webview_window(PANEL_WINDOW).and_then(|popup| popup.hwnd().ok()).map(|popup| popup.0);
+                    release_main_topmost(&main, popup);
+                }
+            }
             // Destroyed, not hidden: present_detached shows the popup with SetWindowPos behind tao's back,
             // so tao still records it as hidden and hide() changes nothing. Left alive, the transparent
             // topmost window would keep taking the mouse over everything and refuse the next popup.
@@ -3243,7 +4935,7 @@ mod native {
         let original = request.previous as HWND;
         if let Some(login) = request.login {
             let foreground = unsafe { GetForegroundWindow() };
-            let _ = window.set_always_on_top(false);
+            release_main_topmost(&window, None);
             let focus = restore_foreground && (foreground == hwnd.0 || foreground.is_null());
             if !login.resume(app, original, focus) {
                 request.phase = if retry { Phase::Returning } else { Phase::Visible };
@@ -3256,7 +4948,7 @@ mod native {
         let foreground = unsafe { GetForegroundWindow() };
         if !restore_foreground || (!foreground.is_null() && foreground != hwnd.0
             && !return_owner_matches(hosted_target(request), request.previous, foreground as isize, window_pid(foreground) == request.previous_pid)) {
-            let _ = window.set_always_on_top(false);
+            release_main_topmost(&window, None);
             *PRESENTATION.lock().unwrap() = None;
             return true;
         }
@@ -3265,16 +4957,18 @@ mod native {
         } else if unsafe { IsWindow(original) != 0 && IsWindowVisible(original) != 0 } && window_pid(original) == request.previous_pid { original } else {
             crate::launcher::main_windows(&[request.previous_pid]).into_iter().next().unwrap_or(std::ptr::null_mut())
         };
+        let current_birth = crate::launch_curtain::live_process_creation(request.previous_pid);
         let valid_target = previous != hwnd.0 && unsafe { IsWindow(previous) } != 0
             && window_pid(previous) == request.previous_pid
-            && return_identity(request.previous_creation,
-                crate::launch_curtain::live_process_creation(request.previous_pid), previous == original);
+            && return_identity(request.previous_creation, current_birth, previous == original);
         if !valid_target {
             // Waiting only makes sense for another program's window that may still appear: when what was
             // in front was Aster itself, there is nothing to wait for (it held the close for ~1.5 s).
-            if retry && request.previous_pid != std::process::id() { return false; }
+            if retry && request.previous_pid != std::process::id()
+                && wait_for_replacement(request.previous_creation, current_birth,
+                    unsafe { IsWindow(original) != 0 } && window_pid(original) == request.previous_pid) { return false; }
             // The game may have closed while its panel was open.
-            let _ = window.set_always_on_top(false);
+            release_main_topmost(&window, None);
             *PRESENTATION.lock().unwrap() = None;
             return true;
         }
@@ -3282,8 +4976,19 @@ mod native {
             && request.previous_creation.is_some_and(|created| crate::launch_curtain::has_projection(previous)
                 || crate::launch_curtain::projected_before(previous, request.previous_pid, created));
         if foreground == hwnd.0 || foreground.is_null() || unsafe { IsIconic(previous) } != 0 {
-            if !projected { let _ = window.set_always_on_top(false); }
-            crate::launcher::focus_window(previous);
+            if !projected { release_main_topmost(&window, None); }
+            // Use the same handoff as Window Management on the first attempt.
+            // A plain foreground request may be denied for the entire retry window
+            // when the game lost activation during a display change.
+            if request.phase == Phase::Visible && foreground == hwnd.0
+                && request.previous_creation.is_some() && super::input_available()
+                && crate::app_controller::input_desktop_matches()
+                && unsafe { GetForegroundWindow() == hwnd.0
+                    && windows_sys::Win32::UI::WindowsAndMessaging::IsHungAppWindow(previous) == 0 } {
+                crate::launcher::focus_window_firmly(previous);
+            } else {
+                crate::launcher::focus_window(previous);
+            }
         }
         let restored = unsafe { GetForegroundWindow() };
         if projected && restored == previous {
@@ -3299,7 +5004,10 @@ mod native {
         if return_ready(window_pid(restored) == request.previous_pid && (!hosted_target(request) || restored == previous),
             unsafe { IsWindowVisible(restored) != 0 && IsWindowVisible(previous) != 0 },
             unsafe { IsIconic(restored) != 0 || IsIconic(previous) != 0 }) {
-            let _ = window.set_always_on_top(false);
+            if restored == original && request.game.is_some() && !crate::gaming_mode::active() {
+                *confirmed = last_user_input();
+            }
+            release_main_topmost(&window, None);
             if request.was_minimized {
                 unsafe { ShowWindow(hwnd.0, SW_SHOWMINNOACTIVE) };
             } else if unsafe { GetForegroundWindow() == restored && GetWindowLongPtrW(restored, GWL_EXSTYLE) & WS_EX_TOPMOST as isize == 0 } {
@@ -3309,7 +5017,7 @@ mod native {
             *PRESENTATION.lock().unwrap() = None;
             true
         } else {
-            if !retry { let _ = window.set_always_on_top(false); }
+            if !retry { release_main_topmost(&window, None); }
             request.phase = if retry { Phase::Returning } else { Phase::Visible };
             *PRESENTATION.lock().unwrap() = Some(request);
             false
@@ -3363,11 +5071,19 @@ pub async fn guide_present(app: AppHandle, caller: tauri::Webview, request_id: u
     {
         let detached = detached.unwrap_or_default();
         let started = std::time::Instant::now();
-        let (mut shown, deferred) = on_main(app.clone(), move |app| {
-            let mut deferred = None;
-            let shown = native::present(app, request_id, detached, &mut deferred);
-            (shown, deferred)
-        }).await?;
+        let mut promotion = native::Promotion::Ready;
+        let (mut shown, deferred) = loop {
+            let (step, shown, deferred) = on_main(app.clone(), move |app| {
+                let step = if detached { native::Promotion::Ready }
+                    else { native::check_promotion(app, request_id, promotion, started.elapsed()) };
+                let mut deferred = None;
+                let shown = step == native::Promotion::Ready && native::present(app, request_id, detached, &mut deferred);
+                (step, shown, deferred)
+            }).await?;
+            if !matches!(step, native::Promotion::Wait { .. }) { break (shown, deferred); }
+            promotion = step;
+            tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+        };
         if let Some(mut change) = deferred {
             let waiting = std::time::Instant::now();
             let mut attempt = 0u32;
@@ -3385,7 +5101,10 @@ pub async fn guide_present(app: AppHandle, caller: tauri::Webview, request_id: u
                 }
             }
         }
-        if shown { native::finish_panel_open(&app, request_id); }
+        if shown {
+            crate::diagnostics::record_window_event(if detached { "overlay-open" } else { "main-overlay-open" });
+            native::finish_panel_open(&app, request_id);
+        } else { crate::diagnostics::record_window_event("overlay-focus-denied"); }
         if !shown || !detached { return Ok(shown.into()); }
         let mut last = None;
         let mut stable = 0usize;
@@ -3457,12 +5176,20 @@ fn remember_main_page(caller: &tauri::Webview) {
 }
 
 #[tauri::command]
-pub(crate) async fn guide_show_main(app: AppHandle, caller: tauri::Webview) -> Result<(), String> {
+pub(crate) async fn guide_show_main(app: AppHandle, caller: tauri::Webview, released_ticket: Option<u32>) -> Result<(), String> {
     if caller.label() != "main" { return Ok(()); }
     #[cfg(windows)]
-    { on_main(app, crate::launcher::to_front).await }
+    {
+        on_main(app, move |app| {
+            // A delayed popup release must not steal focus from the next Home.
+            // The dashboard also calls this command to recover its own visible window.
+            if released_ticket.is_none_or(native::latest_panel_released) {
+                crate::launcher::to_front(app);
+            }
+        }).await
+    }
     #[cfg(not(windows))]
-    { let _ = app; Ok(()) }
+    { let _ = (app, released_ticket); Ok(()) }
 }
 
 #[cfg(windows)]
@@ -3510,6 +5237,44 @@ pub(crate) mod commands {
     }
 }
 
+#[cfg(windows)]
+fn restore_owner(ticket: Option<u32>, at_dispatch: Option<u32>) -> Option<u32> {
+    ticket.or(at_dispatch)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn closing_the_previous_panel_cannot_dismiss_a_new_one() {
+    // (explicit ticket, visible when Back was pressed, visible on release, may restore)
+    for (ticket, before, after, restore) in [
+        (None, None, Some(1), false),
+        (None, Some(1), Some(2), false),
+        (Some(1), Some(2), Some(2), false),
+        (None, Some(2), Some(2), true),
+        (Some(2), Some(2), None, false),
+        (Some(2), Some(2), Some(2), true),
+    ] {
+        assert_eq!(restore_owner(ticket, before) == after, restore);
+    }
+}
+
+// Leaving for a tab only releases the panel. Focus may already have left
+// Aster, in which case there is no previous surface left to release.
+#[cfg(windows)]
+fn released_before_close(restore_foreground: bool, owner: Option<u32>, current: Option<u32>) -> bool {
+    !restore_foreground && owner.is_some() && current.is_none()
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn closing_for_a_tab_accepts_only_an_already_released_panel() {
+    assert!(released_before_close(false, Some(8), None));
+    assert!(!released_before_close(true, Some(8), None));
+    assert!(!released_before_close(false, Some(8), Some(9)));
+    assert!(!released_before_close(false, Some(8), Some(8)));
+    assert!(!released_before_close(false, None, None));
+}
+
 async fn restore_request(app: AppHandle, restore_foreground: Option<bool>, request_id: Option<u32>) -> Result<bool, String> {
     #[cfg(windows)]
     {
@@ -3519,14 +5284,26 @@ async fn restore_request(app: AppHandle, restore_foreground: Option<bool>, reque
         // wait no longer depends on this budget: it ends the return (`superseded`).
         const ATTEMPTS: u32 = 32;
         let closing = std::time::Instant::now();
+        // Bind before waiting for Back to be released, including when there was no panel.
+        let owner = restore_owner(request_id, native::current_request());
+        let trace = crate::diagnostics::launch_timeline::closing_panel(owner, native::current_request);
         if restore_foreground { wait_for_release().await; }
         let release_ms = closing.elapsed().as_millis();
-        let mut request_id = request_id;
-        // The presentation this call is restoring, also when the caller named none: a new
-        // presentation started meanwhile is never restored by an older call.
-        let mut owner = request_id.or_else(native::current_request);
+
         let mut projection_waited = false;
+        const DISPLAY_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+        let mut switching = None;
         for attempt in 0..ATTEMPTS {
+            // After the first activation, observe Windows off the UI thread.
+            // Repeated SetForegroundWindow calls can restart the mode switch.
+            if let Some(ticket) = owner.filter(|_| restore_foreground && attempt > 0) {
+                while native::dashboard_switch_pending(ticket) {
+                    let since = switching.get_or_insert_with(std::time::Instant::now);
+                    if since.elapsed() >= DISPLAY_WAIT { break; }
+                    tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+                }
+            }
+            let expired = switching.is_some_and(|since| since.elapsed() >= DISPLAY_WAIT);
             if attempt + 1 == ATTEMPTS {
                 crate::log::info(&format!("Control Center restore: last attempt after {} ms, {}",
                     closing.elapsed().as_millis(), native::describe_return()));
@@ -3534,25 +5311,36 @@ async fn restore_request(app: AppHandle, restore_foreground: Option<bool>, reque
             let result = on_main(app.clone(), move |app| {
                 // A late reply or retry from a previous panel must never release the new
                 // panel, unfreeze its game or discard its live previews.
-                if owner.is_some() && native::current_request() != owner { return None; }
+                let current = native::current_request();
+                if released_before_close(restore_foreground, owner, current) {
+                    return Some(Ok((true, false)));
+                }
+                if current != owner { return None; }
+                if attempt > 0 && restore_foreground && owner.is_some_and(native::take_dashboard_recall) {
+                    return Some(Err("dashboard-recalled".to_owned()));
+                }
+                // A permanently empty foreground must not leave the dashboard
+                // mounted behind a game. Release only this ticket, without
+                // claiming that Windows has returned focus to the renderer.
+                let release = expired && owner.is_some_and(native::dashboard_switch_pending);
+                if release { crate::log::warn("Dashboard released with display switch still pending"); }
                 let preserve = !restore_foreground && request_id.is_some_and(native::waiting_center);
-                let restored = native::restore(app, restore_foreground, attempt + 1 < ATTEMPTS);
+                let restored = native::restore(app, restore_foreground && !release, attempt + 1 < ATTEMPTS);
                 if restored && !preserve { crate::window_previews::clear(); }
-                Some(restored)
-            }).await?;
+                Some(Ok((restored, restore_foreground && !release)))
+            }).await?.transpose()?;
             if result.is_none() {
                 // Ended by a new Home: nothing of this panel is left to give back.
                 return Ok(owner.is_some_and(native::superseded));
             }
-            if result == Some(true) {
+            if let Some((true, restore_foreground)) = result {
+                crate::diagnostics::record_panel_close(trace);
                 crate::log::info(&format!("Control Center restore: foreground={restore_foreground} release_ms={release_ms} total_ms={} attempts={}",
                     closing.elapsed().as_millis(), attempt + 1));
                 return Ok(true);
             }
             if restore_foreground && !projection_waited {
-                if let Some((id, handle, pid, created)) = native::projected_return(request_id) {
-                    request_id = Some(id);
-                    owner = Some(id);
+                if let Some((id, handle, pid, created)) = owner.and_then(|id| native::projected_return(Some(id))) {
                     projection_waited = true;
                     let _ = tauri::async_runtime::spawn_blocking(move ||
                         native::resume_dashboard_projection(id, handle, pid, created)).await;
@@ -3560,6 +5348,10 @@ async fn restore_request(app: AppHandle, restore_foreground: Option<bool>, reque
                 }
             }
             if attempt + 1 < ATTEMPTS { tokio::time::sleep(std::time::Duration::from_millis(90)).await; }
+            else if let Some((false, foreground)) = result {
+                crate::log::warn(&format!("Control Center restore exhausted: foreground={foreground} release_ms={release_ms} total_ms={} attempts={ATTEMPTS}",
+                    closing.elapsed().as_millis()));
+            }
         }
         Ok(false)
     }
@@ -3580,10 +5372,10 @@ pub(crate) fn note_virtual_pad_report() { native::note_pad_activity() }
 pub(crate) fn input_without_pad() -> Option<u32> { native::last_user_input() }
 
 #[cfg(windows)]
-pub(crate) use native::{covers_screen, begin_dashboard_release, cancel_dashboard_release, hosted_preview, hosted_dashboard_ticket, hosted_dashboard_selected, hosted_window_game, detached_panel_in_front, open_panel, presented, presented_window, start_windows_key, stop_windows_key, resume_dashboard_projection};
+pub(crate) use native::{desktop_return_preview, diagnostic_panel_game, launch_panel_ticket, retain_launch_panel, main_panel_topmost, covers_screen, begin_dashboard_release, cancel_dashboard_release, hosted_preview, hosted_dashboard_ticket, hosted_dashboard_selected, hosted_window_game, detached_panel_in_front, open_panel, presented, presented_window, start_windows_key, stop_windows_key, resume_dashboard_projection};
 
 #[tauri::command]
-pub fn guide_native_ready() -> bool {
-    #[cfg(windows)] { native::sampled_guide() }
-    #[cfg(not(windows))] { false }
+pub fn guide_native_ready(window_ms: Option<[u64; 2]>) -> bool {
+    #[cfg(windows)] { native::sampled_guide(window_ms) }
+    #[cfg(not(windows))] { let _ = window_ms; false }
 }

@@ -27,15 +27,19 @@ export const BUILTIN_TABS: { id: BuiltinTab; label: string; icon: string; option
   { id: "settings", label: "Settings", icon: "settings", required: true },
 ];
 
-export const DEFAULT_WIDGETS: WidgetId[] = ["activity", "weather", "news", "music", "audio", "apps", "notifications", "discord"];
-export const widgetSettingsVersion = 2;
+export const DEFAULT_WIDGETS: WidgetId[] = ["activity", "weather", "news", "music", "audio", "apps", "notifications", "discord", "steamFriends"];
+export const widgetSettingsVersion = 3;
 export function visibleWidgets(widgets?: WidgetId[], version?: number) {
   if (!widgets) return DEFAULT_WIDGETS;
   if ((version ?? 0) >= widgetSettingsVersion) return widgets;
   const olderDefault = DEFAULT_WIDGETS.slice(0, 6).every((id) => widgets.includes(id));
   const updated = new Set(widgets);
-  if (widgets.includes("activity")) updated.add("notifications");
-  if (olderDefault) updated.add("discord");
+  if ((version ?? 0) < 2) {
+    if (widgets.includes("activity")) updated.add("notifications");
+    if (olderDefault) updated.add("discord");
+  }
+  // Migrate only the complete previous default. Keep a custom layout opt-in.
+  if (DEFAULT_WIDGETS.every(id => id === "steamFriends" || updated.has(id))) updated.add("steamFriends");
   return [...updated];
 }
 
@@ -157,6 +161,17 @@ export async function saveStartupMode(enabled: boolean, options: Partial<AsterSe
     if (registered !== (isTauri ? false : enabled)) await api.setAutostart(registered);
     throw error;
   }
+}
+
+export type StartupChoice = "off" | "desktop" | "gaming";
+
+/** Whether Aster opens when the PC starts, and how: not at all, as an ordinary program from this user's
+    startup list in Windows (Desktop Mode), or in place of the desktop (Gaming Mode). */
+export async function saveStartupChoice(choice: StartupChoice) {
+  await saveStartupMode(choice === "gaming");
+  // saveStartupMode leaves Aster out of Windows' startup list: Desktop Mode is that entry.
+  if (choice === "desktop") await api.setAutostart(true);
+  api.log("info", `startup: Aster when the PC starts = ${choice}`);
 }
 
 export function setAsterTheme(theme: NonNullable<AsterSettings["theme"]>) {

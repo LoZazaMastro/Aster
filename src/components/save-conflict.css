@@ -1,0 +1,62 @@
+/* The choice between this PC's saves and the cloud's, over the finestra d'avvio (above .launch-fade). */
+.save-conflict { position: absolute; inset: 0; z-index: 46; }
+.save-conflict .hintbar { z-index: 47; }
+
+.save-conflict-card { display: flex; flex-direction: column; }
+/* The confirmation keeps the width of the choice: both copies and the arrow side by side. */
+.save-conflict-card.account-card-compact { width: min(calc(100vw - 32px), max(450px, 58rem)); }
+.save-conflict-card .keyflow-title { font-size: max(21px, 2.2rem); line-height: 1.15; text-wrap: pretty; }
+.save-conflict-card .keyflow-steps:empty { display: none; }
+
+.save-conflict-copies { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.2rem; margin-top: 1.6rem; }
+.save-conflict-copies.is-transfer { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; }
+
+/* A copy is a step like the others: the same surface, focus and press as every Aster choice. */
+.keyflow-step.save-copy {
+  height: auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: .9rem 1rem;
+  padding: 1.5rem 1.6rem;
+}
+.save-copy-icon { display: grid; place-items: center; }
+.keyflow-step.save-copy .save-copy-icon svg { width: 2.4rem; height: 2.4rem; }
+.save-copy-name { font-size: max(16px, 1.5rem); font-weight: 650; display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .7rem; }
+/* The copy changed later: a small pill next to its name, coloured from the theme accent. */
+.save-copy-newer {
+  padding: .15rem .65rem;
+  border-radius: 999px;
+  font-size: max(12px, .85rem);
+  font-weight: 620;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  white-space: nowrap;
+}
+/* Label above value: long words (other languages, a date as Steam wrote it) never squeeze each other. */
+.save-copy-facts { grid-column: 1 / -1; margin: 0; display: grid; gap: .8rem; }
+.save-copy-facts > div { display: grid; gap: .15rem; align-content: start; }
+.save-copy-facts dt { color: var(--ink-3); font-size: .9em; font-weight: 520; }
+.save-copy-facts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
+.keyflow-step.save-copy.is-focused .save-copy-facts dt { color: inherit; opacity: .7; }
+.keyflow-step.save-copy.is-static { cursor: default; }
+
+.save-conflict-arrow { display: grid; place-items: center; color: var(--ink-2); }
+.save-conflict-arrow svg { width: 2.6rem; height: 2.6rem; }
+
+/* The game, above the question (PS5's confirmation): its cover and its name. */
+.save-conflict-game { order: -1; display: flex; align-items: center; gap: 1.2rem; margin-bottom: .4rem; }
+.save-conflict-game img, .save-conflict-game > :not(strong) {
+  inline-size: 4.6rem;
+  aspect-ratio: 2 / 3;
+  flex: none;
+  object-fit: cover;
+  border-radius: var(--ui-radius-md);
+  corner-shape: var(--ui-corner);
+  box-shadow: inset 0 0 0 1px var(--stroke);
+}
+.save-conflict-game strong { font-size: max(16px, 1.45rem); font-weight: 620; overflow-wrap: anywhere; }
+
+:where(.aster-light) .save-copy-facts dt { color: var(--ui-ink-3, var(--ink-3)); }
+:where(.aster-light) .save-conflict-arrow { color: var(--ui-ink-2, var(--ink-2)); }

@@ -207,7 +207,7 @@ html[data-pointer-navigation] .setup-input-row .setup-input.setup-news-select:fo
       color-mix(in srgb, var(--bg) 85%, transparent) 28%, transparent 58%);
 }
 
-.app.aster-light:has(.setup.setup-preview-dark):has(> .hintbar)::after { content: none; }
+.app.aster-light[data-shows~="setup-setup-preview-dark"][data-shows~="setup-setup-preview-dark"][data-shows~="top-hintbar"]::after { content: none; }
 
 .setup-appearance {
   --appearance-surface: #182130;

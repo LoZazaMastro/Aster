@@ -259,48 +259,95 @@
   }
   const clientChannel = id => clientStore("ChannelStore")?.getChannel?.(id);
   const directMessage = channel => channel?.type === 1 || channel?.type === 3;
-  // Direct profile cards are distinct from feed wrappers. An empty current
-  // profile supersedes the global feed, an unavailable profile does not.
-  function profileActivity(profile, id, time) {
-    if (!Array.isArray(profile?.entries) || (profile.expired_at && !(Date.parse(profile.expired_at) > time))) return;
-    let best;
-    for (const card of profile.entries) {
-      if (card?.author_id !== id || card.author_type !== 1 || card.content_type !== 1 || card.hidden
-          || card.guild_id || card.channel_id || (card.expires_at && !(Date.parse(card.expires_at) > time))) continue;
-      const name = typeof card.extra?.game_name === "string" ? card.extra.game_name.trim() : "";
-      // Discord dates profile cards by their own snowflake when there is no end time.
-      const stamp = card.ended_at ?? (snowflake(card.id) ? new Date(Number((BigInt(card.id) >> 22n) + 1420070400000n)).toISOString() : undefined);
-      const at = Date.parse(stamp);
-      if (!name || name.length > 120 || !Number.isFinite(at) || at > time || time - at > 30 * 86400000) continue;
-      if (!best || at > best.at) best = { name, at };
-      else if (at === best.at && name !== best.name) best = { at };
+  // The client cache uses camelCase, the wire format snake_case. Only the
+  // selected profile has permission to refresh an absent or stale outbox.
+  function activityTime(value) {
+    if (typeof value === "number") return value < 1e11 ? value * 1000 : value;
+    if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value)) return Date.parse(value);
+    return value instanceof Date ? value.getTime() : NaN;
+  }
+  function cachedOutbox(profile, now) {
+    const fetched = profile?.lastFetched ?? profile?.last_fetched;
+    if (fetched != null) {
+      const age = now - activityTime(fetched);
+      if (!(age >= 0 && age < 60_000)) return;
     }
+    if (Array.isArray((profile?.outbox ?? profile)?.entries)) return profile;
+  }
+  function visibleCard(card, now) {
+    const expires = card?.expires_at ?? card?.expiresAt ?? card?.expired_at ?? card?.expiredAt;
+    return card && !card.hidden && !card.guild_id && !card.guildId && !card.channel_id && !card.channelId
+      && (expires == null || activityTime(expires) > now);
+  }
+  function gameTitle(name) {
+    const title = typeof name === "string" ? name.trim() : "";
+    return title.length <= 120 ? title : "";
+  }
+  // Discord's own application icon, from the client's application cache only.
+  function gameIcon(appId) {
+    if (!snowflake(appId)) return;
+    let icon;
+    try {
+      const app = clientStore("ApplicationStore")?.getApplication?.(appId);
+      icon = app?.id === appId ? app.icon : undefined;
+    } catch { /* The cache can be absent; the title is enough. */ }
+    if (typeof icon === "string" && /^[a-f0-9]{32}$/i.test(icon)) return "https://cdn.discordapp.com/app-icons/" + appId + "/" + icon + ".png?size=64";
+  }
+  // Start of a live session: milliseconds or seconds, number or numeric string.
+  function sessionStart(activity, now) {
+    let value = activity?.timestamps?.start ?? activity?.created_at ?? activity?.createdAt;
+    if (typeof value === "string" && /^\d{9,14}$/.test(value)) value = Number(value);
+    const at = activityTime(value);
+    return Number.isFinite(at) && at <= now + 60_000 && now - at < 7 * 86400000 ? Math.min(at, now) : undefined;
+  }
+  function gamePlatform(activity) {
+    const platform = String(activity?.platform ?? "").toLowerCase();
+    return platform === "xbox" ? "xbox" : /^ps\d?$/.test(platform) ? "playstation" : undefined;
+  }
+  function collectGames(entries, now, results, profileId, relationships) {
+    for (const entry of entries) {
+      const card = entry?.content_inventory_entry ?? entry?.contentInventoryEntry ?? entry?.content ?? entry;
+      const id = card?.author_id ?? card?.authorId;
+      if (!snowflake(id) || (profileId && id !== profileId) || !visibleCard(entry, now) || !visibleCard(card, now)
+          || (card.author_type ?? card.authorType) !== 1 || (card.content_type ?? card.contentType) !== 1
+          || (card.author_id && card.authorId && card.author_id !== card.authorId)
+          || (Array.isArray(card.traits) && card.traits.some(trait => trait?.is_live || trait?.isLive))) continue;
+      if (!profileId && (relationships?.isFriend?.(id) !== true || relationships.isBlocked?.(id)
+          || relationships.isIgnored?.(id))) continue;
+      const name = gameTitle(card.extra?.game_name ?? card.extra?.gameName);
+      const ended = card.ended_at ?? card.endedAt;
+      // Discord dates profile cards by their own snowflake when there is no end time.
+      // Feed cards without an end time may still be live.
+      const at = ended == null && profileId && snowflake(card.id)
+        ? Number((BigInt(card.id) >> 22n) + 1420070400000n) : activityTime(ended);
+      if (!name || !Number.isFinite(at) || at > now || now - at > 30 * 86400000) continue;
+      const previous = results.get(id);
+      const icon = gameIcon(card.extra?.application_id ?? card.extra?.applicationId);
+      if (!previous || at > previous.at) results.set(id, icon ? { name, at, icon } : { name, at });
+      else if (at === previous.at && name !== previous.name) results.set(id, { at });
+    }
+  }
+  // An empty current profile supersedes the global feed, an unavailable one does not.
+  function profileActivity(profile, id, now) {
+    const outbox = profile?.outbox ?? profile;
+    if (!Array.isArray(outbox?.entries)) return;
+    for (const item of [profile, outbox]) {
+      const owner = item.user_id ?? item.userId;
+      if (!visibleCard(item, now) || (owner != null && owner !== id)) return null;
+    }
+    const recent = new Map();
+    collectGames(outbox.entries, now, recent, id);
+    const best = recent.get(id);
     return best?.name ? best : null;
   }
 
-  // Only cards already shared with this account. No profile visits, no
-  // persistence and no attempt to infer when a game ended from a live card.
-  function sharedGames(now) {
+  function sharedGames(now, relationships) {
     const recent = new Map();
     const inventory = clientStore("ContentInventoryStore");
-    const relationships = clientStore("RelationshipStore");
-    if (!inventory?.getFeed || !relationships?.isFriend) return recent;
+    if (!inventory?.getFeed) return recent;
     for (const feedId of ["global feed", "game profile feed"]) {
       const feed = inventory.getFeed(feedId);
-      if (!Array.isArray(feed?.entries) || (feed.expired_at && !(Date.parse(feed.expired_at) > now))) continue;
-      for (const entry of feed.entries) {
-        const card = entry?.content, id = card?.author_id;
-        if (card?.author_type !== 1 || card.content_type !== 1 || !snowflake(id) ||
-            card.guild_id || card.channel_id || entry.hidden || card.hidden ||
-            (card.expires_at && !(Date.parse(card.expires_at) > now))) continue;
-        const at = Date.parse(card.ended_at);
-        const name = typeof card.extra?.game_name === "string" ? card.extra.game_name.trim() : "";
-        if (!name || name.length > 120 || !Number.isFinite(at) || at > now || now - at > 30 * 86400000 ||
-            !relationships.isFriend(id) || relationships.isBlocked?.(id)) continue;
-        const previous = recent.get(id);
-        if (!previous || previous.at < at) recent.set(id, { name, at });
-        else if (previous.at === at && previous.name !== name) recent.set(id, { at });
-      }
+      if (Array.isArray(feed?.entries) && visibleCard(feed, now)) collectGames(feed.entries, now, recent, undefined, relationships);
     }
     return recent;
   }
@@ -339,6 +386,28 @@
     }
     return rows;
   }
+  // Conversation → friend, for every loaded one-to-one DM. A pinned conversation
+  // that Discord has not drawn still names its friend, so it is never listed twice.
+  function dmOwners(account) {
+    const self = ownUser()?.id;
+    if (!snowflake(self) || (account && account !== self)) return;
+    const channels = clientStore("ChannelStore");
+    const relationships = clientStore("RelationshipStore");
+    if (!channels || !relationships?.isFriend) return;
+    let rooms;
+    try { rooms = channels.getPrivateChannels?.() ?? channels.getMutablePrivateChannels?.(); } catch { return; }
+    const owners = {};
+    let count = 0;
+    for (const room of rooms instanceof Map ? rooms.values() : Object.values(rooms ?? {})) {
+      const list = room?.recipients ?? room?.rawRecipients;
+      if (room?.type !== 1 || !snowflake(room.id) || !Array.isArray(list) || list.length !== 1) continue;
+      const user = list[0]?.id ?? list[0];
+      if (!snowflake(user) || user === self || relationships.isFriend(user) !== true || relationships.isBlocked?.(user)) continue;
+      owners[room.id] = user;
+      if (++count >= 300) break;
+    }
+    return owners;
+  }
   // One lookup per widget read. Only a one-to-one DM identifies a player.
   // No profile request and no module or message data returned to the caller.
   function friendPresence(account) {
@@ -351,10 +420,13 @@
     const relationships = clientStore("RelationshipStore");
     const users = clientStore("UserStore");
     let recent;
-    try { recent = sharedGames(now); } catch { /* Optional, independent of live presence. */ }
+    try { recent = sharedGames(now, relationships); } catch { /* Optional, independent of live presence. */ }
     if (!presence && !recent?.size && !profiles?.getUserOutbox) return;
     const read = new Map();
-    return (id, dm) => {
+    // What this read could see, in numbers only: which of Discord's stores answered and how many friends had a
+    // status, an activity, a game in progress, a recent game. No name, no title, no ID.
+    const seen = { status: 0, activities: 0, games: 0, recent: 0 };
+    const reader = (id, dm) => {
       if (!snowflake(id)) return;
       if (dm) {
         const channel = channels?.getChannel?.(id);
@@ -364,35 +436,66 @@
         id = list[0]?.id ?? list[0];
       }
       if (!snowflake(id) || id === self) return;
+      if (users?.getCurrentUser?.()?.id !== self) return;
+      const user = users?.getUser?.(id);
+      if (user?.id !== id || user.bot || user.system || relationships?.isFriend?.(id) !== true
+          || relationships.isBlocked?.(id) || relationships.isIgnored?.(id)) return;
       if (read.has(id)) return read.get(id);
-      const current = presence?.getStatus?.(id);
-      const status = ["online", "idle", "dnd", "offline"].includes(current) ? current : undefined;
-      const activities = status === "offline" ? [] : presence?.getActivities?.(id);
-      const games = Array.isArray(activities) ? activities.filter(a => a?.type === 0) : [];
+      let current, activities;
+      try {
+        current = presence?.getStatus?.(id);
+        activities = presence?.getActivities?.(id);
+        if (current == null || activities == null) {
+          const byUser = presence?.getState?.()?.presences;
+          const cached = byUser?.get?.(id) ?? byUser?.[id];
+          const owner = cached?.user?.id ?? cached?.userId ?? cached?.user_id;
+          if (owner == null || owner === id) {
+            current ??= cached?.status;
+            activities ??= cached?.activities;
+          }
+        }
+      } catch { /* The presence store can reload independently of the profile. */ }
+      const status = current === "invisible" ? "offline"
+        : ["online", "idle", "dnd", "offline"].includes(current) ? current : undefined;
+      const games = status !== "offline" && Array.isArray(activities)
+        ? activities.filter(a => a?.type === 0 && !a.hidden) : [];
       // Several sessions can report the same game. Distinct titles remain ambiguous.
-      const titles = new Set(games.map(game => typeof game.name === "string" ? game.name.trim() : ""));
-      const title = titles.size === 1 ? titles.values().next().value : "";
+      const titles = new Set(games.map(game => gameTitle(game.name)).filter(Boolean));
+      // Two different games at once (a launcher left open and the game itself): the one started last is shown.
+      const latest = () => games.filter(game => gameTitle(game.name))
+        .reduce((best, game) => !best || (sessionStart(game, now) ?? 0) > (sessionStart(best, now) ?? 0) ? game : best, undefined);
+      const title = titles.size === 1 ? titles.values().next().value : titles.size > 1 ? gameTitle(latest().name) : "";
+      // The earliest session of that title, its platform and Discord's icon for it.
+      const sessions = title ? games.filter(game => gameTitle(game.name) === title) : [];
+      const starts = sessions.map(game => sessionStart(game, now)).filter(at => at !== undefined);
+      const gameSince = starts.length ? Math.min(...starts) : undefined;
+      const platforms = new Set(sessions.map(gamePlatform));
+      const gamePlatformName = platforms.size === 1 ? platforms.values().next().value : undefined;
+      const gameIconUrl = sessions.map(game => gameIcon(game.application_id ?? game.applicationId)).find(Boolean);
       let last = recent?.get(id);
       // A loaded profile can be the only source when the global feed is empty.
       // Never fetch or schedule a fetch from the widget.
       if (!title && profiles?.getUserOutbox) {
         try {
-          const user = users?.getUser?.(id);
-          if (user?.id === id && !user.bot && !user.system && relationships?.isFriend?.(id) === true &&
-              !relationships.isBlocked?.(id) && !relationships.isIgnored?.(id) && ownUser()?.id === self) {
-            const profile = profiles.getUserOutbox(id);
-            if (!profile?.lastFetched || now - profile.lastFetched < 60_000) {
-              const game = profileActivity(profile, id, now);
-              if (game !== undefined) last = game;
-            }
-          }
+          const profile = cachedOutbox(profiles.getUserOutbox(id), now);
+          const game = profileActivity(profile, id, now);
+          if (game !== undefined) last = game;
         } catch { /* Optional, independent of global cards and presence. */ }
       }
-      const result = { id, status, gameName: title && title.length <= 120 ? title : undefined,
-        recentGame: last?.name ? last : undefined };
+      const result = { id, status, gameName: title || undefined,
+        gameSince: title ? gameSince : undefined, gamePlatform: title ? gamePlatformName : undefined, gameIcon: title ? gameIconUrl : undefined,
+        recentGame: !title && last?.name ? last : undefined };
       read.set(id, result);
+      if (status) seen.status++;
+      if (Array.isArray(activities) && activities.length) seen.activities++;
+      if (result.gameName) seen.games++;
+      if (result.recentGame) seen.recent++;
       return result;
     };
+    reader.report = () => "stores presence/relations/users/feed/profiles " + [presence, relationships, users,
+      clientStore("ContentInventoryStore"), profiles].map(store => store ? 1 : 0).join("/") + ", shared cards " + (recent ? recent.size : "unread")
+      + ", friends read " + read.size + ": status " + seen.status + ", activity " + seen.activities + ", playing " + seen.games + ", recent " + seen.recent;
+    return reader;
   }
   function voiceStore(name, flux) {
     if (!flux) return clientStore(name);
@@ -749,8 +852,10 @@
         [box.getAttribute("aria-label"), box.querySelector('h1,h2,h3,[role="heading"]')?.textContent,
           ...Array.from(box.querySelectorAll('button[aria-label],[role="button"][aria-label]'), el => el.getAttribute("aria-label"))].join(" "));
       if (!explicit) continue;
-      const accept = button(box, inputs[0]), decline = button(box, inputs[1]);
-      if (!accept || !decline) continue;
+      // Other languages: the two buttons by the classes Discord gives them, never by their order.
+      const styled = pattern => [...box.querySelectorAll('button,[role="button"]')].find(el => el.getClientRects().length && pattern.test(String(el.getAttribute("class"))));
+      const accept = button(box, inputs[0]) || styled(/accept|join|colorGreen|positive/i), decline = button(box, inputs[1]) || styled(/decline|reject|deny|colorRed|critical/i);
+      if (!accept || !decline || accept === decline) continue;
       const dm = Array.from(box.querySelectorAll('a[href]')).map(link => {
         try { const url = new URL(link.href, location.href); return url.origin === location.origin ? path.exec(url.pathname)?.[1] : undefined; } catch { return undefined; }
       }).find(Boolean);
@@ -810,7 +915,11 @@
     }});
   } catch { rtc = "unobserved"; }
 
-  const active = () => !!button(document, leave);
+  const active = () => {
+    if (button(document, leave)) return true;
+    const channel = connectedChannel();
+    return snowflake(channel) && !!voiceConnected(channel);
+  };
   let answerStage;
   function reportAnswer(stage) {
     answerStage = stage;
@@ -953,6 +1062,8 @@
     },
     selfStatus,
     friendPresence,
+    dmOwners,
+    cachedOutbox,
     profileActivity,
     currentAccountId() { const id = ownUser()?.id; return snowflake(id) ? id : undefined; },
     friendHandle,

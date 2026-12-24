@@ -5,6 +5,8 @@
   const main = document.querySelector("main,[role=main],[data-testid=main-view-container]");
   if (!main) return null;
   const catalog = {tracks: [], albums: [], artists: [], playlists: []};
+  // Spotify's DJ is a hosted radio, not a playlist: the Home already leaves it out.
+  const SPOTIFY_DJ = "playlist:37i9dQZF1EYkqdzj48dyYq";
   const seen = new Set();
   const seenCards = new Map();
   const path = location.pathname.replace(/^\/intl-[^/]+/, "") || "/";
@@ -18,16 +20,61 @@
   const hq = url => url?.replace(/(\/image\/ab67616d)(?:00001e02|00004851|0000f178)/, (_,prefix) => prefix+"0000b273")
     .replace(/(\/image\/ab676161)(?:0000f178|00005174)/, (_,prefix) => prefix+"0000e5eb")
     .replace(/^(https:\/\/mosaic\.scdn\.co\/)(?:60|300)\//, "$1640/");
-  const artwork = scope => {
-    const image = scope?.querySelector("img");
-    const candidates = [image?.srcset,image?.dataset.srcset,scope?.querySelector("picture source")?.srcset].filter(Boolean)
+  const imageURL = image => {
+    const candidates = [image?.srcset,image?.dataset.srcset,image.closest("picture")?.querySelector("source")?.srcset].filter(Boolean)
       .flatMap(set=>set.split(",").map(entry=>entry.trim().split(/\s+/))).filter(([url])=>url.startsWith("https://"));
     candidates.sort((a,b) => (parseFloat(b[1]) || 0) - (parseFloat(a[1]) || 0));
     const url = candidates[0]?.[0] || [image?.currentSrc,image?.src,image?.dataset.src,image?.dataset.lazySrc].find(url=>url?.startsWith("https://"));
-    if (url) return hq(url);
-    const background = scope?.querySelector('[style*="background-image"]')?.style.backgroundImage;
-    return hq(background?.match(/url\(["']?(https:\/\/[^"')]+)["']?\)/)?.[1]);
+    return hq(url);
   };
+  const artwork = (scope, kind) => {
+    if (!scope) return;
+    const backgroundURL = () => scope.querySelector('[style*="background-image"]')?.style.backgroundImage.match(/url\(["']?(https:\/\/[^"')]+)["']?\)/)?.[1];
+    if (kind === "playlist") {
+      // The activity card stacks the latest albums over the playlist thumbnail.
+      // An ambiguous stack is resolved by playlist ID in complete_card_art.
+      const urls = new Set([...scope.querySelectorAll("img")].map(imageURL).filter(Boolean));
+      for (const layer of [scope, ...scope.querySelectorAll('[style*="background"]')]) {
+        const background = layer.style?.backgroundImage || "";
+        for (const match of background.matchAll(/url\(["']?(https:\/\/[^"')]+)["']?\)/g)) urls.add(hq(match[1]));
+      }
+      const pictures = [...urls];
+      return pictures.find(url => /\/image\/ab67706|\/mosaic\.scdn\.co\/|\/playlist\//i.test(url))
+        || (pictures.length === 1 && !/\/image\/ab6761/i.test(pictures[0]) ? pictures[0] : undefined);
+    }
+    const image = scope.querySelector("img");
+    return (image && imageURL(image)) || hq(backgroundURL());
+  };
+  // Counting a track list (the same rule as `Count` in spotify_tracklist.rs). The number Spotify
+  // announces counts every entry: a song added twice counts twice, and podcast episodes and files
+  // from the owner's computer count too. The rows kept here are each track once, so fewer rows
+  // than announced does not mean the reading is short. What a drawn line of the list is:
+  // "track" and "episode" say so with their link; "unplayable" has a name but no link (a file
+  // from the owner's computer, a song no longer available); "loading" has nothing written yet.
+  const entryOf = line => {
+    if (line.querySelector('a[href*="/track/"]')) return "track";
+    if (line.querySelector('a[href*="/episode/"]')) return "episode";
+    return /\p{L}|\d:\d\d/u.test(line.textContent || "") ? "unplayable" : "loading";
+  };
+  // How many of the `total` entries are accounted for (`places`: their places in the list, the
+  // first entry at 2, after the header), and the first place not read yet (0 when none is).
+  const tally = (total, places) => {
+    let read = 0, missing = 0;
+    for (let place = 2; place <= total + 1; place++) {
+      if (places.has(place)) read++; else missing ||= place;
+    }
+    return {read, missing};
+  };
+  // One step over the lines drawn now. Tracks and episodes are accounted for at once. A line
+  // without a link may still be loading, so it is waited for; `settle` (the wait is over)
+  // accounts for those that do have a name. Returns the lines still worth waiting for.
+  const account = (lines, places, settle) => lines.filter(line => {
+    const place = Number(line.getAttribute("aria-rowindex"));
+    if (!(place > 1) || places.has(place)) return false;
+    const entry = entryOf(line);
+    if (entry === "track" || entry === "episode" || (settle && entry === "unplayable")) { places.add(place); return false; }
+    return true;
+  }).length;
   if (library) {
     const sidebar = document.querySelector("[data-testid=your-library-x],aside,nav");
     for (const item of sidebar?.querySelectorAll('[aria-labelledby*="listrow-title-spotify:"]') || []) {
@@ -38,10 +85,10 @@
       const titleNode = document.getElementById(titleId);
       const title = titleNode?.innerText?.trim();
       const key = kind + ":" + id;
-      if (!title || seen.has(key)) continue;
+      if (!title || seen.has(key) || key === SPOTIFY_DJ) continue;
       seen.add(key);
       const row = item.closest('[data-encore-id=listRow],[role=listitem],li') || item;
-      catalog[kind === "artist" ? "artists" : kind === "album" ? "albums" : "playlists"].push({id,kind,title,cover:artwork(row)});
+      catalog[kind === "artist" ? "artists" : kind === "album" ? "albums" : "playlists"].push({id,kind,title,cover:artwork(row, kind)});
     }
   }
   const entityPath = href => {
@@ -52,7 +99,12 @@
   const entityAnchor = node => node?.matches("a[href]") ? node : node?.closest("a[href]") || node?.querySelector("a[href]");
   // The saved tracks ("Liked Songs"): a long virtualized list, read whole and in order.
   const savedList = library && window.__asterLibraryFilter === "tracks";
+  // Playlists and albums are read like the saved tracks: Spotify draws only the rows on screen,
+  // so the page is scrolled from the top and every row is kept by its place until the total is reached.
+  const listed = savedList || (!!detailRoute && detailRoute[1] !== "artist");
   state.positions ||= new Map();
+  // The places of the list's entries accounted for so far (see `entryOf`).
+  state.accounted ||= new Set();
   const isoDate = value => {
     if (value && typeof value === "object") value = value.isoString ?? value.iso ?? value.timestamp ?? value.date;
     if (typeof value === "number") value = value < 1e12 ? value * 1000 : value;
@@ -97,6 +149,7 @@
     const match = url.origin === location.origin && url.pathname.match(/^\/(?:intl-[\w-]+\/)?(album|artist|track|playlist)\/([A-Za-z\d]{22})\/?$/);
     if (!match) continue;
     const [,kind,id] = match, key = kind+":"+id;
+    if (key === SPOTIFY_DJ) continue;
     if (home && kind !== "track") {
       const section = target.closest("section");
       if (section && section.dataset.testid !== "home-page") {
@@ -112,14 +165,14 @@
     if (library && kind !== "track") continue;
     if (seen.has(key)) {
       const item = seenCards.get(key);
-      if (item && !item.cover) item.cover = artwork(target) || artwork(row);
+      if (item && !item.cover) item.cover = kind === "playlist" ? artwork(row, kind) : artwork(target) || artwork(row);
       continue;
     }
     if (detailRoute && kind === "track" && !target.closest('[data-testid=tracklist-row], [role=row]')) continue;
     const label = target.getAttribute("aria-labelledby")?.split(/\s+/).map(v=>document.getElementById(v)?.textContent?.trim()).filter(Boolean).join(" ");
     const name = (label || target.innerText?.trim() || target.getAttribute("aria-label") || row.querySelector('[data-testid=card-title], [data-encore-id="cardTitle"]')?.textContent?.trim() || row.querySelector("img[alt]")?.alt || "").split("\n")[0].trim();
     if (!name || name.length>240) continue;
-    let cover = artwork(target) || artwork(row);
+    let cover = kind === "playlist" ? artwork(row, kind) : artwork(target) || artwork(row);
     // An artist page shows the artist's own photo on "Artist pick" and similar
     // cards. That portrait is not the cover of the album or playlist it links to.
     if (detailRoute?.[1] === "artist" && kind !== "artist" && /\/image\/ab676161|\/image\/ab6761670000/.test(cover || "")) cover = undefined;
@@ -136,7 +189,7 @@
     seen.add(key);
     const album = kind==="track" ? row.querySelector('a[href*="/album/"]')?.textContent?.trim() : undefined;
     const entry = kind==="track" ? {uri:"spotify:track:"+id,title:name,artist,artists:artists?.length ? artists : undefined,album,cover,duration} : {id,kind,title:name,artist,cover,artistId:kind === "album" ? creditIds[0] : undefined};
-    if (savedList && kind==="track") {
+    if (listed && kind==="track") {
       // The saved tracks: the row's place in Spotify's list and, when the page holds it, the
       // date the track was saved, so the list keeps Spotify's order (newest first).
       const line = row.closest("[aria-rowindex]") || target.closest("[aria-rowindex]");
@@ -163,7 +216,7 @@
     catalog[kind] = [...accumulated.values()];
   }
   // Rows read out of order (Spotify reuses rows while scrolling) go back to their place.
-  if (savedList && catalog.tracks.every(track=>state.positions.has(track.uri))) {
+  if (listed && catalog.tracks.every(track=>state.positions.has(track.uri))) {
     catalog.tracks.sort((a,b)=>state.positions.get(a.uri)-state.positions.get(b.uri));
   }
   function scrollerOf(start) {
@@ -191,29 +244,29 @@
   state.main ||= {};
   const filtersOnly = library && ["all","","artists","albums","playlists"].includes(window.__asterLibraryFilter);
   // The saved tracks: the number Spotify announces for the list (its header row excluded).
-  const grid = savedList && main.querySelector("[role=grid][aria-rowcount]");
+  const grid = listed && main.querySelector("[role=grid][aria-rowcount]");
   const total = grid ? Number(grid.getAttribute("aria-rowcount")) - 1 : NaN;
   let complete;
   const emptyShown = !!main.querySelector('[data-testid*="empty"],[data-encore-id=emptyState]');
-  if (savedList && !grid) {
+  if (listed && !grid) {
     // The list of saved tracks is not drawn yet: never answered as an empty list. Only Spotify's
     // own empty state, or a page that shows no list for long, means there are no saved tracks.
     complete = emptyShown || Date.now() - state.startedAt > 12000;
-  } else if (savedList) {
+  } else if (listed) {
     // Rows still being loaded by Spotify are waited for (a little) before scrolling past them:
     // a row scrolled past empty would never be read.
-    const loadingRows = [...main.querySelectorAll("[role=row][aria-rowindex]")]
-      .filter(line=>Number(line.getAttribute("aria-rowindex")) > 1 && !line.querySelector('a[href*="/track/"]'));
-    if (loadingRows.length && (state.waits = (state.waits || 0) + 1) <= 25) complete = false;
+    const lines = [...grid.querySelectorAll("[role=row][aria-rowindex]")];
+    if (account(lines,state.accounted,false) && (state.waits = (state.waits || 0) + 1) <= 25) complete = false;
     else {
+      // Waited long enough: a line that has a name but still no link is not going to get one.
+      account(lines,state.accounted,true);
       state.waits = 0;
       complete = advanceViewport(main,state.main);
-      // At the end with rows missing: back to the first one missing, a few times at most.
-      const scroll = complete && total > catalog.tracks.length && (state.rescans = (state.rescans || 0) + 1) <= 3 && scrollerOf(main);
+      // At the end with entries missing: back to the first one missing, a few times at most.
+      // The saved tracks hold no repeats and no episodes: there every entry must be a row read.
+      const missing = complete && tally(total,savedList ? new Set(state.positions.values()) : state.accounted).missing;
+      const scroll = missing && (state.rescans = (state.rescans || 0) + 1) <= 3 && scrollerOf(main);
       if (scroll) {
-        const read = new Set(state.positions.values());
-        let missing = 2;
-        while (read.has(missing)) missing++;
         const sample = main.querySelector("[role=row][aria-rowindex]:not([aria-rowindex='1'])");
         const height = sample?.getBoundingClientRect().height || 56;
         const gridTop = grid.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop;
@@ -233,7 +286,9 @@
     : !library || savedList || Date.now() - state.startedAt > 6000;
   state.complete = complete && sidebarComplete;
   const output = {...catalog,scanned:state.complete};
-  if (savedList && total >= 0) output.total = total;
+  if (listed && total >= 0) output.total = total;
+  // A playlist or an album: how many of the announced entries the reading accounts for.
+  if (detailRoute && listed && total >= 0) output.accounted = tally(total,state.accounted).read;
   if (home) {
     const cards = new Map([...catalog.albums,...catalog.artists,...catalog.playlists].map(card=>[card.kind+":"+card.id,card]));
     output.sections = [...state.shelves.values()].map(({id,title,shortcuts,keys})=>{
@@ -256,7 +311,7 @@
     if (title) {
       const header = main.querySelector('[data-testid=entity-header],[data-testid=artist-header]') || main.querySelector("h1")?.parentElement?.parentElement;
       const meta = document.querySelector('meta[property="og:image"]')?.content;
-      const pictured = artwork(header);
+      const pictured = artwork(header, kind);
       // An artist's header picture is not their portrait: the page's og:image is.
       const cover = (pictured && !/\/image\/ab676186/.test(pictured) ? pictured : undefined) || (meta?.startsWith("https://") ? hq(meta) : undefined);
       // The header picture: Spotify draws it as a background, inside the header or (artist

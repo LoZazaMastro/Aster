@@ -141,6 +141,30 @@ pub fn fit(width: u32, height: u32, max: u32) -> Option<(u32, u32)> {
     Some((((width as f64 * scale).round() as u32).max(1), ((height as f64 * scale).round() as u32).max(1)))
 }
 
+/// Scales with each pixel's colour weighted by its opacity. Averaged as stored, the invisible pixels
+/// around a logo or a cut-out cover (black or white under zero alpha) bleed into its edge as a dark
+/// or light rim once it is shrunk.
+pub(crate) fn scale(image: DynamicImage, w: u32, h: u32, crop: bool) -> DynamicImage {
+    let resize = |image: DynamicImage| if crop {
+        image.resize_to_fill(w, h, image::imageops::FilterType::Triangle)
+    } else { image.thumbnail_exact(w, h) };
+    if !image.color().has_alpha() { return resize(image); }
+    let mut rgba = image.to_rgba8();
+    if rgba.pixels().all(|pixel| pixel.0[3] == 255) { return resize(image); }
+    drop(image);
+    for pixel in rgba.pixels_mut() {
+        let alpha = u16::from(pixel.0[3]);
+        for channel in &mut pixel.0[..3] { *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8; }
+    }
+    let mut scaled = resize(DynamicImage::ImageRgba8(rgba)).into_rgba8();
+    for pixel in scaled.pixels_mut() {
+        let alpha = u16::from(pixel.0[3]);
+        if alpha == 0 { pixel.0[..3].fill(0); continue; }
+        for channel in &mut pixel.0[..3] { *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8; }
+    }
+    DynamicImage::ImageRgba8(scaled)
+}
+
 fn has_transparency(image: &DynamicImage) -> bool {
     if !image.color().has_alpha() {
         return false;
@@ -154,6 +178,10 @@ fn has_transparency(image: &DynamicImage) -> bool {
 /// is no smaller than a heavily compressed original: the page decodes fewer pixels, and the copy is
 /// made once instead of at every request.
 pub fn make_thumbnail(bytes: &[u8], max: u32) -> Result<Option<Thumb>, String> {
+    encode_thumbnail(bytes, max, false)
+}
+
+fn encode_thumbnail(bytes: &[u8], max: u32, portrait: bool) -> Result<Option<Thumb>, String> {
     if is_animated(bytes) {
         return Ok(None);
     }
@@ -168,7 +196,11 @@ pub fn make_thumbnail(bytes: &[u8], max: u32) -> Result<Option<Thumb>, String> {
     };
     // The header first: a picture that fits already is never decoded here.
     let (width, height) = reader()?.into_dimensions().map_err(|e| e.to_string())?;
+    // Epic returns 675×900 for a 600×900 request. Crop the centre of portrait
+    // art only, keeping square icons and landscape fallbacks intact.
+    let crop = portrait && width < height && (width, height) != (600, 900);
     let (w, h) = match fit(width, height, max) {
+        _ if crop => (600, 900),
         Some(size) => size,
         // Fits, but a heavy file (a 2.5 MB PNG background): the same pixels as a JPEG decode far faster.
         None if bytes.len() as u64 > KEEP_ORIGINAL_BYTES => (width, height),
@@ -178,7 +210,7 @@ pub fn make_thumbnail(bytes: &[u8], max: u32) -> Result<Option<Thumb>, String> {
     // `thumbnail_exact` averages every source pixel under each output pixel (an area filter): no
     // aliasing when shrinking, and 2–3× faster than a Triangle resize of a 3840 px background.
     let resized = (w, h) != (width, height);
-    let scaled = if resized { image.thumbnail_exact(w, h) } else { image };
+    let scaled = if crop || resized { scale(image, w, h, crop) } else { image };
     let mut out = Vec::with_capacity((w * h) as usize / 4);
     if has_transparency(&scaled) {
         let rgba = scaled.to_rgba8();
@@ -213,10 +245,53 @@ fn original_marker(cache_dir: &Path, name: &str) -> PathBuf {
     cache_dir.join(format!("{name}.orig"))
 }
 
+/// Andrea, 23 Dec: copies of pictures that are no longer shown must not stay. A copy carries the day it
+/// was last asked for as its file time (nothing else reads that time: the name comes from the source). Set
+/// at most once per session and only when it is a day old, so a hit costs one look at the file.
+fn mark_used(copy: &Path) {
+    use std::sync::Mutex;
+    static MARKED: Mutex<Option<std::collections::HashSet<PathBuf>>> = Mutex::new(None);
+    if !MARKED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(copy.to_owned()) { return; }
+    let now = std::time::SystemTime::now();
+    let fresh = fs::metadata(copy).and_then(|meta| meta.modified())
+        .is_ok_and(|time| now.duration_since(time).is_ok_and(|age| age < std::time::Duration::from_secs(24 * 3600)));
+    if !fresh {
+        let _ = fs::File::options().write(true).open(copy).and_then(|file| file.set_modified(now));
+    }
+}
+
+/// The names, without extension, of every copy this picture can have: each size, plain and store portrait.
+pub(crate) fn copy_names(path: &Path) -> Vec<String> {
+    (MIN_EDGE..=MAX_EDGE).step_by(64).filter_map(|max| source(path, max).ok())
+        .flat_map(|(_, name)| [format!("{name}-portrait"), name]).collect()
+}
+
+/// Removes every copy of this picture, before the picture itself goes. Returns how many files.
+pub(crate) fn forget(path: &Path, cache_dir: &Path) -> usize {
+    copy_names(path).iter().flat_map(|name| ["jpg", "png", "orig"].map(|ext| cache_dir.join(format!("{name}.{ext}"))))
+        .filter(|copy| fs::remove_file(copy).is_ok()).count()
+}
+
+/// Removes the copies nothing has asked for in `age`. Returns how many files and bytes.
+pub(crate) fn prune_unused(cache_dir: &Path, age: std::time::Duration, now: std::time::SystemTime) -> (usize, u64) {
+    let (mut files, mut bytes) = (0, 0);
+    for entry in fs::read_dir(cache_dir).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || !meta.modified().is_ok_and(|time| now.duration_since(time).is_ok_and(|passed| passed >= age)) { continue; }
+        if fs::remove_file(entry.path()).is_ok() {
+            files += 1;
+            bytes += meta.len();
+        }
+    }
+    (files, bytes)
+}
+
 fn read_cached(cache_dir: &Path, name: &str) -> Option<Thumb> {
     for (ext, mime) in [("jpg", "image/jpeg"), ("png", "image/png")] {
-        if let Ok(bytes) = fs::read(cache_dir.join(format!("{name}.{ext}"))) {
+        let copy = cache_dir.join(format!("{name}.{ext}"));
+        if let Ok(bytes) = fs::read(&copy) {
             if !bytes.is_empty() {
+                mark_used(&copy);
                 return Some(Thumb { bytes, mime });
             }
         }
@@ -227,11 +302,18 @@ fn read_cached(cache_dir: &Path, name: &str) -> Option<Thumb> {
 /// The copy made already, if there is one: a file read, no decoding. None when it must be made
 /// (or when the picture is served as it is, which `load_or_make` decides).
 pub fn cached(path: &Path, max: u32, cache_dir: &Path) -> Result<Option<Thumb>, String> {
+    cached_image(path, max, cache_dir, false)
+}
+
+fn cached_image(path: &Path, max: u32, cache_dir: &Path, portrait: bool) -> Result<Option<Thumb>, String> {
     let (original_mime, name) = source(path, max)?;
+    let name = if portrait { format!("{name}-portrait") } else { name };
     if let Some(thumb) = read_cached(cache_dir, &name) {
         return Ok(Some(thumb));
     }
-    if original_marker(cache_dir, &name).exists() {
+    let marker = original_marker(cache_dir, &name);
+    if marker.exists() {
+        mark_used(&marker);
         return Ok(Some(Thumb { bytes: fs::read(path).map_err(|e| e.to_string())?, mime: original_mime }));
     }
     Ok(None)
@@ -240,14 +322,22 @@ pub fn cached(path: &Path, max: u32, cache_dir: &Path) -> Result<Option<Thumb>, 
 /// Whether the copy is made already, without reading it (`prepare` checks a whole library at a time).
 pub fn is_cached(path: &Path, max: u32, cache_dir: &Path) -> bool {
     let Ok((_, name)) = source(path, max) else { return false };
-    ["jpg", "png"].iter().any(|ext| fs::metadata(cache_dir.join(format!("{name}.{ext}"))).is_ok_and(|meta| meta.len() > 0))
-        || original_marker(cache_dir, &name).exists()
+    let copy = ["jpg", "png"].iter().map(|ext| cache_dir.join(format!("{name}.{ext}")))
+        .find(|copy| fs::metadata(copy).is_ok_and(|meta| meta.len() > 0))
+        .or_else(|| Some(original_marker(cache_dir, &name)).filter(|marker| marker.exists()));
+    if let Some(copy) = &copy { mark_used(copy); }
+    copy.is_some()
 }
 
 /// The scaled picture from the cache, made now if it isn't there. Errors mean "serve nothing";
 /// a picture that can't be scaled is served as it is.
 pub fn load_or_make(path: &Path, max: u32, cache_dir: &Path) -> Result<Thumb, String> {
+    load_image(path, max, cache_dir, false)
+}
+
+fn load_image(path: &Path, max: u32, cache_dir: &Path, portrait: bool) -> Result<Thumb, String> {
     let (original_mime, name) = source(path, max)?;
+    let name = if portrait { format!("{name}-portrait") } else { name };
     if let Some(thumb) = read_cached(cache_dir, &name) {
         return Ok(thumb);
     }
@@ -255,7 +345,7 @@ pub fn load_or_make(path: &Path, max: u32, cache_dir: &Path) -> Result<Thumb, St
     if original_marker(cache_dir, &name).exists() {
         return Ok(Thumb { bytes, mime: original_mime });
     }
-    let made = match make_thumbnail(&bytes, max) {
+    let made = match encode_thumbnail(&bytes, max, portrait) {
         Ok(Some(thumb)) => thumb,
         // Fits already, animated, or no lighter (`Ok(None)`); or a format `image` can't read (AVIF,
         // ICO…), which the page's decoder may manage: the original, untouched, and remembered as such.
@@ -412,6 +502,11 @@ pub fn remote_name(url: &str, content_type: Option<&str>) -> String {
     format!("{:016x}.{}", fnv1a(&[url.as_bytes()]), from_path.or(from_type).unwrap_or("jpg"))
 }
 
+/// The name a web picture has in the cache, without its extension.
+pub(crate) fn remote_stem(url: &str) -> String {
+    remote_name(url, None).split('.').next().unwrap_or_default().to_owned()
+}
+
 pub(crate) fn remote_cached(dir: &Path, url: &str) -> Option<PathBuf> {
     let stem = remote_name(url, None);
     let stem = stem.split('.').next().unwrap_or_default().to_owned();
@@ -484,6 +579,7 @@ pub fn handle<R: tauri::Runtime>(
         return responder.respond(response(403, None));
     }
     let app = context.app_handle().clone();
+    let portrait = request.uri().query().is_some_and(|q| q.split('&').any(|p| p == "portrait=1"));
     if request.uri().path() == "/remote" {
         let Some((url, max)) = parse_remote(request.uri().query()) else {
             return responder.respond(response(400, None));
@@ -496,13 +592,13 @@ pub fn handle<R: tauri::Runtime>(
                 Err(_) => return responder.respond(response(502, None)),
             };
             let (probe_path, probe_cache) = (path.clone(), cache_dir.clone());
-            if let Ok(Ok(Some(thumb))) = tauri::async_runtime::spawn_blocking(move || cached(&probe_path, max, &probe_cache)).await {
+            if let Ok(Ok(Some(thumb))) = tauri::async_runtime::spawn_blocking(move || cached_image(&probe_path, max, &probe_cache, portrait)).await {
                 return responder.respond(response(200, Some(thumb)));
             }
             let Ok(_slot) = decode_slots().acquire_owned().await else {
                 return responder.respond(response(500, None));
             };
-            match tauri::async_runtime::spawn_blocking(move || load_or_make(&path, max, &cache_dir)).await {
+            match tauri::async_runtime::spawn_blocking(move || load_image(&path, max, &cache_dir, portrait)).await {
                 Ok(Ok(thumb)) => responder.respond(response(200, Some(thumb))),
                 Ok(Err(_)) => responder.respond(response(404, None)),
                 Err(_) => responder.respond(response(500, None)),
@@ -522,13 +618,13 @@ pub fn handle<R: tauri::Runtime>(
         // A copy made already is a file read: it never waits behind pictures being decoded, so the
         // covers seen before come back at once even while new ones are being made.
         let (probe_path, probe_cache) = (path.clone(), cache_dir.clone());
-        if let Ok(Ok(Some(thumb))) = tauri::async_runtime::spawn_blocking(move || cached(&probe_path, max, &probe_cache)).await {
+        if let Ok(Ok(Some(thumb))) = tauri::async_runtime::spawn_blocking(move || cached_image(&probe_path, max, &probe_cache, portrait)).await {
             return responder.respond(response(200, Some(thumb)));
         }
         let Ok(_slot) = decode_slots().acquire_owned().await else {
             return responder.respond(response(500, None));
         };
-        let made = tauri::async_runtime::spawn_blocking(move || load_or_make(&path, max, &cache_dir)).await;
+        let made = tauri::async_runtime::spawn_blocking(move || load_image(&path, max, &cache_dir, portrait)).await;
         match made {
             Ok(Ok(thumb)) => responder.respond(response(200, Some(thumb))),
             Ok(Err(_)) => responder.respond(response(404, None)),
@@ -540,6 +636,18 @@ pub fn handle<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn store_portraits_use_a_separate_two_by_three_copy() {
+        for (width, height) in [(675, 900), (1200, 1600), (400, 800)] {
+            let input = image::RgbImage::from_pixel(width, height, image::Rgb([90, 100, 120]));
+            let mut jpeg = Vec::new();
+            JpegEncoder::new(&mut jpeg).encode_image(&input).unwrap();
+            let output = encode_thumbnail(&jpeg, 960, true).unwrap().unwrap();
+            let image = image::load_from_memory(&output.bytes).unwrap();
+            assert_eq!((image.width(), image.height()), (600, 900));
+        }
+    }
 
     #[test]
     fn reads_remote_addresses_and_names_them_by_picture_type() {
@@ -635,6 +743,19 @@ mod tests {
         assert_eq!(cut_out.mime, "image/png");
         assert!(make_thumbnail(&sample(100, 150, false), 320).unwrap().is_none());
         assert!(make_thumbnail(b"not a picture", 320).is_err());
+    }
+
+    #[test]
+    fn invisible_pixels_leave_no_rim_on_a_shrunk_logo() {
+        // White logo on invisible black: the edge stays white and half transparent, never grey.
+        let mut logo = image::RgbaImage::new(2, 2);
+        for (x, _, pixel) in logo.enumerate_pixels_mut() {
+            *pixel = if x == 0 { image::Rgba([255, 255, 255, 255]) } else { image::Rgba([0, 0, 0, 0]) };
+        }
+        let shrunk = scale(DynamicImage::ImageRgba8(logo), 1, 1, false).into_rgba8();
+        let [r, g, b, a] = shrunk.get_pixel(0, 0).0;
+        assert!((120..=135).contains(&a), "alpha {a}");
+        assert!(r >= 250 && g >= 250 && b >= 250, "colour {r} {g} {b}");
     }
 
     #[test]
@@ -734,6 +855,30 @@ mod tests {
         let items = vec![(source.clone(), 640), (source.clone(), 1280), (dir.join("gone.png"), 640)];
         assert_eq!(tauri::async_runtime::block_on(prepare(items, cache.clone())), 2);
         assert_eq!(fs::read_dir(&cache).unwrap().count(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_replaced_picture_loses_its_copies_and_unused_ones_go() {
+        let dir = std::env::temp_dir().join(format!("aster-thumb-forget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = dir.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let (picture, other) = (dir.join("cover.jpg"), dir.join("other.jpg"));
+        fs::write(&picture, b"one").unwrap();
+        fs::write(&other, b"another").unwrap();
+        let name = |path: &Path, max| source(path, max).unwrap().1;
+        for file in [format!("{}.jpg", name(&picture, 320)), format!("{}-portrait.png", name(&picture, 960)),
+            format!("{}.orig", name(&picture, 3840)), format!("{}.jpg", name(&other, 320))] {
+            fs::write(cache.join(file), b"copy").unwrap();
+        }
+        assert_eq!(copy_names(&picture).len(), 120);
+        assert_eq!(forget(&picture, &cache), 3);
+        assert!(is_cached(&other, 320, &cache) && !is_cached(&picture, 320, &cache));
+        let now = std::time::SystemTime::now();
+        let week = std::time::Duration::from_secs(7 * 24 * 3600);
+        assert_eq!(prune_unused(&cache, week, now).0, 0);
+        assert_eq!(prune_unused(&cache, week, now + week * 2).0, 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

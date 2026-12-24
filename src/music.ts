@@ -44,12 +44,42 @@ let shuffleSequence: number[] = [];
 let playbackRevision = 0;
 const lastPlayedKey = "aster.localMusic.lastPlayedPath";
 
+const lastQueueKey = "aster.localMusic.lastQueue";
+const QUEUE_KEPT = 5000;
+let queueKept: Track[] | undefined;
+
+function keepQueue(queue: Track[]) {
+  if (queueKept === queue) return;
+  queueKept = queue;
+  try {
+    if (queue.length > QUEUE_KEPT) localStorage.removeItem(lastQueueKey);
+    else localStorage.setItem(lastQueueKey, JSON.stringify(queue.map(track => track.path)));
+  } catch { /* storage full or unavailable: the whole library stays the fallback */ }
+}
+
+function keptQueue(tracks: Track[]): Track[] {
+  try {
+    const paths: unknown = JSON.parse(localStorage.getItem(lastQueueKey) ?? "null");
+    if (!Array.isArray(paths)) return [];
+    const known = new Map(tracks.map(track => [track.path.toLowerCase(), track]));
+    return paths.flatMap(path => {
+      const track = typeof path === "string" ? known.get(path.toLowerCase()) : undefined;
+      return track ? [track] : [];
+    });
+  } catch { return []; }
+}
+
 export function restoreLastPlayedTrack(tracks: Track[]) {
   if (useMusic.getState().index >= 0) return;
   let path: string | null;
   try { path = localStorage.getItem(lastPlayedKey); } catch { return; }
   if (!path) return;
-  const index = tracks.findIndex(track => track.path.toLowerCase() === path.toLowerCase());
+  const wanted = path.toLowerCase();
+  // The list that was playing comes back, not the whole library: «next» goes on inside the album or playlist.
+  const kept = keptQueue(tracks);
+  const place = kept.findIndex(track => track.path.toLowerCase() === wanted);
+  if (place >= 0) { startTrack(kept, place, false); return; }
+  const index = tracks.findIndex(track => track.path.toLowerCase() === wanted);
   if (index < 0) return;
   startTrack(tracks, index, false);
   // The position inside the song is not kept (Andrea, 7 December): drop the one an earlier build saved.
@@ -57,14 +87,31 @@ export function restoreLastPlayedTrack(tracks: Track[]) {
 }
 
 
-audio.volume = useMusic.getState().volume / 100;
+// Issue #24: «sometime the next songs is louder for no reasons». Songs are mastered at different levels;
+// the ReplayGain written in their tags brings them to the same loudness, as other players do. Inside an
+// album the album's own value keeps its quiet and loud songs as they were meant. A song without the tag
+// plays as it is; the element can only turn down, so a tag asking for more is left at full.
+let gain = 1;
+function replayGain(queue: Track[], index: number) {
+  const track = queue[index];
+  if (!track) return 1;
+  const sameAlbum = [queue[index - 1], queue[index + 1]].some(other => !!other?.albumId && other.albumId === track.albumId);
+  const decibels = sameAlbum ? track.albumGain ?? track.trackGain : track.trackGain ?? track.albumGain;
+  return typeof decibels === "number" && Number.isFinite(decibels) ? Math.min(1, 10 ** (decibels / 20)) : 1;
+}
+const level = () => useMusic.getState().volume / 100 * gain;
+
+audio.volume = level();
 audio.addEventListener("play", () => useMusic.setState({ playing: true, error: false, engaged: true }));
-let localPlaybackClaimed = false;
+// A continuous queue has one claim on the speakers. Reclaiming on each
+// track can pause the Spotify selection that is loading in the meantime.
+let localPlaybackClaim: Promise<void> | undefined;
+let queueStopped = false;
 audio.addEventListener("pause", () => {
-  localPlaybackClaimed = false;
+  // The media element also fires pause immediately before ended.
+  if (!audio.ended) localPlaybackClaim = undefined;
   useMusic.setState({ playing: false });
 });
-audio.addEventListener("loadstart", () => { localPlaybackClaimed = false; });
 if (isTauri) {
   const unsubscribe = listen<"spotify" | "youtubeMusic">("aster:external-music-playing", ({ payload }) => {
     if (payload === "spotify" || payload === "youtubeMusic") stopTrack();
@@ -74,13 +121,15 @@ if (isTauri) {
 }
 audio.addEventListener("playing", () => {
   if (audio.paused) return;
-  if (isTauri && !localPlaybackClaimed) {
-    localPlaybackClaimed = true;
-    void invoke("music_local_started").catch(() => { localPlaybackClaimed = false; });
+  if (isTauri && !localPlaybackClaim) {
+    const claim = invoke<void>("music_local_started");
+    localPlaybackClaim = claim;
+    void claim.catch(() => { if (localPlaybackClaim === claim) localPlaybackClaim = undefined; });
   }
   const { queue, index } = useMusic.getState();
   if (queue[index] && audio.currentSrc === audio.src) {
     try { localStorage.setItem(lastPlayedKey, queue[index].path); } catch {}
+    keepQueue(queue);
   }
 });
 audio.addEventListener("timeupdate", () => {
@@ -92,7 +141,7 @@ audio.addEventListener("durationchange", () => useMusic.setState({ duration: Num
 let unplayable = 0;
 audio.addEventListener("playing", () => { unplayable = 0; });
 audio.addEventListener("error", () => {
-  if (!audio.hasAttribute("src")) return;
+  if (queueStopped || !audio.hasAttribute("src")) return;
   const s = useMusic.getState();
   if (s.playing && s.queue.length > 1 && ++unplayable < 3) {
     const revision = playbackRevision;
@@ -103,8 +152,9 @@ audio.addEventListener("error", () => {
   useMusic.setState({ playing: false, error: true });
 });
 audio.addEventListener("ended", () => {
+  if (queueStopped || !audio.ended) return;
   const s = useMusic.getState();
-  if (s.repeat === "one") startTrack(s.queue, s.index);
+  if (s.repeat === "one") loadTrack(s.queue, s.index, true, true);
   else skipTrack(1, true);
 });
 
@@ -117,9 +167,13 @@ function createShuffleSequence(count: number) {
   return indices;
 }
 
-export function upcomingTrackIndices(count: number, current: number, shuffle: boolean) {
+export function upcomingTrackIndices(count: number, current: number, shuffle: boolean, repeat?: MusicRepeat) {
   if (current < 0) return [];
-  if (!shuffle) return Array.from({ length: Math.max(0, count - current - 1) }, (_, offset) => current + offset + 1);
+  // With «repeat all» the list starts again after its last track: what comes next includes its beginning.
+  if (!shuffle) return [
+    ...Array.from({ length: Math.max(0, count - current - 1) }, (_, offset) => current + offset + 1),
+    ...(repeat === "all" ? Array.from({ length: current }, (_, offset) => offset) : []),
+  ];
   return [...new Set([...trackHistory.slice(historyPosition + 1), ...shuffleSequence])]
     .filter((index) => index !== current && index >= 0 && index < count);
 }
@@ -130,23 +184,29 @@ function recordTrack(index: number) {
   historyPosition = trackHistory.length - 1;
 }
 
-function loadTrack(queue: Track[], index: number, play: boolean) {
+function loadTrack(queue: Track[], index: number, play: boolean, automatic = false) {
   const track = queue[index];
   if (!track) return;
+  if (!automatic) localPlaybackClaim = undefined;
+  queueStopped = false;
   const revision = ++playbackRevision;
   if (useMusic.getState().shuffle) shuffleSequence = shuffleSequence.filter((candidate) => candidate !== index);
   if (!play) audio.pause();
   useMusic.setState({ queue, index, elapsed: 0, duration: 0, error: false });
+  gain = replayGain(queue, index);
+  audio.volume = level();
   audio.src = toSrc(track.path);
   if (play && getMusicEqualizer().enabled) void startMusicAnalysis().catch(() => {});
   if (play) void audio.play().catch(() => {
-    if (revision === playbackRevision) useMusic.setState({ error: true, playing: false });
+    if (!queueStopped && revision === playbackRevision) useMusic.setState({ error: true, playing: false });
   });
 }
 
-export function startTrack(queue: Track[], index: number, play = true) {
+/** `fresh`: a list started again on purpose («Play all», «Shuffle play») begins a new order even when it is
+ *  the list already playing; otherwise a shuffle nearly played through left only its last tracks. */
+export function startTrack(queue: Track[], index: number, play = true, fresh = false) {
   if (!queue[index]) return;
-  if (useMusic.getState().queue !== queue) {
+  if (fresh || useMusic.getState().queue !== queue) {
     trackHistory = [];
     historyPosition = -1;
     shuffleSequence = useMusic.getState().shuffle ? createShuffleSequence(queue.length) : [];
@@ -162,11 +222,16 @@ export function selectQueuedTrack(index: number) {
 
 export function toggleTrack() {
   if (!audio.getAttribute("src")) return;
-  if (audio.paused) void audio.play().catch(() => useMusic.setState({ error: true }));
-  else audio.pause();
+  if (audio.paused) {
+    localPlaybackClaim = undefined;
+    queueStopped = false;
+    void audio.play().catch(() => useMusic.setState({ error: true }));
+  } else audio.pause();
 }
 
 export function stopTrack() {
+  queueStopped = true;
+  localPlaybackClaim = undefined;
   audio.pause();
 }
 
@@ -175,10 +240,10 @@ export function pauseLocalMusicForPreview() {
   const revision = playbackRevision;
   audio.pause();
   return async (fadeMs = 0, beforePlay?: () => void) => {
-    if (revision !== playbackRevision || !audio.paused || audio.ended) return;
+    if (queueStopped || revision !== playbackRevision || !audio.paused || audio.ended) return;
     if (!fadeMs) { beforePlay?.(); await audio.play(); return; }
     const preference = useMusic.getState().volume;
-    const target = preference / 100;
+    const target = preference / 100 * gain;
     let applied = 0;
     audio.volume = applied;
     try {
@@ -192,7 +257,7 @@ export function pauseLocalMusicForPreview() {
         await new Promise(resolve => setTimeout(resolve, 30));
       }
     } finally {
-      if (audio.volume === applied) audio.volume = useMusic.getState().volume / 100;
+      if (audio.volume === applied) audio.volume = level();
     }
   };
 }
@@ -204,12 +269,12 @@ export async function fadeLocalMusicForPreview(ms: number, stillHeld: () => bool
   const currentTrack = () => revision === playbackRevision && !audio.paused && !audio.ended;
   while (currentTrack() && stillHeld() && shouldFade()) {
     const remaining = Math.max(0, 1 - (performance.now() - started) / ms);
-    audio.volume = useMusic.getState().volume / 100 * remaining;
+    audio.volume = level() * remaining;
     if (!remaining) break;
     await new Promise(resolve => setTimeout(resolve, 30));
   }
   const restore = currentTrack() && stillHeld() ? pauseLocalMusicForPreview() : undefined;
-  audio.volume = useMusic.getState().volume / 100;
+  audio.volume = level();
   return restore;
 }
 
@@ -217,11 +282,13 @@ export function skipTrack(step: number, automatic = false) {
   const { queue, index, shuffle, repeat } = useMusic.getState();
   if (index < 0 || !queue.length || step === 0) return;
   const direction = Math.sign(step);
-  const known = trackHistory[historyPosition + direction];
-  if (known !== undefined && (direction < 0 || shuffle) &&
+  // The history of what was played leads the way only in shuffle. In order, «previous» is the track before:
+  // following the history there went back one track and then bounced forward again, between the same two.
+  const known = shuffle ? trackHistory[historyPosition + direction] : undefined;
+  if (known !== undefined &&
     (direction < 0 || known === upcomingTrackIndices(queue.length, index, shuffle)[0])) {
     historyPosition += direction;
-    loadTrack(queue, known, true);
+    loadTrack(queue, known, true, automatic);
     return;
   }
   if (shuffle && direction < 0) {
@@ -240,7 +307,8 @@ export function skipTrack(step: number, automatic = false) {
       next = shuffleSequence.find((candidate) => candidate !== index)!;
     }
   } else if (automatic && repeat !== "all" && index + direction >= queue.length) return;
-  startTrack(queue, next);
+  recordTrack(next);
+  loadTrack(queue, next, true, automatic);
 }
 
 export function seekMusic(seconds: number) {
@@ -259,6 +327,11 @@ export const openLocalMusicStage = () => useMusic.setState({ fullscreen: true, s
 export const openSpotifyStage = () => useMusic.setState({ fullscreen: true, stageProvider: "spotify" });
 export const openYouTubeMusicStage = () => useMusic.setState({ fullscreen: true, stageProvider: "youtubeMusic" });
 export const closeMusicStage = () => useMusic.setState({ fullscreen: false, stageProvider: undefined });
+/** After the player starts something from a music page: the Now playing screen opens by itself when they asked
+ *  for it in Settings. The Control Center's music widget never calls this, so it stays where it is. */
+export function showStageIfWanted(stageProvider: "local" | "spotify" | "youtubeMusic") {
+  if (useStore.getState().settings?.aster?.musicAutoStage === true) useMusic.setState({ fullscreen: true, stageProvider });
+}
 
 let audioContext: AudioContext | undefined;
 let analyser: AnalyserNode | undefined;
@@ -400,6 +473,6 @@ export function setMusicVolume(volume: number) {
   if (!Number.isFinite(volume)) return;
   volume = Math.max(0, Math.min(100, volume));
   try { localStorage.setItem("aster.localMusicVolume", String(volume)); } catch {}
-  audio.volume = volume / 100;
   useMusic.setState({ volume });
+  audio.volume = level();
 }

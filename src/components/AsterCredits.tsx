@@ -14,10 +14,10 @@ import { useHints } from "./Hints";
 import "./aster-credits.css";
 
 /** One project, opened with A or a click. Names stay as their authors wrote them; only a description of ours is translated. */
-type Project = { name: string; href?: string; translated?: boolean };
+type Project = { name: string; href?: string; translated?: () => string };
 /** One line of the credits: its projects side by side, then who made them. */
 type Credit = { projects: readonly Project[]; by?: string };
-const project = (name: string, href?: string, translated = false): Project => ({ name, href, translated });
+const project = (name: string, href?: string, translated?: () => string): Project => ({ name, href, translated });
 const creator = "https://github.com/LoZazaMastro";
 const lozaza = (name: string, repository: string): Credit => ({ projects: [project(name, `https://github.com/LoZazaMastro/${repository}`)], by: "LoZazaMastro" });
 
@@ -43,10 +43,14 @@ const groups: readonly { title: string; items: readonly Credit[] }[] = [
     { projects: [project("ThemeDeck for Windows", "https://github.com/LoZazaMastro/ThemeDeck-Windows")], by: "BrenticusMaximus · LoZazaMastro" },
   ] },
   { title: "Libraries and data", items: [
+    { projects: [project("HowLongToBeat", "https://howlongtobeat.com/"), project("HLTB Dataset", "https://github.com/johagan94/hltb-dataset-plugin")], by: "HowLongToBeat · johagan94" },
     { projects: [project("SDL3", "https://github.com/libsdl-org/SDL"), project("librqbit", "https://github.com/ikatson/rqbit"), project("Lofty", "https://github.com/Serial-ATA/lofty-rs")],
       by: "Sam Lantinga · Igor Katson · Serial-ATA" },
     { projects: [project("librespot", "https://github.com/librespot-org/librespot"), project("wasapi-rs", "https://github.com/HEnquist/wasapi-rs"), project("Symphonia", "https://github.com/pdeljanov/Symphonia")],
       by: "Librespot Org · Henrik Enquist · Philip Deljanov" },
+    { projects: [project("Aurelia", "https://github.com/Drackrath/Aurelia"), project("launchme", "https://github.com/uxandai/launchme")], by: "Drackrath · uxandai" },
+    { projects: [project("Efxlve Launcher", "https://github.com/efxlve/efxlve_launcher")], by: "efxlve · YoobieRE · Optima" },
+    { projects: [project("Maxima", "https://github.com/ArmchairDevelopers/Maxima")], by: "ArmchairDevelopers · battledash · headassbtw" },
     { projects: [project("sevenz-rust2", "https://github.com/hasenbanck/sevenz-rust"), project("chd", "https://github.com/SnowflakePowered/chd-rs"), project("tauri-plugin-libmpv", "https://github.com/nini22P/tauri-plugin-libmpv")],
       by: "hasenbanck · Ronny Chan · nini22P" },
     { projects: [project("three.js", "https://threejs.org/"), project("audible-visuals", "https://github.com/soniaboller/audible-visuals"), project("Kodi", "https://github.com/xbmc/xbmc")],
@@ -61,18 +65,27 @@ const groups: readonly { title: string; items: readonly Credit[] }[] = [
     { projects: [project("Google Sans Flex", "https://fonts.google.com/specimen/Google+Sans+Flex"), project("Noto Color Emoji", "https://github.com/googlefonts/noto-emoji")], by: "Google" },
     { projects: [project("Spotifast", "https://github.com/crmne/spotifast"), project("Steamcord", "https://github.com/Necrosiak/Steamcord"), project("Achievements", "https://github.com/PSerban93/Achievements")],
       by: "Carmine Paolino · Necrosiak · JokerVerse" },
-    { projects: [project("Open-Meteo", "https://open-meteo.com/")] },
-    { projects: [project("Deezer", "https://www.deezer.com/"), project("MusicBrainz", "https://musicbrainz.org/"), project("Wikimedia Commons", "https://commons.wikimedia.org/")] },
+    { projects: [project("Open-Meteo", "https://open-meteo.com/"), project("PCGamingWiki", "https://www.pcgamingwiki.com/")] },
+    { projects: [project("BgUtils", "https://github.com/LuanRT/BgUtils")], by: "LuanRT" },
+    { projects: [project("Retroscrappy", "https://github.com/RetroboxProject/retroscrappy")], by: "RetroboxProject" },
+    { projects: [project("Arc", "https://github.com/ozaimoglu/arc"), project("RomMeta", "https://github.com/divanikus/rom-meta"), project("Comet", "https://github.com/imLinguin/comet")],
+      by: "Arc contributors · divanikus · imLinguin" },
+    { projects: [project("Lutris", "https://github.com/lutris/lutris")], by: "Lutris team" },
+    { projects: [project("Deezer", "https://www.deezer.com/"), project("TheAudioDB", "https://www.theaudiodb.com/"), project("MusicBrainz", "https://musicbrainz.org/")] },
+    { projects: [project("Wikimedia Commons", "https://commons.wikimedia.org/"), project("Wikipedia", "https://www.wikipedia.org/"), project("Wikidata", "https://www.wikidata.org/")] },
   ] },
   { title: "Bundled software", items: [
     { projects: [project("FFmpeg", "https://ffmpeg.org/"), project("yt-dlp", "https://github.com/yt-dlp/yt-dlp"), project("QuickJS-NG", "https://github.com/quickjs-ng/quickjs")] },
     { projects: [project("mpv", "https://mpv.io/"), project("libmpv-wrapper", "https://github.com/nini22P/libmpv-wrapper"), project("7-Zip", "https://www.7-zip.org/")],
       by: "mpv · nini22P · Igor Pavlov" },
-    { projects: [project("Cemu 2.6, Aster build", "https://github.com/cemu-project/Cemu", true)], by: "Team Cemu" },
+    { projects: [project("libvirtualgamepad", "https://github.com/Nonary/libvirtualgamepad"), project("Vibepollo", "https://github.com/Nonary/Vibepollo"),
+      project("usbip-win2", "https://github.com/vadimgrn/usbip-win2"), project("VIIPER", "https://github.com/Alia5/VIIPER")],
+      by: "Chase Payne · Nonary · Vadym Hrynchyshyn · Alia5" },
+    { projects: [project("Cemu 2.6, Aster build", "https://github.com/cemu-project/Cemu", () => t("Cemu 2.6, Aster build"))], by: "Team Cemu" },
   ] },
   { title: "Downloadable components", items: [
-    { projects: [project("SoundVolumeCommandLine", "https://www.nirsoft.net/utils/sound_volume_command_line.html")], by: "NirSoft" },
-    { projects: [project("Xenia Canary game patches", "https://github.com/xenia-canary/game-patches"), project("xemu", "https://xemu.app/")] },
+    { projects: [project("Xenia Canary game patches", "https://github.com/xenia-canary/game-patches")] },
+    { projects: [project("xbased", "https://github.com/crazyriddler/xbased"), project("xemu", "https://xemu.app/")], by: "crazyriddler · hakuX · xemu" },
   ] },
   { title: "Integrations", items: [
     { projects: [project("Nile", "https://github.com/imLinguin/nile")], by: "imLinguin" },
@@ -177,7 +190,7 @@ export function AsterCredits({ version, onClose }: { version: string; onClose: (
               <span className="aster-credit-projects">
                 {line.projects.map(({ name, href, translated }, index) => <span key={name} className="aster-credit-project">
                   {index > 0 && <span className="aster-credit-dot" aria-hidden="true">·</span>}
-                  {href ? <SetupAction compact {...linkProps({ row, col: col++ })}>{translated ? t(name) : name}</SetupAction> : <strong>{name}</strong>}
+                  {href ? <SetupAction compact {...linkProps({ row, col: col++ })}>{translated?.() ?? name}</SetupAction> : <strong>{name}</strong>}
                 </span>)}
               </span>
               {line.by && <span className="aster-credit-by">{line.by}</span>}

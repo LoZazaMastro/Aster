@@ -40,7 +40,7 @@ mod native {
         Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID},
         Graphics::Gdi::{
             ChangeDisplaySettingsExW, EnumDisplayDevicesW, EnumDisplaySettingsW, DEVMODEW, DISPLAY_DEVICEW,
-            CDS_FULLSCREEN, CDS_TEST, CDS_UPDATEREGISTRY, DISP_CHANGE_SUCCESSFUL,
+            CDS_FULLSCREEN, CDS_NORESET, CDS_SET_PRIMARY, CDS_TEST, CDS_UPDATEREGISTRY, DISP_CHANGE_SUCCESSFUL, DM_POSITION,
             DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICE_MIRRORING_DRIVER, DISPLAY_DEVICE_PRIMARY_DEVICE,
             DM_BITSPERPEL, DM_DISPLAYFLAGS, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
         },
@@ -373,9 +373,214 @@ mod native {
         }
     }
 
+    pub(crate) fn destination(app: &tauri::AppHandle) -> Option<String> {
+        use tauri::Manager;
+        let state = app.try_state::<crate::store::AppState>()?;
+        let user = state.user.lock().ok()?;
+        user.settings.aster.as_ref()?.get("outputDisplay")?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+    }
+
+    fn output_screen<'a>(list: &'a [Screen], output: Option<&str>) -> Option<&'a Screen> {
+        list.iter().find(|screen| Some(screen.id.as_str()) == output)
+            .or_else(|| list.iter().find(|screen| screen.primary))
+    }
+
+    pub(super) fn output_size(output: &str) -> Option<(u32, u32)> {
+        let list = screens();
+        let screen = output_screen(&list, Some(output))?;
+        let mode = read(&screen.gdi_name, ENUM_CURRENT_SETTINGS)?;
+        Some((mode.dmPelsWidth, mode.dmPelsHeight))
+    }
+
+    /// Use virtual desktop coordinates. Changing the primary monitor or display mode
+    /// would also move every unrelated application on the desktop.
+    pub(crate) fn position_window(window: windows_sys::Win32::Foundation::HWND, output: &str, full: bool) -> bool {
+        use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
+        if window.is_null() || crate::gaming_mode::streaming_session() { return false; }
+        let list = screens();
+        let Some(screen) = output_screen(&list, Some(output)) else { return false };
+        let Some(mode) = read(&screen.gdi_name, ENUM_CURRENT_SETTINGS) else { return false };
+        let point = unsafe { mode.Anonymous1.Anonymous2.dmPosition };
+        let (width, height) = (mode.dmPelsWidth as i32, mode.dmPelsHeight as i32);
+        if width <= 0 || height <= 0 { return false; }
+        let mut current = RECT::default();
+        if unsafe { GetWindowRect(window, &mut current) } == 0 { return false; }
+        let (w, h) = (current.right - current.left, current.bottom - current.top);
+        let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+        let (x, y) = if full {
+            if (point.x, point.y, width, height) == (current.left, current.top, w, h) { return false; }
+            (point.x, point.y)
+        } else {
+            if (point.x..point.x + width).contains(&(current.left + w / 2))
+                && (point.y..point.y + height).contains(&(current.top + h / 2)) { return false; }
+            flags |= SWP_NOSIZE;
+            (point.x + (width - w).max(0) / 2, point.y + (height - h).max(0) / 2)
+        };
+        let accepted = unsafe { SetWindowPos(window, null_mut(), x, y, width, height, flags) } != 0;
+        if !accepted { crate::log::warn("Display: window rejected the selected monitor"); }
+        else {
+            let mut class = [0u16; 64];
+            let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+            crate::log::info(&format!("window reshaped: class={} moved to the selected display at {x},{y} full={full}",
+                String::from_utf16_lossy(&class[..length])));
+        }
+        accepted
+    }
+
+    pub(crate) fn apply_destination(app: &tauri::AppHandle, initial: bool) {
+        use tauri::Manager;
+        let Some(output) = destination(app) else { return };
+        if let Some(main) = app.get_window("main") {
+            if let Ok(window) = main.hwnd() {
+                position_window(window.0, &output, main.is_fullscreen().unwrap_or(true));
+            }
+        }
+        if !initial { crate::launch_curtain::move_game_to_display(&output); }
+    }
+
+    /// Andrea, 22 Dec, asked by a person coming from Steam's Big Picture: while Gaming Mode is on, the screen
+    /// chosen for Aster and games becomes Windows' main display, and the one that was main comes back on
+    /// leaving it. Off unless the person turns it on, because Windows moves every other program with it.
+    /// The screen that was main is also written to a file: after a crash or a power cut it still comes back.
+    static MAIN_BEFORE: Mutex<Option<String>> = Mutex::new(None);
+
+    /// The same physical screen, even when Windows has renumbered its outputs meanwhile.
+    fn same_screen(id: &str, wanted: &str) -> bool {
+        let monitor = |id: &str| id.split_once('|').map(|(_, monitor)| monitor.to_owned()).filter(|monitor| !monitor.is_empty());
+        id == wanted || monitor(id).is_some_and(|found| Some(found) == monitor(wanted))
+    }
+
+    /// Windows' main display is the one at the origin of the desktop: every screen is shifted so that
+    /// `target` lands there, all in one change.
+    fn make_main(list: &[Screen], target: &Screen) -> bool {
+        let Some(origin) = read(&target.gdi_name, ENUM_CURRENT_SETTINGS).map(|mode| unsafe { mode.Anonymous1.Anonymous2.dmPosition }) else { return false };
+        for screen in list {
+            let Some(mut mode) = read(&screen.gdi_name, ENUM_CURRENT_SETTINGS) else { return false };
+            mode.dmFields = DM_POSITION;
+            mode.dmDriverExtra = 0;
+            unsafe {
+                mode.Anonymous1.Anonymous2.dmPosition.x -= origin.x;
+                mode.Anonymous1.Anonymous2.dmPosition.y -= origin.y;
+            }
+            let flags = CDS_UPDATEREGISTRY | CDS_NORESET | if screen.id == target.id { CDS_SET_PRIMARY } else { 0 };
+            if unsafe { ChangeDisplaySettingsExW(screen.gdi_name.as_ptr(), &mode, null_mut(), flags, null()) } != DISP_CHANGE_SUCCESSFUL { return false; }
+        }
+        unsafe { ChangeDisplaySettingsExW(null(), null(), null_mut(), 0, null()) == DISP_CHANGE_SUCCESSFUL }
+    }
+
+    /// Called when Gaming Mode starts or ends, when the settings change and when Aster closes (`leaving`).
+    pub(crate) fn sync_main(app: &tauri::AppHandle, leaving: bool) {
+        use tauri::Manager;
+        let Some(state) = app.try_state::<crate::store::AppState>() else { return };
+        let file = state.dir().join("main-display-before.txt");
+        let asked = state.user.lock().ok().is_some_and(|user| user.settings.aster.as_ref()
+            .and_then(|aster| aster.get("outputMainInGaming")).and_then(|value| value.as_bool()) == Some(true));
+        let output = destination(app).filter(|_| asked && !leaving && crate::gaming_mode::active() && !crate::gaming_mode::streaming_session());
+        let Ok(mut before) = MAIN_BEFORE.lock() else { return };
+        if before.is_none() {
+            *before = std::fs::read_to_string(&file).ok().map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
+        }
+        if output.is_none() && before.is_none() { return; }
+        let list = screens();
+        let moved = match output.as_deref().and_then(|output| list.iter().find(|screen| same_screen(&screen.id, output))) {
+            Some(target) => {
+                if target.primary { return; }
+                if before.is_none() {
+                    let Some(main) = list.iter().find(|screen| screen.primary) else { return };
+                    *before = Some(main.id.clone());
+                    let _ = std::fs::write(&file, &main.id);
+                }
+                let done = make_main(&list, target);
+                crate::log::info(&format!("display: «{}» made Windows' main display for Gaming Mode: {}", target.name, if done { "done" } else { "Windows refused" }));
+                done
+            }
+            None => {
+                let Some(id) = before.take() else { return };
+                let _ = std::fs::remove_file(&file);
+                let Some(old) = list.iter().find(|screen| same_screen(&screen.id, &id)) else {
+                    crate::log::info("display: the screen that was Windows' main display is not connected, nothing to give back");
+                    return;
+                };
+                if old.primary { return; }
+                let done = make_main(&list, old);
+                crate::log::info(&format!("display: «{}» is Windows' main display again: {}", old.name, if done { "done" } else { "Windows refused" }));
+                done
+            }
+        };
+        drop(before);
+        // Every screen has new coordinates: Aster and the game are put back on theirs.
+        if moved && !leaving { apply_destination(app, false); }
+    }
+
+    // Only the launch that changed HDR owns its restoration. Never retain monitor handles
+    // across a mode change; rediscover the exact physical output on exit.
+    struct GameChange { display: String, original: bool }
+    static GAME_HDR: Mutex<Option<GameChange>> = Mutex::new(None);
+
+    pub(crate) struct GameHdr;
+    impl Drop for GameHdr {
+        fn drop(&mut self) {
+            if let Ok(mut preview) = PREVIEW.lock() { restore_game_hdr(&mut preview); }
+        }
+    }
+
+    fn restore_game_hdr(preview: &mut Option<Preview>) {
+        let Some(change) = GAME_HDR.lock().ok().and_then(|mut slot| slot.take()) else { return };
+        // If a player is previewing another HDR setting, keep their preview alive. On
+        // cancellation it must restore the desktop, not the override of the departed game.
+        if let Some(trial) = preview.as_mut().filter(|trial| trial.display == change.display) {
+            if let DisplayChange::Hdr { original, .. } = &mut trial.change {
+                *original = change.original;
+                return;
+            }
+        }
+        let list = screens();
+        let Some(target) = active_screen(&list, Some(&change.display)).ok().and_then(|s| s.hdr_target) else { return };
+        if let Some((current, kind)) = hdr_state(&target) {
+            if current != change.original && !set_color_state(&target, kind, change.original) {
+                crate::log::warn("HDR: Windows rejected restoration on the original display");
+            }
+        }
+    }
+
+    pub(crate) fn game_hdr(app: &tauri::AppHandle, game: &crate::model::Game) -> Option<GameHdr> {
+        use tauri::Manager;
+        if !game.installed || game.is_app() { return None; }
+        let state = app.state::<crate::store::AppState>();
+        let enabled = state.user.lock().ok()?.settings.aster.as_ref()?.get("gameHdr")?.get(&game.id)?.as_bool()?;
+        if state.running.lock().ok()?.iter().any(|entry| entry.id == game.id)
+            || crate::gaming_mode::streaming_session() { return None; }
+        let preview = PREVIEW.lock().ok()?;
+        let mut slot = GAME_HDR.lock().ok()?;
+        if preview.is_some() || slot.is_some() { return None; }
+        let list = screens();
+        let screen = output_screen(&list, destination(app).as_deref())?;
+        let target = screen.hdr_target.as_ref()?;
+        let (original, kind) = hdr_state(target)?;
+        if original == enabled { return None; }
+        if !set_color_state(target, kind, enabled) {
+            crate::log::warn("HDR: Windows rejected the per-game setting");
+            return None;
+        }
+        *slot = Some(GameChange { display: screen.id.clone(), original });
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(50));
+            let list = screens();
+            let current = active_screen(&list, Some(&screen.id)).ok().and_then(|s| s.hdr_target);
+            if current.as_ref().and_then(hdr_state).is_some_and(|(value, _)| value == enabled) {
+                crate::log::info(&format!("HDR: {} temporarily set to {enabled}", game.id));
+                return Some(GameHdr);
+            }
+        }
+        // Keep ownership even when the display is still resynchronizing.
+        crate::log::warn("HDR: awaiting driver confirmation after game launch");
+        Some(GameHdr)
+    }
+
     pub fn revert() {
         if let Ok(mut state) = PREVIEW.lock() {
             if let Some(trial) = state.take() { restore(&trial); }
+            restore_game_hdr(&mut state);
         }
     }
 
@@ -405,6 +610,44 @@ mod native {
         assert!(matches!(set_hdr("disconnected-display", false, true), Err(DISPLAY_CHANGED)));
         assert_eq!(settings(Some(&snapshot.selected_display)).unwrap().current, snapshot.current);
     }
+}
+
+#[cfg(windows)]
+pub(crate) use native::{apply_destination, destination, game_hdr, position_window, sync_main};
+
+/// Physical output pixels, independent of the emulator's internal rendering scale.
+pub(crate) fn launch_resolution(app: &tauri::AppHandle) -> Option<(u32, u32)> {
+    use tauri::Manager;
+    #[cfg(windows)]
+    if let Some(output) = destination(app).filter(|_| !crate::gaming_mode::streaming_session()) {
+        if let Some(size) = native::output_size(&output) { return Some(size); }
+    }
+    let monitor = app.get_window("main")?.current_monitor().ok()??;
+    Some((monitor.size().width, monitor.size().height))
+}
+
+#[cfg(windows)]
+impl native::GameHdr {
+    pub(crate) fn track(self, app: tauri::AppHandle, id: String) {
+        use tauri::Manager;
+        // The launcher's running row covers both startup and play, including launcher handoff.
+        tauri::async_runtime::spawn(async move {
+            let restore = self;
+            let state = app.state::<crate::store::AppState>();
+            while state.running.lock().is_ok_and(|rows| rows.iter().any(|game| game.id == id)) {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            let _ = tauri::async_runtime::spawn_blocking(move || drop(restore)).await;
+        });
+    }
+}
+
+/// The refresh rate (Hz) the game's screen runs at now. Blocking: workers only.
+pub(crate) fn launch_refresh(app: &tauri::AppHandle) -> Option<u32> {
+    #[cfg(windows)]
+    { let output = destination(app); read_modes(output).ok().map(|modes| modes.current.hz).filter(|hz| *hz > 1) }
+    #[cfg(not(windows))]
+    { let _ = app; None }
 }
 
 // Blocking snapshot for workers only. The diagnostics export already runs on a worker.

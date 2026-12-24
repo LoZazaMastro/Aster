@@ -25,6 +25,7 @@ https://creativecommons.org/licenses/by-sa/3.0/
 melonDS — icona del progetto, tag ufficiale 1.1. https://github.com/melonDS-emu/melonDS/blob/1.1/res/icon/melon_256x256.png
 DuckStation — resources/images/duck.png dal pacchetto ufficiale v0.1-12777. https://github.com/stenzek/duckstation
 Flycast — icona Windows dal pacchetto Flycast 2.7. https://github.com/flyinghead/flycast/releases/tag/v2.7
-xemu — icona Windows dal pacchetto xemu 0.8.139. https://github.com/xemu-project/xemu/releases/tag/v0.8.139
+xbased — native/app/win/icon256.png del progetto, crazyriddler, GPL-3.0-or-later.
+https://github.com/crazyriddler/xbased/blob/164f53046271a74180a69bd41dfe804faff9c342/native/app/win/icon256.png
 Xenia Canary — icona Windows dal pacchetto xenia_canary_windows.7z. https://github.com/xenia-canary/xenia-canary
 MAME — risorsa icona Windows nel pacchetto MAME 0.289. https://www.mamedev.org/release.html

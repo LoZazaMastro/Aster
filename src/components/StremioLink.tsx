@@ -4,6 +4,9 @@ import { beginStremioLink, cancelStremioLink, cinemaAccountLibrary, disconnectSt
 import { t } from "../i18n";
 import { AccountCard, type AccountAction } from "./AccountCard";
 
+/** Shown when a code ran out or Stremio dropped it: a state of the pairing, not an error. */
+const REQUEST_NEW_CODE = "Request a new code";
+
 export function useStremioPairing({ active = true, auto = false, initialLinked = false, onLinked, onDisconnected }: {
   active?: boolean; auto?: boolean; initialLinked?: boolean; onLinked?: () => void; onDisconnected?: () => void;
 } = {}) {
@@ -33,7 +36,7 @@ export function useStremioPairing({ active = true, auto = false, initialLinked =
 
       if (Date.now() >= ticket.expiresAt) {
         setTicket(null);
-        setMessage("Request a new code");
+        setMessage(REQUEST_NEW_CODE);
         return;
       }
       pending = true;
@@ -46,7 +49,7 @@ export function useStremioPairing({ active = true, auto = false, initialLinked =
           onLinkedRef.current?.();
         } else if (status === "expired" || status === "idle") {
           setTicket(null);
-          setMessage("Request a new code");
+          setMessage(REQUEST_NEW_CODE);
         } else setMessage("");
       }).catch(() => { if (polling) setMessage("Stremio connection unavailable"); }).finally(() => { pending = false; });
     };
@@ -114,7 +117,7 @@ export function useStremioPairing({ active = true, auto = false, initialLinked =
       return false;
     }
   };
-  return { ticket, linked, checking, busy, message, waitingOnSite: !!ticket && waitingOnSite, begin, disconnect, open };
+  return { ticket, linked, checking, busy, message, expired: message === REQUEST_NEW_CODE, waitingOnSite: !!ticket && waitingOnSite, begin, disconnect, open };
 }
 
 export function StremioLink({ onClose, onLinked, onDisconnected, initialLinked, onSync }: {

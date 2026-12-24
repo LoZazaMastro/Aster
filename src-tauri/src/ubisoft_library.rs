@@ -16,7 +16,8 @@ struct Product {
 fn games(bytes: &[u8]) -> Result<Vec<Game>, String> {
     let items: Vec<Product> =
         serde_json::from_slice(bytes).map_err(|_| "Invalid Ubisoft Connect library")?;
-    Ok(items
+    let found = items.len();
+    let list: Vec<Game> = items
         .into_iter()
         .filter(|p| valid_id("ubisoft", &p.id) && !p.name.trim().is_empty())
         .map(|p| {
@@ -27,7 +28,13 @@ fn games(bytes: &[u8]) -> Result<Vec<Game>, String> {
             game.installed = false;
             game
         })
-        .collect())
+        .collect();
+    crate::log::info(&format!(
+        "ubisoft library from Ubisoft Connect's cache: {found} games found, {} kept, {} dropped (no id or no name)",
+        list.len(),
+        found - list.len()
+    ));
+    Ok(list)
 }
 
 pub(crate) async fn read_collection(

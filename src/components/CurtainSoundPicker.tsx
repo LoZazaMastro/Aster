@@ -6,6 +6,7 @@ import { setArtworkProviderKey } from "../asterApi";
 import { downloadCurtainSoundbite, importCurtainSoundbite, searchCurtainSoundbites, type IidbSoundbite } from "../curtainMediaApi";
 import { gameAudioGain, type GameTrack } from "../gameMedia";
 import { usePageHidden } from "../hooks";
+import { failureCode } from "../failureCodes";
 import { errorText, t } from "../i18n";
 import { toast, useStore } from "../store";
 import type { Game } from "../types";
@@ -59,7 +60,8 @@ export function CurtainSoundPicker({ game, current, onApply, onClose }: Props) {
         duration: clip.durationMs == null ? null : clip.durationMs / 1000,
       }));
     } catch (error) {
-      if (!signal.aborted && ["iiDB API key required", "iiDB API key invalid"].includes(String(error))) {
+      const code = failureCode(error);
+      if (!signal.aborted && (code === "iidb.key_required" || code === "iidb.key_invalid")) {
         setDialog((current) => current ?? "credential");
       }
       throw error;

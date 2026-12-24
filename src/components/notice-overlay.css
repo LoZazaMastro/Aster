@@ -3,3 +3,12 @@
 .aster-notice-window body,
 .aster-notice-window .aster-notice-overlay { background: transparent; }
 .aster-notice-window .aster-notice-overlay { pointer-events: none; }
+/* The notices as text for screen readers: in the accessibility tree, never painted. */
+.aster-notice-speech {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

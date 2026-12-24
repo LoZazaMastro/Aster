@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "../api";
 import { artEdge, isScalableArt, thumbSrc } from "../artLoader";
@@ -6,7 +6,7 @@ import { publicText } from "../asterApi";
 import { cachedNews, saveNewsSnapshot } from "./newsCache";
 import { newsSourceCatalog } from "./newsSourceCatalog";
 import { googleNewsFeedSite, newsSourceName, removedNewsSource } from "./newsSourceName";
-import { decodeEntities } from "./newsArticleBlocks";
+import { newsPlainText } from "./newsArticleBlocks";
 
 export { removedNewsSource } from "./newsSourceName";
 
@@ -21,11 +21,11 @@ export type NewsFeed = { url: string; name: string; tags?: NewsCategory[] };
 const categoryNames: Record<NewsCategory, RegExp> = {
   politics: /politi[ckq]|government|parlament|élection|eleccion|полит/i,
   sports: /sport|calcio|futbol|football|basket|tennis|спорт/i,
-  games: /games?|gaming|videogioch|videojuegos|spiele|jeux|игр/i,
-  music: /music|musik|musique|concert|musica|музык/i,
-  cinema: /cinema|film|movies?|series|television|kino|кино/i,
+  games: /games?|gaming|videogioch|videojuegos|spiele|jeux|игр|гејминг/i,
+  music: /music|musik|musique|concert|musica|музык|музик/i,
+  cinema: /cinema|film|movies?|series|television|kino|кино|филм/i,
   tech: /tech|tecnolog|technolo|informat|smartphone|технолог/i,
-  art: /^(art|arte|arts)$|culture|cultura|museum|museo|культур|искусств/i,
+  art: /^(art|arte|arts)$|culture|cultura|museum|museo|культур|искусств|култур|уметност/i,
 };
 
 function categoriesFor(labels: readonly string[]) {
@@ -80,8 +80,20 @@ function publisherFeed(url: string) {
     return undefined;
   }
 }
-export function newsCountryFor(language: string) {
+// Aster falls back to English for Macedonian and Albanian. Preserve the
+// system region for news without changing the interface language.
+function macedonianLocale(tag: string) {
+  if (!tag.toLowerCase().includes("mk")) return false;
+  try {
+    const locale = new Intl.Locale(tag.replaceAll("_", "-"));
+    return locale.language === "mk" || locale.region === "MK";
+  } catch { return false; }
+}
+
+export function newsCountryFor(language: string, saved?: string, system = globalThis.navigator?.language) {
+  if (saved && Object.hasOwn(newsSourceCatalog, saved)) return saved;
   const tag = language.toLowerCase().replaceAll("_", "-");
+  if (macedonianLocale(tag) || (tag === "en" && system && macedonianLocale(system))) return "MK";
   const [base, region] = tag.split("-");
   if ((base === "pt" || base === "es") && region && Object.hasOwn(newsSourceCatalog, region.toUpperCase())) return region.toUpperCase();
   return languageRegions[tag] ?? languageRegions[base] ?? "US";
@@ -102,8 +114,8 @@ export function availableNewsFeeds(language: string) {
   return newsFeedsForCountry(newsCountryFor(language));
 }
 
-export function defaultNewsFeeds(language: string) {
-  return defaultNewsFeedsForCountry(newsCountryFor(language));
+export function defaultNewsFeeds(language: string, saved?: string) {
+  return defaultNewsFeedsForCountry(newsCountryFor(language, saved));
 }
 
 export function defaultNewsFeedsForCountry(region: string) {
@@ -208,7 +220,7 @@ export function newsFeedName(feed: Pick<NewsFeed, "name" | "url">) {
 }
 
 function decodeFeedText(text: string) {
-  return decodeEntities(text);
+  return newsPlainText(text);
 }
 
 const titleLetters = (text: string) => text.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
@@ -255,7 +267,7 @@ export function readFeed(xml: string, base: string, fallback: string, tags: read
     if (!title || !url) continue;
     const supplied = value(element, "description", "summary");
     const summary = supplied && supplied.length <= 2000
-      ? decodeFeedText(supplied.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim()
+      ? decodeFeedText(supplied)
         // WordPress feed footer («The post … first appeared on …», «L'articolo … proviene da …»).
         .replace(/\s*(?:The post .{1,300} (?:first )?appeared first on|The post .{1,300} first appeared on|L['’]articolo .{1,300} proviene da) .{1,120}$/i, "").trim() : "";
     const publisher = value(element, "source");
@@ -292,8 +304,21 @@ const QUICK_KEY = "aster.news.headlines.v1";
 const QUICK_ITEMS = 30;
 type QuickSnapshot = Record<string, { savedAt: number; items: Headline[] }>;
 
+function cleanHeadline(item: Headline): Headline {
+  return { ...item, title: newsPlainText(item.title), summary: newsPlainText(item.summary || ""),
+    source: newsPlainText(item.source || ""), author: item.author ? newsPlainText(item.author) : undefined };
+}
+
+function cleanHeadlines(items: readonly Headline[]) {
+  return items.filter(item => item && typeof item.url === "string" && Array.isArray(item.categories))
+    .map(cleanHeadline).filter(item => item.title);
+}
+
 function readQuick(): QuickSnapshot {
-  try { return JSON.parse(localStorage.getItem(QUICK_KEY) ?? "{}") as QuickSnapshot; } catch { return {}; }
+  try {
+    const saved = JSON.parse(localStorage.getItem(QUICK_KEY) ?? "{}");
+    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+  } catch { return {}; }
 }
 
 function saveQuick(url: string, items: readonly Headline[]) {
@@ -307,9 +332,10 @@ function saveQuick(url: string, items: readonly Headline[]) {
   } catch { /* Storage full or unavailable: IndexedDB still has the feed. */ }
 }
 
-for (const [url, { savedAt, items }] of Object.entries(readQuick())) {
-  if (!Array.isArray(items) || !items.length || Date.now() - savedAt > 3 * 86_400_000) continue;
-  headlinesByFeed.set(url, { items, loading: false, nextCheck: savedAt + FEED_FRESH_MS });
+for (const [url, snapshot] of Object.entries(readQuick())) {
+  if (!Array.isArray(snapshot?.items) || !Number.isFinite(snapshot.savedAt) || Date.now() - snapshot.savedAt > 3 * 86_400_000) continue;
+  const items = cleanHeadlines(snapshot.items);
+  if (items.length) headlinesByFeed.set(url, { items, loading: false, nextCheck: snapshot.savedAt + FEED_FRESH_MS });
 }
 const onHeadlinesChanged = new Set<() => void>();
 let headlinesVersion = 0;
@@ -342,24 +368,23 @@ function requestHeadlines(feeds: readonly NewsFeed[], refresh = false) {
         if (!existing) {
           const snapshot = await cachedNews("feeds", url);
           if (snapshot) {
-            entry.items = snapshot.value.map(item => ({
-              ...item, title: decodeFeedText(item.title), summary: decodeFeedText(item.summary),
-            }));
-            if (!refresh && snapshot.value.length && snapshot.savedAt + FEED_FRESH_MS > Date.now()) {
+            entry.items = cleanHeadlines(snapshot.value);
+            if (!refresh && entry.items.length && snapshot.savedAt + FEED_FRESH_MS > Date.now()) {
               entry.nextCheck = snapshot.savedAt + FEED_FRESH_MS;
               return;
             }
-            if (snapshot.value.length) publishHeadlines();
+            if (entry.items.length) publishHeadlines();
           }
         }
         const primary = read(official ?? feedFetchAddress(url));
         const fallback = official ? feedFetchAddress(url) : postIndex;
         const items = await (fallback ? primary.then(rows => rows.length ? rows : read(fallback), () => read(fallback)) : primary);
-        if (!items.length && (postIndex || entry.items.length)) return;
-        entry.items = items;
+        const clean = cleanHeadlines(items);
+        if (!clean.length && (postIndex || entry.items.length)) return;
+        entry.items = clean;
         entry.nextCheck = Date.now() + FEED_FRESH_MS;
-        void saveNewsSnapshot("feeds", url, items);
-        saveQuick(url, items);
+        void saveNewsSnapshot("feeds", url, entry.items);
+        saveQuick(url, entry.items);
       } catch { /* Keep the last successful feed while its source is unavailable. */ }
       finally { entry.loading = false; publishHeadlines(); }
     })();
@@ -420,7 +445,8 @@ export function useNewsHeadlines(configured: readonly NewsFeed[]) {
   };
 }
 
-const previews = new Map<string, { until: number; image: Promise<string | undefined> }>();
+type Preview = { until: number; image: Promise<string | undefined>; fromStorage?: string };
+const previews = new Map<string, Preview>();
 
 // ——— Card pictures for feeds that carry none (Google News, Eurosport…) ———————————————————————————————
 // The article page is read in the background, two at a time, when the browser is idle; the answer (a miss too)
@@ -430,7 +456,7 @@ const PICTURES_KEY = "aster.news.pictures.v1";
 const PICTURE_HIT_MS = 7 * 86_400_000;
 const PICTURE_MISS_MS = 6 * 3_600_000;
 const MAX_PICTURES = 400;
-type PictureMemo = Record<string, { image?: string; at: number }>;
+type PictureMemo = Record<string, { image?: string; at: number; noPicture?: boolean }>;
 let pictureMemo: PictureMemo | undefined;
 
 function pictures(): PictureMemo {
@@ -441,13 +467,14 @@ function pictures(): PictureMemo {
 
 function rememberedPicture(url: string) {
   const entry = pictures()[url];
-  if (!entry || Date.now() - entry.at > (entry.image ? PICTURE_HIT_MS : PICTURE_MISS_MS)) return null;
-  return { image: entry.image };
+  // Older entries could also mean that a request timed out. Keep the hits and recheck those misses once.
+  if (!entry || (!entry.image && !entry.noPicture) || Date.now() - entry.at > (entry.image ? PICTURE_HIT_MS : PICTURE_MISS_MS)) return null;
+  return entry;
 }
 
 function rememberPicture(url: string, image: string | undefined) {
   const memo = pictures();
-  memo[url] = { image, at: Date.now() };
+  memo[url] = { image, at: Date.now(), noPicture: !image };
   const entries = Object.entries(memo);
   if (entries.length > MAX_PICTURES) {
     entries.sort((a, b) => a[1].at - b[1].at).slice(0, entries.length - MAX_PICTURES).forEach(([key]) => delete memo[key]);
@@ -474,11 +501,10 @@ function nextPicture() {
 
 /** Runs `lookup` in the low-priority queue: never more than two article pages at once. */
 function queuedPicture(lookup: () => Promise<string | undefined>) {
-  return new Promise<{ image?: string; failed?: boolean }>((resolve) => {
+  return new Promise<string | undefined>((resolve, reject) => {
     pictureQueue.push(() => {
-      lookup().then((image) => ({ image }), () => ({ failed: true })).then((image) => {
+      lookup().then(resolve, reject).finally(() => {
         picturesRunning--;
-        resolve(image);
         nextPicture();
       });
     });
@@ -510,41 +536,72 @@ async function pagePicture(url: string) {
   return linkedImage(page.image, feedUrl(page.url) ?? url);
 }
 
-export function articleImage(url: string) {
+/** Only re-read an article when its saved image actually failed, never on a valid cache hit. */
+export function articleImage(url: string, broken?: string): Promise<string | undefined> {
   const cached = previews.get(url);
-  if (cached && cached.until > Date.now()) return cached.image;
+  if (cached && cached.until > Date.now() && (!broken || cached.fromStorage !== broken)) return cached.image;
   const image = cachedNews("articles", url).then(async (snapshot) => {
-    if (snapshot?.value.hero) return snapshot.value.hero;
-    const remembered = rememberedPicture(url);
-    if (remembered) return remembered.image;
+    if (!broken) {
+      const remembered = rememberedPicture(url);
+      // A renewed image URL can be newer than the article saved for offline reading.
+      const saved = remembered?.image && remembered.at > (snapshot?.savedAt ?? 0)
+        ? remembered.image : snapshot?.value.hero ?? remembered?.image;
+      if (saved || remembered) {
+        entry.fromStorage = saved;
+        return saved;
+      }
+    }
     const found = await queuedPicture(() => pagePicture(url));
-    // Offline or a failed request: ask again next time instead of remembering «no picture».
-    if (!found.failed) rememberPicture(url, found.image);
-    return found.image;
-  }).catch(() => undefined);
+    if (previews.get(url) === entry) rememberPicture(url, found);
+    return found;
+  }).catch(() => {
+    if (previews.get(url) === entry) previews.delete(url);
+    return undefined;
+  });
+  const entry: Preview = { until: Date.now() + 20 * 60_000, image };
   if (previews.size >= 120) {
     const oldest = previews.keys().next().value;
     if (oldest) previews.delete(oldest);
   }
-  previews.set(url, { until: Date.now() + 20 * 60_000, image });
-  return image;
+  previews.set(url, entry);
+  return entry.image;
+}
+
+/** Only a failed cached link can trigger a second lookup. Never retry a failed image in this card. */
+export async function cardPicture({ url, image }: Pick<Headline, "url" | "image">, broken: readonly string[]): Promise<string | undefined> {
+  if (image && !broken.includes(image)) return image;
+  const page = await articleImage(url);
+  if (!page || !broken.includes(page)) return page;
+  const fresh = await articleImage(url, page);
+  return fresh && !broken.includes(fresh) ? fresh : undefined;
 }
 
 export function useArticleImage(headline: Headline | null | undefined): string | undefined {
   return useArticlePicture(headline).image;
 }
 
+/** Img renders this only after both the resized copy and its original have failed. */
+export function FailedArticlePicture({ src, record }: { src: string; record: Dispatch<SetStateAction<readonly string[]>> }) {
+  useEffect(() => {
+    record(list => list.includes(src) ? list : [...list, src]);
+  }, [src, record]);
+  return null;
+}
+
+const noFailures: readonly string[] = [];
+
 /** The picture, and whether the search for one is over: a card known to have none can give its room to the headline. */
-export function useArticlePicture(headline: Headline | null | undefined): { image: string | undefined; settled: boolean } {
+export function useArticlePicture(headline: Headline | null | undefined, broken: readonly string[] = noFailures): { image: string | undefined; settled: boolean } {
   const url = headline?.url;
   const supplied = headline?.image;
-  const [resolved, setResolved] = useState<{ url: string; image: string | undefined }>();
+  const direct = supplied && !broken.includes(supplied) ? supplied : undefined;
+  const [resolved, setResolved] = useState<{ url: string; broken: readonly string[]; image: string | undefined }>();
   useEffect(() => {
-    if (supplied || !url) return;
+    if (direct || !url) return;
     let active = true;
-    void articleImage(url).then((image) => { if (active) setResolved({ url, image }); });
+    void cardPicture({ url }, broken).then((image) => { if (active) setResolved({ url, broken, image }); });
     return () => { active = false; };
-  }, [supplied, url]);
-  const found = resolved?.url === url;
-  return { image: supplied ?? (found ? resolved?.image : undefined), settled: Boolean(supplied) || found };
+  }, [direct, url, broken]);
+  const found = resolved?.broken === broken && resolved.url === url;
+  return { image: direct ?? (found ? resolved.image : undefined), settled: Boolean(direct) || found };
 }

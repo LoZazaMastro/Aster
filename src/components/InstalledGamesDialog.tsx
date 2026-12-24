@@ -24,7 +24,7 @@ import "./installed-games-dialog.css";
 
 /** Games Aster can remove: its own installs, and those of stores whose uninstaller it can start
  *  (uninstall.rs). A game added by hand, or one from a launcher Aster can't drive, stays. */
-const canUninstall = (game: Game) => game.managedInstall || ["steam", "xbox", "gog", "battlenet", "itch", "ea", "ubisoft"].includes(game.source);
+const canUninstall = (game: Game) => game.managedInstall || ["steam", "xbox", "gog", "battlenet", "itch", "ea", "ubisoft", "epic"].includes(game.source);
 
 /** `C:` for a folder or a drive root. */
 const driveOf = (path?: string | null) => /^[a-z]:/i.test(path ?? "") ? path!.slice(0, 2).toUpperCase() : null;
@@ -151,7 +151,7 @@ export function InstalledGamesDialog({ onClose }: { onClose: () => void }) {
       <AnimatePresence>
         {step === "uninstall" && present && <ActionConfirmation key="uninstall"
           title={removable.length === 1 ? t("Uninstall {name}?", { name: removable[0].name }) : t("Uninstall {n} games?", { n: removable.length })}
-          description={removable.length === 1 ? t("Its files are removed from this PC. Steam and the other stores may ask you to confirm in their own window.") : t("Their files are removed from this PC. Steam and the other stores may ask you to confirm in their own window.")}
+          description={removable.every(game => game.source === "steam") ? t("This removes the selected games from this PC for everyone.") : removable.length === 1 ? t("Its files are removed from this PC. Steam and the other stores may ask you to confirm in their own window.") : t("Their files are removed from this PC. Steam and the other stores may ask you to confirm in their own window.")}
           confirmLabel={t("Uninstall")} icon="trash" priority={Layer.modal + 2} showCancel danger close={() => setStep(null)}
           confirm={() => {
             const list = removable;

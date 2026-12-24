@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { legacyHiddenTabs, patchAster } from "../aster";
-import { listenMusicScan, musicLibrary, type MusicScanProgress } from "../asterApi";
+import { cancelMusicScan, listenMusicScan, musicLibrary, type MusicScanProgress } from "../asterApi";
+import { restHeadphoneSong, toggleHeadphoneSong, useHeadphoneSongPaused } from "../headphoneLeak";
 import { musicProviders } from "../musicProviders";
 import { musicFolders } from "../homeMedia";
 import { errorText, t } from "../i18n";
 import { Layer, useInput } from "../input";
 import { spotifyConnectStatus } from "../spotifyConnect";
+import { youtubeMusicStatus } from "../youtubeMusic";
 import { useStore } from "../store";
 import type { AsterSettings, HomeMedia } from "../types";
 import { AsterIcon } from "./AsterIcon";
 import { ArtworkSourcesSettings } from "./ArtworkSourcesSettings";
-import { FolderPicker } from "./FolderPicker";
+import { FolderPicker, useEmbeddedFolderStage } from "./FolderPicker";
+import { MusicImportStage } from "./MusicImport";
 import { useHints } from "./Hints";
 import { MusicAccount } from "./MusicAccount";
 import { MusicScanStatus } from "./MusicScanStatus";
@@ -21,6 +24,7 @@ import { SetupWeather } from "./SetupWeather";
 import "./setup-extras.css";
 import { AsterLoader } from "./AsterLoader";
 import "./setup-music.css";
+import "./setup-emulation.css";
 
 export type SetupExtraStep = "music" | "streaming" | "weather" | "artwork" | "iidb";
 export function isSetupExtra(step: string): step is SetupExtraStep {
@@ -90,7 +94,21 @@ function SetupMusic({ onBack, onNext }: SetupActions) {
   const screen = useRef<HTMLElement>(null);
   const lastCard = useRef(0);
   const musicFocus = useRef<MusicConnection | null>(null);
-  const musicScan = useRef<{ id: string; close?: () => void } | undefined>(undefined);
+  const musicScan = useRef<{ id: string; close?: () => void; cancelled?: boolean } | undefined>(undefined);
+  const songPaused = useHeadphoneSongPaused();
+  // Andrea, 22 Dec: while a library is read the whole screen is Aster among the discs, with the bar, as in the
+  // search for console games. Aster is in the drawing, so the guide steps aside, and its song rests.
+  useEmbeddedFolderStage(musicScanning);
+  useEffect(() => {
+    restHeadphoneSong(musicScanning);
+    return () => restHeadphoneSong(false);
+  }, [musicScanning]);
+  const cancelScan = () => {
+    const scan = musicScan.current;
+    if (!scan || scan.cancelled) return;
+    scan.cancelled = true;
+    void cancelMusicScan(scan.id).catch(() => {});
+  };
   const verification = useRef<Record<MusicConnection, number>>({ spotify: 0, youtubeMusic: 0 });
   const folder = preferences?.musicFolder;
   const musicAccount = flow === "spotify" || flow === "youtubeMusic" ? flow : null;
@@ -119,6 +137,7 @@ function SetupMusic({ onBack, onNext }: SetupActions) {
           if (!status || status.state === "discovering" || status.state === "connecting") return undefined;
           return status.state === "connected";
         })),
+        read("youtubeMusic", youtubeMusicStatus().then(({ phase }) => phase === "waiting" || phase === "verifying" ? undefined : phase === "connected")),
       ]);
       if (live) timer = window.setTimeout(refresh, 3000);
     };
@@ -154,7 +173,7 @@ function SetupMusic({ onBack, onNext }: SetupActions) {
     setFlow(null);
     if (!path) return;
     musicScan.current?.close?.();
-    const scan: { id: string; close?: () => void } = { id: crypto.randomUUID() };
+    const scan: { id: string; close?: () => void; cancelled?: boolean } = { id: crypto.randomUUID() };
     musicScan.current = scan;
     setMusicProgress(undefined);
     setMusicScanning(true);
@@ -182,6 +201,8 @@ function SetupMusic({ onBack, onNext }: SetupActions) {
           scan.close?.();
           setMusicProgress(undefined);
         }
+        // Cancelled by the player: back to the choices, with nothing to report.
+        if (scan.cancelled) return;
         throw reason;
       } finally {
         if (musicScan.current === scan) setMusicScanning(false);
@@ -198,8 +219,11 @@ function SetupMusic({ onBack, onNext }: SetupActions) {
       id: "spotify", title: musicProviders.spotify.label, subtitle: t("Pair with Spotify Connect"),
       requirement: t("(Spotify Premium users only)"), connected: connected.spotify,
       run: () => setFlow("spotify"),
+    }, {
+      id: "youtubeMusic", title: musicProviders.youtubeMusic.label, subtitle: t("Sign in with Google"),
+      connected: connected.youtubeMusic,
+      run: () => setFlow("youtubeMusic"),
     }];
-  // YouTube Music is no longer offered in setup; the rest of the app keeps it.
   const actions: Action[] = [
     ...cards,
     { id: "next", title: t("Continue"), run: onNext },
@@ -218,7 +242,12 @@ function SetupMusic({ onBack, onNext }: SetupActions) {
   }, [selection]);
 
   useInput((action) => {
+    if (musicScanning) {
+      if (action === "b") return cancelScan();
+      return "silent";
+    }
     if (busy) return "silent";
+    if (action === "r3") return toggleHeadphoneSong();
     if (action === "b") return onBack();
     if (action === "y") return onNext();
     if (action === "a") return select(position);
@@ -234,7 +263,8 @@ function SetupMusic({ onBack, onNext }: SetupActions) {
     const next = position + diff;
     return next >= 0 && next < actions.length ? setSelection(next) : "edge";
   }, Layer.setup + 1, present && !flow);
-  useHints(busy ? [] : [["a", "Select"], ["b", "Back"], ["y", "Skip", true]], Layer.setup + 1, present && !flow);
+  useHints(musicScanning ? [["b", "Cancel"]] : busy ? [] : [["a", "Select"], ["b", "Back"], ["y", "Skip", true],
+    ["r3", songPaused ? "Resume" : "Pause"]], Layer.setup + 1, present && !flow);
 
   const actionButton = (action: Action, index: number, body: ReactNode, card = false) => {
     if (!card) return <SetupAction key={action.id} compact={action.id !== "next"} focused={position === index}
@@ -255,6 +285,9 @@ function SetupMusic({ onBack, onNext }: SetupActions) {
         initial={{ opacity: 0, x: reduced ? 0 : 16 }} animate={{ opacity: 1, x: 0 }}
         exit={{ opacity: 0, x: reduced ? 0 : 12 }} transition={transition}>
         <MusicFolderStage initial={folder ?? null} onDone={chooseFolder} />
+      </motion.section> : musicScanning ? <motion.section key="scan" className="setup-extra setup-music-scan" inert={!present}
+        initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transition}>
+        <MusicImportStage progress={musicProgress} />
       </motion.section> : <motion.section key="overview" className="setup-extra setup-extra-music" aria-label={title}
         inert={!present || folding || !!musicAccount} ref={screen} initial={{ opacity: 0, x: reduced ? 0 : -16 }}
         animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: reduced ? 0 : -12 }} transition={transition}>

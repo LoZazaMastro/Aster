@@ -18,7 +18,9 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-const CACHE_LIMIT: u64 = 24 * 1024 * 1024;
+// Issue #24: a library of 15,000 FLAC files went past the old 24 MB, so nothing was kept and every
+// opening read every file again.
+const CACHE_LIMIT: u64 = 512 * 1024 * 1024;
 const MAX_EMBEDDED_COVER: usize = 8 * 1024 * 1024;
 const MAX_SIDECAR_BYTES: u64 = 256 * 1024;
 const MAX_TAG_WORKERS: usize = 4;
@@ -57,6 +59,8 @@ pub(super) struct Scan {
     pub artists: Vec<LocalArtist>,
     /// Albums still without artwork after the local sources, for an online lookup.
     pub missing_covers: Vec<crate::music_portraits::album_art::AlbumLookup>,
+    /// The folder every track of this library is in, as the tracks' own paths spell it.
+    pub root: PathBuf,
 }
 
 fn cache_file(directory: &Path, root: &Path) -> PathBuf {
@@ -64,7 +68,9 @@ fn cache_file(directory: &Path, root: &Path) -> PathBuf {
     let path = if cfg!(windows) { path.to_lowercase() } else { path };
     // v2: genres, MusicBrainz release ids, compilation flag, multiple artists, embedded covers.
     // v3: embedded covers read even beside a small cover file, one file per distinct picture.
-    directory.join(format!("v3-{:x}.json", Sha1::digest(path.as_bytes())))
+    // v4: BPM (Andrea, 19 Dec), so tracks already cached are read once more.
+    // v5: ReplayGain (issue #24).
+    directory.join(format!("v5-{:x}.json", Sha1::digest(path.as_bytes())))
 }
 
 /// The library as the last complete scan returned it, beside the per-file tag cache: what the
@@ -82,28 +88,77 @@ fn library_file(directory: &Path, root: &Path) -> PathBuf {
     cache_file(directory, root).with_extension("library.json")
 }
 
-/// The saved library of a folder that is still reachable; `None` when it was never scanned
-/// completely (or held nothing), which is when the caller scans it.
+/// What the folder held when its library was last saved: every audio file and every picture or
+/// `.nfo` beside the music, with size and date. The same listing again means nothing changed.
+fn listing_file(directory: &Path, root: &Path) -> PathBuf {
+    cache_file(directory, root).with_extension("listing")
+}
+
+fn root_key(folder: &Path) -> String {
+    let key = folder.to_string_lossy().trim().trim_end_matches(['\\', '/']).to_owned();
+    if cfg!(windows) { key.to_lowercase() } else { key }
+}
+
+/// Issue #24: finding where a folder really is asks its drive, and a network drive that is slow or
+/// off answers after a long while or never. The answer of the last scan is kept, so the saved
+/// library opens without asking the drive anything.
+pub(super) fn remembered_root(directory: &Path, folder: &Path) -> Option<PathBuf> {
+    let data = fs::read(directory.join("roots.json")).ok().filter(|data| data.len() <= 1024 * 1024)?;
+    let roots: HashMap<String, String> = serde_json::from_slice(&data).ok()?;
+    roots.get(&root_key(folder)).filter(|root| !root.is_empty()).map(PathBuf::from)
+}
+
+fn remember_root(directory: &Path, folder: &Path, root: &Path) {
+    let file = directory.join("roots.json");
+    let mut roots: HashMap<String, String> = fs::read(&file).ok().filter(|data| data.len() <= 1024 * 1024)
+        .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
+    let (key, value) = (root_key(folder), normalized_track_path(root));
+    if roots.get(&key) == Some(&value) || fs::create_dir_all(directory).is_err() { return; }
+    roots.insert(key, value);
+    let Ok(encoded) = serde_json::to_vec(&roots) else { return; };
+    let temporary = file.with_extension("json.tmp");
+    if fs::write(&temporary, encoded).is_ok() { let _ = fs::rename(temporary, file); }
+}
+
+/// The saved library of a folder, read without touching the folder itself; `None` when it was
+/// never scanned completely (or held nothing), which is when the caller scans it.
 pub(super) fn saved_library(root: &Path, cache_directory: &Path) -> Option<Scan> {
-    let root = root.canonicalize().ok().filter(|root| root.is_dir())?;
+    let root = remembered_root(cache_directory, root)
+        .or_else(|| root.canonicalize().ok().filter(|root| root.is_dir()))?;
     let file = fs::File::open(library_file(cache_directory, &root)).ok()?;
     let mut data = Vec::new();
     if file.take(CACHE_LIMIT + 1).read_to_end(&mut data).is_err() || data.len() as u64 > CACHE_LIMIT { return None; }
     let saved: SavedLibrary = serde_json::from_slice(&data).ok()?;
     if saved.tracks.is_empty() { return None; }
-    Some(Scan { tracks: saved.tracks, partial: false, artists: saved.artists, missing_covers: saved.missing_covers })
+    Some(Scan { tracks: saved.tracks, partial: false, artists: saved.artists, missing_covers: saved.missing_covers, root: plain(&root) })
 }
 
-fn save_library(directory: &Path, root: &Path, scan: &Scan) {
+fn save_library(directory: &Path, root: &Path, scan: &Scan, listing: &str) {
     let path = library_file(directory, root);
-    // A scan that could not read everything must not replace a complete library.
-    if scan.partial { return; }
+    // A scan that could not read everything must not replace a fuller library. With nothing saved yet it
+    // is kept all the same: one unreadable folder must not make every opening walk the whole library.
+    if scan.partial && saved_library(root, directory).is_some_and(|saved| saved.tracks.len() >= scan.tracks.len()) { return; }
+    if scan.tracks.is_empty() {
+        // A folder emptied on purpose must not keep showing the music it held.
+        if !scan.partial { let _ = fs::remove_file(&path); let _ = fs::remove_file(listing_file(directory, root)); }
+        return;
+    }
     if fs::create_dir_all(directory).is_err() { return; }
     let saved = SavedLibrary { tracks: scan.tracks.clone(), artists: scan.artists.clone(), missing_covers: scan.missing_covers.clone() };
     let Ok(encoded) = serde_json::to_vec(&saved) else { return; };
-    if encoded.len() as u64 > CACHE_LIMIT { let _ = fs::remove_file(path); return; }
+    if encoded.len() as u64 > CACHE_LIMIT {
+        crate::log::warn(&format!("music: library of {} tracks not kept, {} MB is over the limit", scan.tracks.len(), encoded.len() >> 20));
+        let _ = fs::remove_file(path);
+        return;
+    }
     let temporary = path.with_extension("json.tmp");
-    if fs::write(&temporary, encoded).is_ok() { let _ = fs::rename(temporary, path); }
+    let size = encoded.len();
+    let kept = fs::write(&temporary, encoded).is_ok() && fs::rename(temporary, path).is_ok();
+    // Only a complete reading is a listing to compare the next one with.
+    let listing_file = listing_file(directory, root);
+    if kept && !scan.partial { let _ = fs::write(listing_file, listing); } else { let _ = fs::remove_file(listing_file); }
+    crate::log::info(&format!("music: library of {} tracks {}, {} KB, complete={}", scan.tracks.len(),
+        if kept { "kept for the next openings" } else { "could not be written" }, size >> 10, !scan.partial));
 }
 
 pub(crate) fn cover_directory(cache_directory: &Path) -> PathBuf {
@@ -123,7 +178,10 @@ fn write_cache(path: &Path, tracks: &HashMap<String, CachedTrack>) {
     let Some(parent) = path.parent() else { return; };
     if fs::create_dir_all(parent).is_err() { return; }
     let Ok(encoded) = serde_json::to_vec(tracks) else { return; };
-    if encoded.len() as u64 > CACHE_LIMIT { return; }
+    if encoded.len() as u64 > CACHE_LIMIT {
+        crate::log::warn(&format!("music: tags of {} files not kept, {} MB is over the limit", tracks.len(), encoded.len() >> 20));
+        return;
+    }
     let temporary = path.with_extension("tmp");
     if fs::write(&temporary, encoded).is_ok() { let _ = fs::rename(temporary, path); }
 }
@@ -268,6 +326,9 @@ fn read_track(path: &Path, size: u64, covers: Option<&EmbeddedCovers>) -> Track 
         artist_portraits: Default::default(),
         artist_backgrounds: Default::default(),
         artist_mbid: mbid(ItemKey::MusicBrainzArtistId),
+        bpm: [ItemKey::Bpm, ItemKey::IntegerBpm].into_iter().filter_map(&field).find_map(|value| super::parse_bpm(&value)),
+        track_gain: field(ItemKey::ReplayGainTrackGain).and_then(|value| super::parse_gain(&value)),
+        album_gain: field(ItemKey::ReplayGainAlbumGain).and_then(|value| super::parse_gain(&value)),
         path: normalized_track_path(path),
     }
 }
@@ -291,7 +352,7 @@ pub(super) fn open_track(path: &Path) -> Result<Track, String> {
         }
         sidecars.insert(folder.clone(), found);
     }
-    finish(&mut tracks, &sidecars, &FolderCovers::default(), &folder);
+    finish(&mut tracks, &sidecars, &FolderCovers::default(), &folder, &|_, _| {});
     Ok(tracks.pop().unwrap())
 }
 
@@ -369,10 +430,15 @@ impl FolderCovers {
 
 /// Resolves albums, album artists, compilations and artist spellings over the whole library
 /// and attaches local artwork. Returns the artists found in artist folders.
-fn finish(tracks: &mut [Track], sidecars: &HashMap<PathBuf, Sidecars>, folder_covers: &FolderCovers, root: &Path) -> Vec<LocalArtist> {
+fn finish(tracks: &mut [Track], sidecars: &HashMap<PathBuf, Sidecars>, folder_covers: &FolderCovers, root: &Path,
+    progress: &dyn Fn(usize, usize)) -> Vec<LocalArtist> {
     let mut nfo_cache: HashMap<PathBuf, Option<meta::AlbumNfo>> = HashMap::new();
     let mut folders = Vec::with_capacity(tracks.len());
-    for track in tracks.iter_mut() {
+    // Two passes over the library: albums, then their pictures. The bar counts both.
+    let all = tracks.len() * 2;
+    let half = tracks.len();
+    for (done, track) in tracks.iter_mut().enumerate() {
+        if done % 64 == 0 { progress(done, all); }
         let credit = track.artist.clone();
         normalise_artist_credit(track);
         if track.artist.is_empty() { track.artists.clear(); }
@@ -418,6 +484,7 @@ fn finish(tracks: &mut [Track], sidecars: &HashMap<PathBuf, Sidecars>, folder_co
     let mut album_candidates: HashMap<String, (Vec<meta::CoverCandidate>, HashMap<String, usize>)> = HashMap::new();
     let mut album_folders: HashMap<String, (PathBuf, String)> = HashMap::new();
     for (index, track) in tracks.iter_mut().enumerate() {
+        if index % 64 == 0 { progress(half + index, all); }
         // Embedded covers extracted earlier may have been cleaned from the cache.
         if let Some(cover) = track.cover.clone() {
             if !*existing.entry(cover.clone()).or_insert_with(|| Path::new(&cover).is_file()) { track.cover = None; }
@@ -503,11 +570,55 @@ pub(super) fn scan_tracks_until_cancelled(
     progress: impl Fn(&'static str, usize, Option<usize>, bool) + Sync,
     cancelled: impl Fn() -> bool + Sync,
 ) -> Result<Scan, String> {
+    read_folder(root, cache_directory, progress, cancelled, false)?.ok_or_else(|| "Music folder unavailable".into())
+}
+
+/// The check that runs behind a library already on screen: the folder is listed again and, when
+/// the listing is the one of the saved library, nothing else is done (`None`). Otherwise the tags
+/// of the new or changed files are read and the library is put in order and saved again.
+pub(super) fn check_tracks(
+    root: &Path,
+    cache_directory: &Path,
+    progress: impl Fn(&'static str, usize, Option<usize>, bool) + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<Option<Scan>, String> {
+    crate::log::info("music: background check started");
+    let started = std::time::Instant::now();
+    let checked = read_folder(root, Some(cache_directory), progress, cancelled, true);
+    if let Err(reason) = &checked {
+        crate::log::warn(&format!("music: background check stopped after {} ms ({reason}), the saved library stays", started.elapsed().as_millis()));
+    }
+    checked
+}
+
+fn read_folder(
+    root: &Path,
+    cache_directory: Option<&Path>,
+    progress: impl Fn(&'static str, usize, Option<usize>, bool) + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+    only_if_changed: bool,
+) -> Result<Option<Scan>, String> {
     if cancelled() { return Err("Music scan cancelled".into()); }
+    let started = std::time::Instant::now();
+    let folder = root;
     let root = root.canonicalize().map_err(|_| "Music folder unavailable")?;
     if !root.is_dir() { return Err("Music folder unavailable".into()); }
+    if let Some(directory) = cache_directory { remember_root(directory, folder, &root); }
     let cache_file = cache_directory.map(|directory| cache_file(directory, &root));
-    let mut cached = cache_file.as_deref().map(read_cache).unwrap_or_default();
+    // The v4 cache of this folder is replaced by the v5 one: Aster's own files, nothing of the user's.
+    if let Some(current) = cache_file.as_deref() {
+        let previous = current.with_file_name(current.file_name().and_then(|name| name.to_str()).unwrap_or("").replacen("v5-", "v4-", 1));
+        if previous != current {
+            let _ = fs::remove_file(previous.with_extension("library.json"));
+            let _ = fs::remove_file(&previous);
+        }
+    }
+    // One line per audio file and per picture or `.nfo` beside the music: path, size, date.
+    let mut listing: Vec<String> = Vec::new();
+    let listed = |path: &Path, metadata: &fs::Metadata| {
+        let stamp = Fingerprint::of(metadata);
+        format!("{}|{}|{}", normalized_track_path(path), metadata.len(), stamp.map_or(0, |stamp| stamp.modified_nanos))
+    };
     let mut files = Vec::new();
     let mut sidecars: HashMap<PathBuf, Sidecars> = HashMap::new();
     let mut directories = vec![(root.clone(), true)];
@@ -529,15 +640,23 @@ pub(super) fn scan_tracks_until_cancelled(
             let path = entry.path();
             let Ok(kind) = entry.file_type() else { partial = true; continue; };
             if kind.is_file() && !audio_file(&path) {
-                if let Some(name) = entry.file_name().to_str() { note_sidecar(&mut found, name); }
+                if let Some(name) = entry.file_name().to_str() {
+                    if sidecar_name(name).is_some() {
+                        if let Ok(metadata) = entry.metadata() { listing.push(listed(&path, &metadata)); }
+                    }
+                    note_sidecar(&mut found, name);
+                }
                 continue;
             }
             if !kind.is_dir() && !kind.is_file() { continue; }
-            let Ok(metadata) = fs::symlink_metadata(&path) else { partial = true; continue; };
+            // Issue #24: size and date come with the folder's own listing. Asking each file for them
+            // again was one more question to the drive per file, 15000 of them on a network drive.
+            let Ok(metadata) = entry.metadata() else { partial = true; continue; };
             if crate::replaced_media::reparse_point(&metadata) { continue; }
             if kind.is_dir() {
                 directories.push((path, false));
             } else {
+                listing.push(listed(&path, &metadata));
                 files.push((path, metadata));
             }
         }
@@ -545,6 +664,24 @@ pub(super) fn scan_tracks_until_cancelled(
     }
 
     let total = files.len();
+    listing.sort_unstable();
+    let listing = format!("{:x}", listing.iter().fold(Sha1::new(), |hash, line| hash.chain_update(line.as_bytes()).chain_update(b"\n")).finalize());
+    if only_if_changed {
+        // A folder that could not be read whole says nothing about what changed in it.
+        if partial {
+            crate::log::warn(&format!("music: background check finished, {total} files listed in {} ms, some folders could not be read: the saved library stays",
+                started.elapsed().as_millis()));
+            return Ok(None);
+        }
+        let same = cache_directory.is_some_and(|directory| library_file(directory, &root).is_file()
+            && fs::read_to_string(listing_file(directory, &root)).is_ok_and(|saved| saved == listing));
+        if same {
+            crate::log::info(&format!("music: background check finished, {total} files listed, 0 changed, {} ms", started.elapsed().as_millis()));
+            return Ok(None);
+        }
+    }
+    let mut cached = cache_file.as_deref().map(read_cache).unwrap_or_default();
+    let walked = std::time::Instant::now();
     progress("tags", 0, Some(total), partial);
     let covers = cache_directory.map(|directory| EmbeddedCovers { directory: cover_directory(directory), written: Mutex::default() });
     let folder_covers = FolderCovers::default();
@@ -565,6 +702,9 @@ pub(super) fn scan_tracks_until_cancelled(
         slots.push(reused);
         stamps.push((key, stamp));
     }
+    crate::log::info(&format!("music: scan found {total} audio files, {} to read, {} known from before, every folder read={}",
+        pending.len(), total - pending.len(), !partial));
+    let (changed, gone) = (pending.len(), cached.len());
     let done = AtomicUsize::new(total - pending.len());
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
@@ -608,12 +748,22 @@ pub(super) fn scan_tracks_until_cancelled(
         tracks.push(track);
     }
     if cancelled() { return Err("Music scan cancelled".into()); }
+    // Issue #22: with 15000 files read, Continue stayed off for minutes and nothing said why. What comes
+    // after the tags (kept copy, albums, pictures) has its own phase on the bar and its times in the log.
+    progress("albums", 0, Some(total * 2), partial);
+    let kept = std::time::Instant::now();
     if let Some(file) = cache_file.as_deref() {
         // A temporary access error should not discard valid fingerprints for an unreadable subtree.
         if partial { next_cache.extend(cached); }
         write_cache(file, &next_cache);
     }
-    let artists = finish(&mut tracks, &sidecars, &folder_covers, &plain(&root));
+    let kept = kept.elapsed().as_millis();
+    let grouping = std::time::Instant::now();
+    let artists = finish(&mut tracks, &sidecars, &folder_covers, &plain(&root),
+        &|done, all| progress("albums", done, Some(all), partial));
+    progress("albums", total * 2, Some(total * 2), partial);
+    crate::log::info(&format!("music: after the tags, the tag copy was kept in {kept} ms, albums and pictures took {} ms",
+        grouping.elapsed().as_millis()));
     tracks.sort_by_cached_key(|track| (meta::artist_key(&track.artist), track.title.to_lowercase(), track.path.clone()));
     let mut missing = HashMap::new();
     for track in &tracks {
@@ -631,9 +781,16 @@ pub(super) fn scan_tracks_until_cancelled(
     let embedded: HashSet<&str> = tracks.iter().filter(|track| track.embedded_cover || track.cover.is_some())
         .filter_map(|track| track.album_id.as_deref()).collect();
     let missing_covers = missing.into_values().filter(|album| !embedded.contains(album.id.as_str())).collect();
-    let scan = Scan { tracks, partial, artists, missing_covers };
-    if let Some(directory) = cache_directory { save_library(directory, &root, &scan); }
-    Ok(scan)
+    crate::log::info(&format!("music: scan done, {} tracks, tags and grouping took {} s", tracks.len(), walked.elapsed().as_secs()));
+    let scan = Scan { tracks, partial, artists, missing_covers, root: plain(&root) };
+    let saving = std::time::Instant::now();
+    if let Some(directory) = cache_directory { save_library(directory, &root, &scan, &listing); }
+    crate::log::info(&format!("music: the library was written in {} ms", saving.elapsed().as_millis()));
+    if only_if_changed {
+        crate::log::info(&format!("music: background check finished, {total} files listed, {changed} new or changed, {gone} no longer there, {} ms",
+            started.elapsed().as_millis()));
+    }
+    Ok(Some(scan))
 }
 
 #[cfg(test)]

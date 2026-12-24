@@ -5,7 +5,7 @@ import type { MediaSession } from "../asterApi";
 import { t } from "../i18n";
 import { Layer, useInput } from "../input";
 import { observeRemoteVolume, nextMusicRepeat, type MusicOptions, type MusicQueueSnapshot, type MusicTransport } from "../musicPlayer";
-import { useAlbumArtwork } from "../nowPlaying";
+import { mediaTrackKey, useAlbumArtwork } from "../nowPlaying";
 import { spotifyConnectPlayer, spotifyConnectQueue } from "../spotifyConnect";
 import { toast } from "../store";
 import { youtubeMusicPlayer, youtubeMusicQueue } from "../youtubeMusic";
@@ -99,7 +99,7 @@ function useLiveElapsed(session: MediaSession | null, active: boolean) {
     const now = performance.now();
     // Play or pause shown at the press carries the same reading as before: the bar goes on from
     // where it had got to, and does not step back to that reading.
-    const sameReading = !!before && !!session && before.title === session.title && before.elapsed === session.elapsed
+    const sameReading = !!before && !!session && mediaTrackKey(before) === mediaTrackKey(session) && before.elapsed === session.elapsed
       && typeof before.elapsed === "number";
     const reached = sameReading ? (from ?? before!.elapsed!) + (before!.playing === true ? (now - at) / 1000 : 0) : undefined;
     base.current = { session, at: now, from: reached };
@@ -139,7 +139,7 @@ export function MusicProviderPlayer({ provider, session, focused, active, focusP
   const canShuffle = !!options && (provider === "spotify" || options.canShuffle === true);
   const canRepeat = !!options && (provider === "spotify" || options.canRepeat === true);
   const repeat = options?.repeat ?? "off";
-  const trackKey = JSON.stringify([session?.title, session?.artist, session?.album]);
+  const trackKey = session ? mediaTrackKey(session) : "";
   const readQueue = playerApis[provider].queue;
 
   useEffect(() => {
@@ -149,7 +149,7 @@ export function MusicProviderPlayer({ provider, session, focused, active, focusP
       if (queueRequest.current === request) setQueue(next);
     }, () => { if (queueRequest.current === request) setQueue(null); });
     return () => { queueRequest.current++; };
-  }, [active, queueOpen, options?.shuffle, readQueue, trackKey]);
+  }, [active, queueOpen, options?.shuffle, options?.repeat, readQueue, trackKey]);
 
   function openQueue() {
     setQueue(undefined);

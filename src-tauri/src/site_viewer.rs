@@ -287,6 +287,7 @@ pub(crate) async fn set_youtube_site_visible(caller: Webview, visible: bool, pre
             viewer_input(&view, &parent, true)?;
             // The page comes up out of Aster's black instead of all at once. The animation ends on a
             // fully visible page whatever else happens, and a page that refuses the style simply appears.
+            let _ = view.eval("window.dispatchEvent(new Event('aster-viewer-show'))");
             let _ = view.eval(ENTER);
             view.show().map_err(|error| error.to_string())?;
             *layout = Layout::Tv;
@@ -397,6 +398,9 @@ mod keys {
         let queued_at = Instant::now();
         if !foreground(owner) { return; }
         let Some(view) = app.get_webview(LABEL) else { return; };
+        // The page only hides its CSS pointer; Windows' own shapes over it must go too, without waiting for
+        // the mouse to rest. Otherwise a mouse touched once kept its arrow while the pad was in use.
+        let _ = app.run_on_main_thread(move || crate::native_cursor::hide_for_site_pad(owner));
         let (key, code) = match action {
             SiteAction::Up => ("ArrowUp", 38), SiteAction::Down => ("ArrowDown", 40),
             SiteAction::Left => ("ArrowLeft", 37), SiteAction::Right => ("ArrowRight", 39),

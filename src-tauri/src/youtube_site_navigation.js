@@ -11,26 +11,72 @@
     const consentFrame = 'iframe[src^="https://consent.google.com/"], iframe[src^="https://consent.youtube.com/"]';
     const directions = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
 
-    // Andrea, 16 Dec: on YouTube the pointer is not seen while the controller is in use. The pad reaches
-    // the page as keys: a key hides it, a real mouse move brings it back.
-    if (tv && window === window.top) {
-        const hide = document.createElement("style");
-        hide.textContent = "html.aster-pointer-hidden, html.aster-pointer-hidden * { cursor: none !important; }";
-        const attach = () => { if (!hide.isConnected) (document.head || document.documentElement)?.append(hide); };
-        const pointer = (hidden) => { attach(); document.documentElement?.classList.toggle("aster-pointer-hidden", hidden); };
-        addEventListener("keydown", () => pointer(true), { capture: true });
-        addEventListener("pointermove", (event) => {
-            if (event.movementX || event.movementY) pointer(false);
-        }, { capture: true, passive: true });
-        addEventListener("pointerdown", () => pointer(false), { capture: true, passive: true });
-        // Andrea, 18 Dec: «quando si apre la applicazione di YouTube non si deve vedere il puntatore del mouse».
-        // Hidden from the first frame, not only after the first key.
-        let moved = false;
-        addEventListener("pointermove", (event) => { if (event.movementX || event.movementY) moved = true; }, { capture: true, passive: true });
-        const start = () => { if (!moved) pointer(true); };
+    if (tv || consent) {
+        const style = document.createElement("style");
+        style.textContent = "html[data-aster-hide-pointer], html[data-aster-hide-pointer] * { cursor: none !important; }";
+        let hidden = true;
+        const apply = () => {
+            const root = document.documentElement;
+            if (!root) return;
+            if (!style.isConnected) root.append(style);
+            if (root.hasAttribute("data-aster-hide-pointer") !== hidden)
+                root.toggleAttribute("data-aster-hide-pointer", hidden);
+        };
+        // The same rest as Aster's own pages (MOUSE_IDLE_MS in input.ts): a mouse left alone loses its pointer.
+        const rest = 2500;
+        let idle = 0;
+        let nudged = 0, nudgedAt = 0;
+        const reset = () => { clearTimeout(idle); nudged = 0; hidden = true; apply(); };
+        const watch = new MutationObserver(apply);
+        function start() {
+            if (!document.documentElement) return;
+            watch.disconnect();
+            watch.observe(document.documentElement, { childList: true, attributes: true, attributeFilter: ["data-aster-hide-pointer"] });
+            apply();
+        }
         if (document.documentElement) start();
-        else new MutationObserver((_, watch) => { if (document.documentElement) { watch.disconnect(); start(); } }).observe(document, { childList: true });
-        addEventListener("DOMContentLoaded", start, { once: true });
+        else new MutationObserver((_, observer) => {
+            if (document.documentElement) { observer.disconnect(); start(); }
+        }).observe(document, { childList: true });
+        // The pad reaches the page as keys. Page changes inside the TV app, the player going full screen and the
+        // viewer coming back must never bring back a pointer the mouse did not ask for.
+        for (const event of ["keydown", "pageshow", "aster-viewer-show", "hashchange", "popstate", "focus"]) addEventListener(event, reset, true);
+        document.addEventListener?.("fullscreenchange", reset, true);
+        document.addEventListener?.("visibilitychange", reset, true);
+        // The native viewer reuses the page. Its show event only reaches the top document.
+        const hideConsentPointer = "aster-youtube-hide-consent-pointer";
+        if (tv && window === window.top) {
+            const resetConsent = () => {
+                for (const frame of document.querySelectorAll(consentFrame)) {
+                    frame.contentWindow?.postMessage(hideConsentPointer, new URL(frame.src).origin);
+                }
+            };
+            addEventListener("aster-viewer-show", resetConsent, true);
+            addEventListener("keydown", resetConsent, true);
+        } else if (consent && window !== window.top) {
+            addEventListener("message", event => {
+                if (event.source !== window.top || event.data !== hideConsentPointer) return;
+                if (event.origin === "https://www.youtube.com" || event.origin === "https://youtube.com") reset();
+            });
+        }
+        addEventListener("pointermove", event => {
+            if (!event.isTrusted || event.pointerType !== "mouse") return;
+            const travelled = Math.abs(event.movementX || 0) + Math.abs(event.movementY || 0);
+            if (!travelled) return;
+            if (hidden) {
+                // A mouse nudged on the sofa is not someone reaching for it: a few pixels in a short while are needed.
+                const now = Date.now();
+                if (now - nudgedAt > 400) nudged = 0;
+                nudgedAt = now;
+                nudged += travelled;
+                if (nudged < 4) return;
+                nudged = 0;
+                hidden = false;
+                apply();
+            }
+            clearTimeout(idle);
+            idle = setTimeout(() => { hidden = true; apply(); }, rest);
+        }, { capture: true, passive: true });
     }
 
     function visible(node) {

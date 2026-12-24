@@ -3,7 +3,7 @@ import { isLocalArt, thumbSrc } from "../artLoader";
 import { discordPlainText } from "./DiscordMarkup";
 import { discordApi } from "../discordData";
 import { discordInvoke, discordMessagePreview, openDiscordSection, readDiscordExcerpts } from "../discord";
-import { discordContacts, discordSpotlight, discordWidgetPeople, type FriendActivityReply } from "../discordContacts";
+import { discordContacts, discordSpotlight, discordWidgetPeople, mergeDiscordFaces, type DiscordFaceLike, type FriendActivityReply } from "../discordContacts";
 import { formatCalendarDate } from "../clock";
 import { AsterLoader } from "./AsterLoader";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -17,8 +17,9 @@ import { useVisibleArtworkAccent } from "../artworkAccent";
 import { observeDiscordState, visibleDiscordPins, discordSnapshot, discordVoice, openDiscordLogin, openDiscordWeb, queueDiscordConversation, queueDiscordPerson, openDiscordTab, useDiscordWidget } from "../discord";
 import type { DiscordFriend, DiscordStatus, DiscordWidgetState } from "../discord";
 import { useDiscordVoiceRead } from "../discordData";
-import { activityOf, DiscordAvatar, DiscordIcon, presenceOf } from "./DiscordParts";
+import { activityOf, discordAgoText, discordElapsedText, DiscordAvatar, DiscordIcon, presenceOf } from "./DiscordParts";
 import { currentCall, CallLevel, CallTime, type Call } from "./DiscordCall";
+import { SteamFriendsWidget, SteamFriendsPreview } from "./SteamFriendsWidget";
 import { DiscordWidget } from "./DiscordWidget";
 import { language, locale, t } from "../i18n";
 import { useGridColumns, useScrollFocus } from "../hooks";
@@ -36,23 +37,29 @@ import { Img } from "./Img";
 import { SetupScroll } from "./SetupScroll";
 import { WeatherMark } from "./WeatherMark";
 import { WeatherWidget } from "./WeatherWidget";
-import { articleImage, defaultNewsFeeds, NEWS_CATEGORIES, preloadHeadlines, showsNewsTopic, useArticleImage, useNewsHeadlines, type Headline, type NewsFeed } from "./controlCenterNews";
+import { defaultNewsFeeds, NEWS_CATEGORIES, preloadHeadlines, showsNewsTopic, useArticleImage, useNewsHeadlines, type Headline, type NewsFeed } from "./controlCenterNews";
 import { NewsBoard } from "./NewsBoard";
 import { NoticeIcon, NotificationHistory } from "./NotificationHistory";
 import { NewsReader } from "./NewsReader";
 import { QuickSettingsPreview, QuickSettingsWidget, type QuickDevice, type QuickPage } from "./QuickSettingsControls";
-import { carouselMotion, decodePicture, pictureIsReady, pictureSources, useCarousel } from "./ControlCenterCarousel";
+import { carouselMotion, useCarousel } from "./ControlCenterCarousel";
+import { headlineKey, prepareHeadline, readyHeadline, watchHeadline } from "./newsPreviewPictures";
 import "./control-center-previews.css";
 import "./discord-call-preview.css";
 
 export const WIDGET_TITLES: Record<WidgetId, string> = {
-  activity: "Your game", weather: "Weather", news: "News", music: "Music", audio: "Quick settings", apps: "Apps", notifications: "Notifications", discord: "Discord",
+  activity: "Your game", weather: "Weather", news: "News", music: "Music", audio: "Quick settings", apps: "Apps", notifications: "Notifications", discord: "Discord", steamFriends: "Steam Friends",
 };
 
 export const CENTER_PRIORITY = Layer.update + 10;
 
 type Row = { id: string; label: string; detail?: string; icon?: ReactNode; action: () => void };
 const NO_NEWS_FEEDS: readonly NewsFeed[] = [];
+
+function configuredNewsFeeds(state: ReturnType<typeof useStore.getState>) {
+  const prefs = state.settings?.aster;
+  return prefs?.newsFeeds ?? defaultNewsFeeds(language(), prefs?.newsCountry);
+}
 
 // News is read at start-up, in the background: by the time the tab or the widget opens the
 // headlines (and their first pictures) are there. Waits for the profile, skips setup, and leaves
@@ -64,9 +71,9 @@ function preloadNewsOnce(state: ReturnType<typeof useStore.getState>) {
   stopNewsPreload();
   // Read the profile when it runs: by then the interface language (and so the default feeds) is set.
   const start = () => {
-    const aster = useStore.getState().settings?.aster;
-    if (aster?.newsTopics?.length === 0) return;
-    preloadHeadlines(aster?.newsFeeds ?? defaultNewsFeeds(language()));
+    const current = useStore.getState();
+    if (current.settings?.aster?.newsTopics?.length === 0) return;
+    preloadHeadlines(configuredNewsFeeds(current));
   };
   window.setTimeout(() => "requestIdleCallback" in window ? window.requestIdleCallback(start, { timeout: 4000 }) : start(), 2500);
 }
@@ -138,6 +145,7 @@ export function WidgetPageContent({ id, back, leave, device, quickPage, article,
   switch (id) {
     case "activity": return <GameSessionPage selected={recentId} back={back} leave={leave} priority={CENTER_PRIORITY + 1} />;
     case "notifications": return <NotificationHistory back={back} priority={CENTER_PRIORITY + 1} />;
+    case "steamFriends": return <SteamFriendsWidget back={back} leave={leave} priority={CENTER_PRIORITY + 1} />;
     case "discord": return <DiscordWidget back={back} leave={leave} priority={CENTER_PRIORITY + 1} />;
     case "weather": return <WeatherWidget back={back} priority={CENTER_PRIORITY + 1} />;
     case "news": return <NewsWidget back={back} initialArticle={article} />;
@@ -173,6 +181,7 @@ export function WidgetPreview({ id, active, inside, onPaged, leave, expand, open
     case "music": return <ControlCenterMusic active={active} priority={CENTER_PRIORITY + 1} preview expand={expand} />;
     case "activity": return <GameSessionPreview selected={recentId} select={selectRecent} open={openRecent} inside={inside} onPaged={onPaged} />;
     case "notifications": return <NotificationPreview />;
+    case "steamFriends": return <SteamFriendsPreview active={active} leave={leave} expand={expand} />;
     case "discord": return <DiscordPreview active={active} leave={leave} expand={expand} />;
     case "audio": return <QuickSettingsPreview active={active} device={device} openPage={openQuickPage} priority={CENTER_PRIORITY + 1} />;
     case "apps": return <AppsPreview leave={leave} />;
@@ -242,37 +251,31 @@ function WeatherPreview() {
   </div>;
 }
 
-function NewsPreviewFrame({ article, image, reduced, onOpen }: { article: Headline; image?: string; reduced: boolean; onOpen: () => void }) {
+function NewsPreviewFrame({ article, reduced, onOpen }: { article: Headline; reduced: boolean; onOpen: () => void }) {
   const present = useIsPresent();
-  // A page turns only once its picture is decoded: it comes in with it, laid out for it from the first frame.
-  const [loaded, setLoaded] = useState<string | null>(() => pictureIsReady(image) ? image! : null);
-  const [failed, setFailed] = useState<string | null>(null);
-  const hasImage = !!image && (loaded === image || pictureIsReady(image)) && failed !== image;
-  return <motion.div className={`cc-news-frame${hasImage ? " has-image" : ""}`}
+  const [image, setImage] = useState(() => readyHeadline(article));
+  const [failed, setFailed] = useState<string[]>([]);
+  const { url, image: supplied } = article;
+  useEffect(() => {
+    if (present) return watchHeadline({ url, image: supplied }, failed, setImage);
+  }, [present, url, supplied, failed]);
+  return <motion.div className={`cc-news-frame${image ? " has-image" : ""}`}
     aria-hidden={!present || undefined} data-headline-frame={article.key}
     onClick={(event) => { event.stopPropagation(); if (present) onOpen(); }}
     {...carouselMotion(reduced)}>
-    {image && failed !== image && <span className="cc-news-photo" aria-hidden="true">
-      <img key={image} src={image} alt="" decoding={hasImage ? "sync" : "async"} className="cc-news-photo-image"
-        onLoad={(event) => { const element = event.currentTarget; void element.decode().catch(() => {}).then(() => setLoaded(image)); }}
-        onError={() => setFailed(image)} />
+    {image && <span className="cc-news-photo" aria-hidden="true">
+      <img key={image} src={image} alt="" decoding="sync" referrerPolicy="no-referrer" className="cc-news-photo-image"
+        onError={() => {
+          if (!present) return;
+          setImage(undefined);
+          setFailed(previous => [...previous, image]);
+        }} />
     </span>}
     <div className="cc-news-caption">
       <p className="cc-news-headline">{article.title}</p>
       <p className="cc-news-source">{article.source}</p>
     </div>
   </motion.div>;
-}
-
-/** The headline's picture, downloaded and decoded; remembered per headline so the frame has it at once.
- *  Andrea, 18 Dec: «anche all'interno della pagina dei widget, le news devono avere il resize delle copertine…
- *  altrimenti anche lì ci sono i rallentamenti». As on the News page, a copy scaled to the screen comes first
- *  (the original only if that copy fails): some publishers serve pictures thousands of pixels wide. */
-const headlinePictures = new Map<string, string | undefined>();
-function prepareHeadline(article: Headline) {
-  return (article.image ? Promise.resolve(article.image) : articleImage(article.url))
-    .then((image) => image ? decodePicture(pictureSources([image])) : undefined)
-    .then((image) => { headlinePictures.set(article.key, image); return image; });
 }
 
 /** Andrea, 11 Dec: «non è che ogni volta che apro il pannello di controllo devi per forza cambiare tutte le news… una
@@ -311,7 +314,7 @@ function previewHeadlines(headlines: readonly Headline[]) {
 function NewsPreview({ onOpen, inside, onPaged, shown }: {
   onOpen: (article: Headline) => void; inside: boolean; onPaged: (paged: boolean) => void; shown: { current: string | null };
 }) {
-  const feeds = useStore((s) => s.settings?.aster?.newsFeeds) ?? defaultNewsFeeds(language());
+  const feeds = useStore(configuredNewsFeeds);
   const topics = useStore((s) => s.settings?.aster?.newsTopics);
   const activeFeeds = topics?.length === 0 ? NO_NEWS_FEEDS : feeds;
   const { headlines } = useNewsHeadlines(activeFeeds);
@@ -325,8 +328,6 @@ function NewsPreview({ onOpen, inside, onPaged, shown }: {
   const paged = items.length > 1;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => onPaged(paged), [paged]);
-  const resolved = useArticleImage(article);
-  const image = article ? headlinePictures.get(article.key) ?? (resolved && pictureSources([resolved])[0]) : undefined;
   if (!article) return <div className="cc-widget-state">
     <p>{t(topics?.length === 0 ? "No news topics selected" : feeds.length ? "No headlines available" : "No feeds added")}</p>
     {!feeds.length && <span>{t("Add a feed to see headlines here")}</span>}
@@ -335,7 +336,7 @@ function NewsPreview({ onOpen, inside, onPaged, shown }: {
     style={{ "--cc-news-pages": items.length } as CSSProperties}
     onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
     <AnimatePresence initial={false}>
-      <NewsPreviewFrame key={`${article.key}:${activeIndex}`} article={article} image={image} reduced={reduced} onOpen={() => onOpen(article)} />
+      <NewsPreviewFrame key={`${headlineKey(article)}:${activeIndex}`} article={article} reduced={reduced} onOpen={() => onOpen(article)} />
     </AnimatePresence>
     <div className="cc-news-pages">
       {items.map((item, i) => <button key={`${item.key}:${i}`} type="button" tabIndex={inside ? 0 : -1}
@@ -351,7 +352,7 @@ function noticePreviewLines(notice: Notice, category: string) {
   const title = noticeText(notice);
   const detail = typeof media?.detail === "string" ? media.detail.trim() : "";
   const name = typeof message?.vars?.name === "string" ? message.vars.name.trim() : "";
-  if (notice.category === "discord" && media?.kind === "message") {
+  if ((notice.category === "discord" || notice.category === "steamFriends") && media?.kind === "message") {
     // Use only the notification payload, never the chat cache or a later message.
     if (message?.key === "{name}" || (!message && detail && detail !== title)) {
       const body = detail.replace(/\|\|[\s\S]*?(?:\|\||$)/g, "▮▮▮");
@@ -408,8 +409,12 @@ function DiscordMark() {
 const NO_DISCORD_LINKS: import("../discord").DiscordLink[] = [];
 function discordRows(state: DiscordWidgetState | null, pins: typeof NO_DISCORD_LINKS, connected: boolean) {
   const known = new Map((state?.friends ?? []).map((friend) => [friend.id, friend]));
-  const pinned: DiscordFriend[] = visibleDiscordPins(pins, state, connected)
-    .map((pin) => ({ ...pin, ...known.get(pin.id) }));
+  // A pin Discord has not drawn this time still has its friend, from the client's own conversations.
+  const pinned: DiscordFriend[] = visibleDiscordPins(pins, state, connected).map((pin) => {
+    const entry: DiscordFriend = { ...pin, ...known.get(pin.id) };
+    const owner = state?.dmOwners?.[pin.id];
+    return !entry.recipientId && owner && owner !== state?.accountId ? { ...entry, recipientId: owner } : entry;
+  });
   // Pinned first, then what has unread messages, then the rest in Discord's order.
   const conversations = [...pinned, ...(state?.friends ?? []).filter((friend) => !friend.bot && !pinned.some((pin) => pin.id === friend.id))]
     .map((entry, index) => ({ entry, index })).sort((a, b) => Number(!!b.entry.unread) - Number(!!a.entry.unread) || a.index - b.index).map(({ entry }) => entry);
@@ -417,19 +422,21 @@ function discordRows(state: DiscordWidgetState | null, pins: typeof NO_DISCORD_L
 }
 
 function discordFaces(state: DiscordWidgetState | null, conversations: DiscordFriend[], pinned: DiscordFriend[]) {
-  const contacts = discordContacts(conversations, discordWidgetPeople(state));
+  const contacts = discordContacts(conversations, discordWidgetPeople(state), state?.dmOwners);
   const pins = new Set(pinned.map(pin => pin.id));
   const dms = [...new Map(conversations.map(dm => [dm.id, contacts.enrich(dm)])).values()];
-  const faces: DiscordFace[] = dms.filter(dm => pins.has(dm.id)).map(entry => ({
+  const listed: DiscordFace[] = dms.filter(dm => pins.has(dm.id)).map(entry => ({
     ...entry, key: "dm:" + entry.id, status: presenceOf(entry), pinned: true, dm: entry.id, person: entry.recipientId,
   }));
   for (const person of contacts.people) {
     const conversation = contacts.match(person);
     if (conversation && pins.has(conversation.id)) continue;
     if (presenceOf(person) === "offline" && !discordSpotlight(person).recent) continue;
-    faces.push({ ...person, key: "person:" + person.id, avatar: person.avatar ?? conversation?.avatar,
+    listed.push({ ...person, key: "person:" + person.id, avatar: person.avatar ?? conversation?.avatar,
       status: presenceOf(person), unread: conversation?.unread, dm: conversation?.id ?? person.dm, person: person.id });
   }
+  // Whatever path an entry came from, one Discord account is one face.
+  const faces = mergeDiscordFaces(listed);
   return { faces, dms, pins };
 }
 
@@ -562,8 +569,7 @@ function DiscordCallPreview({ call, active, expand, leave, accountId }: {
   </div>;
 }
 
-type DiscordFace = { key: string; name: string; avatar?: string; status?: DiscordStatus; detail?: string;
-  unread?: number; pinned?: boolean; dm?: string; person?: string; gameName?: string; recentGame?: { name: string; at: number } };
+type DiscordFace = DiscordFaceLike;
 
 const statusText = (status?: DiscordStatus, own = false) => status === "idle" ? t("Idle") : status === "dnd" ? t("Do Not Disturb")
   : status === "offline" ? t(own ? "Invisible" : "Offline") : status === "online" ? t("Online") : "";
@@ -608,11 +614,12 @@ function activityRequest(key: string, account: string, id: string) {
 function localScene(games: ReturnType<typeof useStore.getState>["games"], title?: string) {
   if (!title) return;
   const match = gameKey(title);
-  const matches = games.filter(g => !g.hidden && isGame(g) && gameKey(g.name) === match);
-  if (matches.length !== 1) return;
-  const a = matches[0].art;
-  const path = [...(a?.hero ?? []), ...(a?.cover ?? [])].find(src => /^[A-Za-z]:[\\/]/.test(src) && isLocalArt(src));
-  return path && thumbSrc(path, 640);
+  // The same game owned in two shops is still that game: the first copy with a picture on disk.
+  for (const game of games) {
+    if (game.hidden || !isGame(game) || gameKey(game.name) !== match) continue;
+    const path = [...(game.art?.hero ?? []), ...(game.art?.cover ?? [])].find(src => /^[A-Za-z]:[\\/]/.test(src) && isLocalArt(src));
+    if (path) return thumbSrc(path, 640);
+  }
 }
 
 // Only the first card can be seen when opening the panel. Wait for an
@@ -674,13 +681,15 @@ function useFriendActivity(face: DiscordFace, account: string | undefined, activ
   const [read, setRead] = useState<{ key: string; data: FriendActivityReply }>();
   const id = face.person;
   const key = activityKey(account, face);
-  const { playing, recent } = discordSpotlight(face);
-  const hasRecent = !!recent;
+  const { playing } = discordSpotlight(face);
   useEffect(() => {
     if (!account || !/^\d{16,20}$/.test(account) || !id || account === id || !/^\d{16,20}$/.test(id) || playing) return;
     let live = true;
     let request = 0;
+    const page = card.current?.ownerDocument;
+    let visible = active;
     const update = () => {
+      if (!live || page?.hidden) return;
       const current = ++request;
       const result = activityRequest(key, account, id);
       void result.data.then(data => { if (live && request === current) setRead(data ? { key, data } : undefined); });
@@ -691,23 +700,99 @@ function useFriendActivity(face: DiscordFace, account: string | undefined, activ
     // document from the primer. Read just that one card, never the whole grid.
     let observer: IntersectionObserver | undefined;
     let timer = 0;
-    if (!active && !warm) {
+    if (!active) {
       const element = card.current;
-      if (!element || hasRecent) return;
+      if (!element) return;
       observer = new IntersectionObserver(([entry]) => {
         if (!live) return;
         clearTimeout(timer);
-        if (entry?.isIntersecting) timer = window.setTimeout(() => {
-          observer?.disconnect();
-          if (live && element.isConnected && !element.ownerDocument.hidden) update();
-        }, 400);
+        visible = !!entry?.isIntersecting;
+        if (visible) timer = window.setTimeout(() => {
+          if (element.isConnected) update();
+        }, warm ? 0 : 400);
       });
       observer.observe(element);
     } else timer = window.setTimeout(update, warm ? 0 : 175);
+    const refreshIfVisible = () => { if (visible) update(); };
+    page?.addEventListener?.("visibilitychange", refreshIfVisible);
     const refresh = active ? window.setInterval(update, 45000) : 0;
-    return () => { live = false; observer?.disconnect(); clearTimeout(timer); clearInterval(refresh); };
-  }, [active, key, id, account, playing, hasRecent]);
+    return () => {
+      live = false;
+      page?.removeEventListener?.("visibilitychange", refreshIfVisible);
+      observer?.disconnect();
+      clearTimeout(timer);
+      clearInterval(refresh);
+    };
+  }, [active, key, id, account, playing]);
   return { card, detail: read?.key === key ? read.data : undefined };
+}
+
+// The friends on the card whose game the presence does not say: what Discord's profile activity
+// shows for each, read one at a time through the signed-in client and kept for ten minutes.
+// A read that fails is tried again soon, a little later each time: the first one often fails while
+// Discord is still starting, and it used to leave the friend's game empty for the ten minutes.
+const FRIEND_GAME_KEPT = 600000;
+const FRIEND_GAME_RETRY = 20000;
+// Friends who are not online: asked more slowly and kept longer, their last game changes rarely.
+const FRIEND_GAME_ABSENT = 30;
+const FRIEND_GAME_ABSENT_KEPT = 1800000;
+const friendGameReads = new Map<string, { until: number; data?: FriendActivityReply; failed?: number }>();
+function useFriendGames(faces: DiscordFace[], absent: string[], account: string | undefined, host: { current: HTMLElement | null }) {
+  const [, bump] = useState(0);
+  const valid = !!account && /^\d{16,20}$/.test(account);
+  const shown = valid ? faces
+    .filter(f => f.person && /^\d{16,20}$/.test(f.person) && f.person !== account && !discordSpotlight(f).title)
+    .slice(0, 12).map(f => f.person!) : [];
+  const away = valid ? absent.filter(id => /^\d{16,20}$/.test(id) && id !== account && !shown.includes(id)).slice(0, FRIEND_GAME_ABSENT) : [];
+  const wanted = [...shown, ...away].join(",");
+  const slow = away.join(",");
+  useEffect(() => {
+    if (!account || !wanted) return;
+    let live = true;
+    let timer = 0;
+    const ids = wanted.split(",");
+    const later = new Set(slow ? slow.split(",") : []);
+    const read = (person: string) => friendGameReads.get(account + ":" + person);
+    const step = () => {
+      if (!live) return;
+      // The Control Center can be a window of its own: its document says whether it is seen, not the main one's.
+      if ((host.current?.ownerDocument ?? document).hidden) { timer = window.setTimeout(step, 2000); return; }
+      const now = Date.now();
+      const id = ids.find(person => (read(person)?.until ?? 0) <= now);
+      if (!id) {
+        // Everyone has been asked. Come back only for the reads that failed, when the first is due.
+        const retries = ids.map(read).filter(entry => entry?.failed).map(entry => entry!.until);
+        if (retries.length) timer = window.setTimeout(step, Math.max(1200, Math.min(...retries) - now));
+        return;
+      }
+      const key = account + ":" + id;
+      const before = friendGameReads.get(key);
+      if (!before && friendGameReads.size >= 64) friendGameReads.delete(friendGameReads.keys().next().value!);
+      // Held while the request is out, so nobody asks for the same friend twice.
+      friendGameReads.set(key, { ...before, until: now + FRIEND_GAME_RETRY });
+      void discordApi<FriendActivityReply>("friend-activity", { channel: id })
+        .then(reply => reply?.accountId === account && reply.personId === id ? reply : undefined, () => undefined)
+        .then(data => {
+          const failed = (before?.failed ?? 0) + 1;
+          friendGameReads.set(key, data ? { until: Date.now() + (later.has(id) ? FRIEND_GAME_ABSENT_KEPT : FRIEND_GAME_KEPT), data }
+            : { until: Date.now() + Math.min(FRIEND_GAME_KEPT, FRIEND_GAME_RETRY * 2 ** (failed - 1)), data: before?.data, failed });
+          if (!live) return;
+          if (data) bump(n => n + 1);
+          timer = window.setTimeout(step, later.has(id) ? 3000 : 1200);
+        });
+    };
+    timer = window.setTimeout(step, 600);
+    return () => { live = false; clearTimeout(timer); };
+  }, [account, wanted, slow]);
+  return (person?: string) => account && person ? friendGameReads.get(account + ":" + person)?.data : undefined;
+}
+/** A face with what its profile read added; the presence already on the face wins. */
+function withFriendGame(face: DiscordFace, read?: FriendActivityReply): DiscordFace {
+  if (!read || discordSpotlight(face).title) return face;
+  const { playing, recent } = discordSpotlight(face, read);
+  if (playing) return { ...face, status: read.status ?? face.status, gameName: read.gameName, gameSince: read.gameSince,
+    gamePlatform: read.gamePlatform, gameIcon: read.gameIcon };
+  return recent ? { ...face, recentGame: recent } : face;
 }
 
 function FriendScene({ title, local, active }: { title: string; local?: string; active: boolean }) {
@@ -741,15 +826,21 @@ function FriendScene({ title, local, active }: { title: string; local?: string; 
 function FriendSpotlight({ face, open, active, account }: { face: DiscordFace; open: () => void; active: boolean; account?: string }) {
   const games = useStore(s => s.games);
   const { card, detail } = useFriendActivity(face, account, active);
-  const { status, playing, recent, title } = discordSpotlight(face, detail);
+  const { status, playing, recent, title, since, platform, icon } = discordSpotlight(face, detail);
   const art = useMemo(() => localScene(games, title), [games, title]);
-  const ago = recent && Math.floor((Date.now() - recent.at) / 60000);
-  const when = ago !== undefined && new Intl.RelativeTimeFormat(locale(), { numeric: "auto", style: "short" })
-    .format(ago < 60 ? -ago : ago < 1440 ? -Math.floor(ago / 60) : -Math.floor(ago / 1440), ago < 60 ? "minute" : ago < 1440 ? "hour" : "day");
+  // The elapsed time moves on by the minute while the card is open.
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!since) return;
+    const timer = window.setInterval(() => tick(n => n + 1), 30000);
+    return () => clearInterval(timer);
+  }, [since]);
+  const when = since ? discordElapsedText(since) : recent ? discordAgoText(recent.at) : "";
   const presence = statusText(status);
-  const caption = playing ? t("Playing") : recent ? t("Recent activity") : presence;
+  const caption = playing ? t("Playing") : recent ? t("Played recently") : presence;
   const secondary = title || (status !== "offline" && activityOf(face)) || "";
-  const label = [face.name, presence, caption !== presence && caption, secondary, when].filter(Boolean).join(" · ");
+  const console_ = platform === "xbox" ? "Xbox" : platform === "playstation" ? "PlayStation" : "";
+  const label = [face.name, presence, caption !== presence && caption, secondary, console_, when].filter(Boolean).join(" · ");
   return <div key={face.key} ref={card} className="cc-friend-spotlight">
     <button className="cc-spotlight-hit" type="button" aria-label={label} tabIndex={-1} onClick={open} />
     <div className="cc-friend-scene" aria-hidden="true">
@@ -758,7 +849,9 @@ function FriendSpotlight({ face, open, active, account }: { face: DiscordFace; o
     <div className="cc-friend-info" aria-live="polite">
       {caption && <small><i data-presence={status} />{caption}{when && " · " + when}</small>}
       <b>{face.name}</b>
-      {secondary && <span>{title && <DiscordIcon name="gamepad" />}<span>{secondary}</span></span>}
+      {secondary && <span>{title && (icon ? <img className="cc-friend-game-icon" src={icon} alt="" decoding="async" referrerPolicy="no-referrer"
+        onError={e => { e.currentTarget.hidden = true; }} /> : <DiscordIcon name="gamepad" />)}<span>{secondary}</span>
+        {console_ && <em className="cc-friend-platform">{console_}</em>}</span>}
     </div>
   </div>;
 }
@@ -782,9 +875,45 @@ function DiscordFaces({ state, pinned, conversations, leave, active, liveAccount
   const [messages, setMessages] = useState(false);
   const entering = useRef(false);
   const last = useRef<HTMLElement | null>(null);
-  const { faces, dms, pins } = discordFaces(state, conversations, pinned);
+  const { faces: present, dms, pins } = discordFaces(state, conversations, pinned);
+  // Friends who are not online are not on the card. Those Discord lets us read are asked for the last
+  // game on their profile, the ones written to lately first, and join the card when they have one.
+  const there = new Set(present.map(f => f.person));
+  const recentChats = new Map(conversations.map((dm, at) => [dm.recipientId ?? state?.dmOwners?.[dm.id], at]));
+  const away = (state?.friendsAll ?? state?.friendLists?.all ?? [])
+    .filter(person => !there.has(person.id) && !person.bot && !person.blocked && !person.request)
+    .map((person, at) => ({ person, at: recentChats.get(person.id) ?? 1000 + at }))
+    .sort((a, b) => a.at - b.at).map(({ person }) => person);
+  const reads = useFriendGames(present, away.map(person => person.id), liveAccount, panel);
+  const joined = away.flatMap(person => {
+    const read = reads(person.id);
+    if (!read) return [];
+    const face = withFriendGame({ ...person, key: "person:" + person.id, status: presenceOf(person) ?? "offline", person: person.id }, read);
+    return discordSpotlight(face).title ? [face] : [];
+  });
+  const listed = joined.length ? mergeDiscordFaces([...present, ...joined]) : present;
+  // Favourites keep their place; then who is playing, then who played lately, then Discord's order.
+  const rank = (f: DiscordFace) => f.pinned ? 0 : discordSpotlight(f).playing ? 1 : discordSpotlight(f).recent ? 2 : 3;
+  const ranked = listed.map((f, index) => ({ f: withFriendGame(f, reads(f.person)), index }))
+    .sort((a, b) => rank(a.f) - rank(b.f) || a.index - b.index).map(({ f }) => f);
+  // That order is settled when the card opens, with what is known then. The games arrive one friend at
+  // a time: each updates its own face where it is, so no face changes place and the friend in evidence
+  // never changes by itself. Someone who comes online later joins at the end.
+  const order = useRef<string[]>([]);
+  const settled = new Map(order.current.map((key, at) => [key, at]));
+  const faces = [...ranked].sort((a, b) => (settled.get(a.key) ?? order.current.length) - (settled.get(b.key) ?? order.current.length));
+  order.current = faces.map(f => f.key);
   const face = faces.find(f => f.key === picked) ?? faces[0];
   const inbox = messages && dms.length > 0;
+  // Counts only, so a card that shows no game can be explained from the log.
+  const census = [faces.length, faces.filter(f => discordSpotlight(f).playing).length,
+    faces.filter(f => discordSpotlight(f).recent).length, away.length, joined.length].join("/");
+  const logged = useRef("");
+  useEffect(() => {
+    if (!liveAccount || logged.current === census) return;
+    logged.current = census;
+    api.log("info", "discord friends card: faces/playing/recent/away/joined " + census);
+  }, [census, liveAccount]);
   const [, refresh] = useState(0);
   const channels = inbox && active ? dms.slice(0, 40).map(dm => dm.id).join(",") : "";
   const account = state?.accountId;
@@ -856,11 +985,13 @@ function DiscordFaces({ state, pinned, conversations, leave, active, liveAccount
         <div className="cc-discord-faces-grid" role="group" aria-label={t("Friends")}>
           {faces.map(f => <button key={f.key} type="button" className="cc-discord-face"
             data-cc-widget-control={"discord-" + f.key} aria-current={f === face}
-            aria-label={f.name + (f.unread ? ", " + t("{count} unread", { count: f.unread }) : "")}
+            aria-label={f.name + (f.unread ? ", " + t("{count} unread", { count: f.unread }) : "")
+              + (discordSpotlight(f).playing ? ", " + t("Playing {name}", { name: discordSpotlight(f).playing! }) : "")}
             onFocus={e => select(f, e.currentTarget)} onMouseEnter={() => setPicked(f.key)}
             onClick={() => open(f.dm, f.person)}>
             <span><DiscordAvatar name={f.name} src={f.avatar} size="lg" status={f.status} />
-              {f.pinned && <span className="cc-discord-favourite" aria-hidden="true"><DiscordIcon name="star" /></span>}</span>
+              {f.pinned && <span className="cc-discord-favourite" aria-hidden="true"><DiscordIcon name="star" /></span>}
+              {discordSpotlight(f).playing && <span className="cc-discord-playing" aria-hidden="true"><DiscordIcon name="gamepad" /></span>}</span>
             <b>{f.name}</b>
           </button>)}
         </div></> : <div className="cc-widget-state"><p>{t("Nobody online")}</p><span>{t("Friends who come online show here.")}</span></div>}
@@ -994,7 +1125,7 @@ function AppsPreview({ leave }: { leave: LeaveCenter }) {
 
 
 export function NewsWidget({ back = () => {}, primary = false, initialArticle }: { back?: () => void; primary?: boolean; initialArticle?: Headline | null }) {
-  const feeds = useStore((s) => s.settings?.aster?.newsFeeds) ?? defaultNewsFeeds(language());
+  const feeds = useStore(configuredNewsFeeds);
   const topics = useStore((s) => s.settings?.aster?.newsTopics);
   const { headlines, loading, refresh } = useNewsHeadlines(topics?.length === 0 ? NO_NEWS_FEEDS : feeds);
   const [article, setArticle] = useState<Headline | null>(initialArticle ?? null);

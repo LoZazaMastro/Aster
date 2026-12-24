@@ -83,7 +83,7 @@
     linear-gradient(90deg, color-mix(in srgb, var(--bg) 88%, transparent) 0%, color-mix(in srgb, var(--bg) 52%, transparent) 38%, transparent 66%),
     linear-gradient(180deg, color-mix(in srgb, var(--bg) 55%, transparent) 0%, transparent 22%, transparent 48%, color-mix(in srgb, var(--bg) 78%, transparent) 72%, var(--bg) 94%);
 }
-.app.aster-light:has(> .aster-scene > .view.is-active .music-home-hero-backdrop[data-shown]) > .aster-scene > .topbar::before { background: none; }
+.app.aster-light[data-shows~="top-aster-scene-view-is-active-music-home-hero-backdrop-data-shown"][data-shows~="top-aster-scene-view-is-active-music-home-hero-backdrop-data-shown"][data-shows~="top-aster-scene-view-is-active-music-home-hero-backdrop-data-shown"][data-shows~="top-aster-scene-view-is-active-music-home-hero-backdrop-data-shown"][data-shows~="top-aster-scene-view-is-active-music-home-hero-backdrop-data-shown"] > .aster-scene > .topbar::before { background: none; }
 
 .music-home-hero { flex: none; overflow: hidden; }
 .music-home-hero-text {

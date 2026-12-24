@@ -254,8 +254,8 @@
 .setup .setup-extra-heading > .setup-guide-slot { margin-block-end: var(--ui-space-4); }
 .setup :is(.setup-weather, .setup-extra-streaming) .setup-extra-heading > .setup-guide-slot { justify-self: center; }
 .setup .setup-extra-music .setup-extra-heading { justify-items: center; }
-/* Two sources now (local music, Spotify): two columns, centred. */
-.setup .setup-extra-music .setup-extra-cards { grid-template-columns: repeat(2, 20rem); justify-self: center; width: fit-content; }
+/* Three sources (local music, Spotify, YouTube Music): three columns, centred. */
+.setup .setup-extra-music .setup-extra-cards { grid-template-columns: repeat(3, minmax(0, 20rem)); justify-content: center; justify-self: stretch; width: 100%; }
 .setup .setup-extra-music .setup-extra-heading > .setup-guide-slot { margin-block: var(--ui-space-6) 0; }
 .setup .setup-folder-import > .setup-guide-slot { margin-block-end: var(--ui-space-4); }
 
@@ -325,6 +325,9 @@
 .setup.has-guide .setup-weather-entry.setup-input-row { margin-block: 0; }
 .setup.has-guide .setup-weather-actions { margin-block-start: var(--ui-space-8); }
 .setup.has-guide .setup-extra-music { gap: var(--ui-space-8); }
+/* The three cards are wider than the column of the other steps: this one is as wide as they are,
+   so Aster, the title, the cards and Continue stay on the screen's own centre. */
+.setup.has-guide .setup-extra.setup-extra-music { width: min(100%, 64rem); }
 .setup.has-guide .setup-extra-music .setup-extra-actions { margin-top: 0; }
 
 /* ---- Language: Aster's name, its first words above, the languages below -------------------- */

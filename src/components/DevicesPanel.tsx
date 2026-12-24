@@ -1,9 +1,9 @@
 import { useSurfaceDialog } from "../surface";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type BluetoothPin, type ConnectedController, type NearbyDevice, type NearbyDeviceKind } from "../api";
 import { errorText, t } from "../i18n";
-import { Layer, useInput } from "../input";
+import { Layer } from "../input";
 import { browserPadProfile } from "../padProfiles";
 import { toast } from "../store";
 import { ActionConfirmation } from "./ActionConfirmation";
@@ -17,8 +17,8 @@ import { ease, screenEntryDuration } from "../motion";
 import "./action-confirmation.css";
 import "./store-install-dialog.css";
 import "./installed-games-dialog.css";
-import { backdropDismiss } from "./backdropDismiss";
 import { PanelList, type PanelRow } from "./PanelList";
+import { PopupCard } from "./SettingsPopup";
 import { ShortcutGlyph } from "./ShortcutGlyph";
 import { TextPrompt } from "./TextPrompt";
 import "./devices-panel.css";
@@ -120,13 +120,7 @@ const RETRY_MS = 4000;
  *  by itself whenever Windows stops it (request 107: no X to search again); devices join the list as they
  *  answer; A pairs. A keyboard's code is shown here, or asked for here. */
 export function BluetoothPairing({ onClose, onPaired }: { onClose: () => void; onPaired: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
   const present = useIsPresent();
-  const reduced = useReducedMotion();
-  useSurfaceDialog(dialog);
-  // Keep what is behind the pop-up from taking input while it fades out.
-  useInput(() => "silent", Layer.modal, !present);
   const [devices, setDevices] = useState<NearbyDevice[]>([]);
   const [scanning, setScanning] = useState(true);
   /** Why the search cannot run right now; it keeps being retried. */
@@ -246,27 +240,17 @@ export function BluetoothPairing({ onClose, onPaired }: { onClose: () => void; o
   const active = present && !pin;
   // Andrea, 9 Dec (request 104): a pop-up over Settings, not a page of its own. The card is the one of
   // «Manage installed games»: title, a line of help, the list that scrolls, the search under it.
-  return <dialog ref={dialog} className="action-confirm store-install-dialog installed-games-dialog devices-pairing-dialog" aria-labelledby={titleId}
-    onCancel={(event) => { event.preventDefault(); if (!pin) close(); }}>
-    <motion.div className="action-confirm-layer" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-      transition={{ duration: reduced ? 0 : screenEntryDuration, ease }}>
-      <div className="keyflow store-install-scrim" {...backdropDismiss(() => { if (active) close(); })}>
-        <div className="keyflow-card account-card account-card-compact store-install-card installed-games-card" inert={!active} tabIndex={-1}>
-          <header className="installed-games-heading">
-            <h2 className="keyflow-title" id={titleId}>{title}</h2>
-            <p className="keyflow-intro">{t("Put the controller in pairing mode.")}</p>
-          </header>
-          <PanelList title={title} rows={rows} active={active} syncFocus embedded themedScroll
-            onClose={close} inputPriority={Layer.modal}>{discovery}</PanelList>
-        </div>
-      </div>
-      <HintBar />
-    </motion.div>
+  // Not a modal <dialog>: the keyboard for a pairing code opens over it.
+  return <>
+    <PopupCard label={title} heading={title} intro={t("Put the controller in pairing mode.")} active={active} onClose={close} className="devices-pairing-dialog">
+      <PanelList title={title} rows={rows} active={active} syncFocus embedded themedScroll
+        onClose={close} inputPriority={Layer.modal}>{discovery}</PanelList>
+    </PopupCard>
     {pin?.mode === "enter" && <TextPrompt title={t("Pairing code for {name}", { name: pin.name })} hint={t("Type the code the device shows")}
       initial="" maxLength={16} inputPriority={Layer.modal + 2}
       onDone={(value) => { setPin(null); void api.bluetoothPin(value?.trim() ? value.trim() : null); }} />}
     <AnimatePresence>{pin && pin.mode !== "enter" && <PairingCode key={pin.pin ?? ""} pin={pin} close={() => setPin(null)} />}</AnimatePresence>
-  </dialog>;
+  </>;
 }
 
 /** The code a keyboard types to pair (or the one to compare), big enough to read from the sofa, in the

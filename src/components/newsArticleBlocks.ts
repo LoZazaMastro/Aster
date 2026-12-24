@@ -98,7 +98,7 @@ function structuredBlocks(data: StructuredArticle, articleUrl: string): NewsArti
       const items = block.items.map((item) => text(item)).filter((item) => item && !isBoilerplate(item)).slice(0, 120);
       if (items.length) blocks.push({ kind: "list", items, ordered: block.ordered || undefined });
     } else if (block.kind === "image") {
-      const url = sourceUrl(text(block.url), articleUrl);
+      const url = pictureUrl(typeof block.url === "string" ? decodeEntities(block.url) : "", articleUrl);
       if (!url || /\.svg$/i.test(url.pathname) || decorativeImage(url) || decorativeHost.test(url.hostname)) continue;
       const key = imageKey(url);
       if (seenMedia.has(key) || seenMedia.size >= maxImages + maxEmbeds) continue;
@@ -127,7 +127,7 @@ function withPageData(fromMarkup: NewsArticle, data: StructuredArticle | undefin
   const preferred = blocks.some((block) => block.kind === "paragraph") &&
     (rule?.structured ? length >= 200 : length >= 300 && (markupLength < 200 || (!!fromMarkup.partial && length > markupLength * 1.6)));
   const published = Date.parse(data.published ?? "") || (typeof data.publishedMs === "number" && data.publishedMs > 0 ? data.publishedMs : undefined);
-  const hero = sourceUrl(data.hero ?? "", articleUrl)?.href;
+  const hero = pictureUrl(data.hero, articleUrl)?.href;
   const meta = {
     title: compact(data.title, 400) || undefined, lead: compact(data.lead, 1200) || undefined, published,
   };
@@ -161,23 +161,48 @@ async function fetchArticle(articleUrl: string): Promise<NewsArticle> {
   throw failure ?? Error("Article unavailable");
 }
 
+// Older snapshots can contain markup in text fields and empty image addresses.
+// Keep valid offline copies, including the original expiry and media references.
+function savedArticle(value: NewsArticle, articleUrl: string): NewsArticle {
+  const clean = (text?: string) => text && /[<&]/.test(text) ? newsPlainText(text) : text;
+  const blocks: NewsArticleBlock[] = [];
+  for (const block of value.blocks) {
+    if (block.kind === "image") {
+      const picture = pictureUrl(block.url, articleUrl);
+      if (picture) blocks.push({ ...block, url: picture.href, alt: clean(block.alt), caption: clean(block.caption) });
+    } else if (block.kind === "list") {
+      const items = block.items.map(newsPlainText).filter(Boolean);
+      if (items.length) blocks.push({ ...block, items });
+    } else if (block.kind === "embed") {
+      blocks.push({ ...block, title: clean(block.title), excerpt: clean(block.excerpt) });
+    } else {
+      const text = clean(block.text);
+      if (text) blocks.push(text === block.text ? block : { ...block, text });
+    }
+  }
+  return { ...value, blocks, title: clean(value.title), lead: clean(value.lead), author: clean(value.author),
+    hero: pictureUrl(value.hero, articleUrl)?.href };
+}
+
 async function readArticleSnapshot(articleUrl: string): Promise<NewsArticle> {
   const previous = await cachedNews("articles", articleUrl);
   const gazzetta = isGazzettaArticle(articleUrl);
   const revision = gazzetta ? articleReaderRevision + 3 : articleReaderRevision;
-  const snapshot = previous?.value.readerRevision === revision ? previous : null;
-  if (snapshot && Date.now() - snapshot.savedAt < articleCacheTtl) return snapshot.value;
+  const cached = previous?.value?.readerRevision === revision && Array.isArray(previous.value.blocks)
+    ? savedArticle(previous.value, articleUrl) : null;
+  const snapshot = cached && (cached.blocks.length || cached.publisherOnly) ? cached : null;
+  if (snapshot && previous && Date.now() - previous.savedAt < articleCacheTtl) return snapshot;
   try {
     const article = await fetchArticle(articleUrl);
     if (article.blocked) throw Error("The site did not serve the article");
     if (article.blocks.length || article.publisherOnly) {
-      if (snapshot && article.partial && !snapshot.value.partial) return { ...snapshot.value, saved: true };
+      if (snapshot && article.partial && !snapshot.partial) return { ...snapshot, saved: true };
       void saveNewsSnapshot("articles", articleUrl, { ...article, readerRevision: revision });
       return article;
     }
-    return snapshot ? { ...snapshot.value, saved: true } : article;
+    return snapshot ? { ...snapshot, saved: true } : article;
   } catch (error) {
-    if (snapshot) return { ...snapshot.value, saved: true };
+    if (snapshot) return { ...snapshot, saved: true };
     if (gazzetta) return { blocks: [] };
     throw error;
   }
@@ -222,6 +247,15 @@ function sourceUrl(raw: string, base?: string) {
     url.protocol = "https:";
     return url;
   } catch { return null; }
+}
+
+function pictureUrl(raw: string | undefined, articleUrl: string) {
+  if (typeof raw !== "string") return null;
+  const address = raw.trim();
+  if (!address || address.startsWith("#")) return null;
+  const url = sourceUrl(address, articleUrl);
+  if (!url || url.href.split("#", 1)[0] === articleUrl.split("#", 1)[0]) return null;
+  return url;
 }
 
 const oEmbed = (endpoint: string, url: string, extra = "") => endpoint + "?url=" + encodeURIComponent(url) + extra;
@@ -321,14 +355,56 @@ export function newsEmbed(raw: string, baseUrl?: string): NewsEmbed | null {
  *  («&amp;nbsp;»), so after parsing a literal «&nbsp;» or «&amp;» would show: decode until none is left. */
 export function decodeEntities(text: string) {
   for (let pass = 0; pass < 3 && /&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);/i.test(text); pass++) {
-    const decoder = document.createElement("textarea");
-    decoder.innerHTML = text.replace(/</g, "&lt;");
-    if (decoder.value === text) break;
-    text = decoder.value;
+    // Attribute parsing rejects partial names like "&copycat;". Escape every
+    // other ampersand, including literal text and URL query separators.
+    const escaped = text.replace(/&(?!(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);)/gi, "&amp;")
+      .replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    const decoded = templateFor('<span title="' + escaped + '"></span>').firstElementChild?.getAttribute("title");
+    if (decoded == null || decoded === text) break;
+    text = decoded;
   }
   return text;
 }
-const compact = (value: string | null | undefined, limit: number) => decodeEntities(value ?? "").replace(/\s+/g, " ").trim().slice(0, limit);
+
+// Keep comparisons and technical names such as vector<int> literal. An HTML
+// attribute needs a value here so "A<B e C>D" is not mistaken for bold text.
+const articleTag = /^<\/?(?:h[1-6]|a|p|br|hr|div|span|b|em|i|u|s|strong|small|mark|sub|sup|img|section|article|font|figure|figcaption|blockquote|li|ul|ol|table|tr|th|td|pre|code|time|label|button|video|picture|source|link|meta|aside|header|footer|del|ins|cite|q|abbr|bdi|bdo|wbr)(?:\s*\/?>|\s+[\w:-]+\s*=[^<>]*>)/i;
+const ignoredTag = /^<\/?(?:script|style|iframe|svg|noscript|object|template)(?=[\s/>])/i;
+
+/** Feed metadata may be CDATA, escaped markup or ordinary text. Keep parsing
+ * inert and limited to display strings, never article markup or media URLs. */
+export function newsPlainText(value: string) {
+  if (typeof value !== "string" || !value) return "";
+  const decoded = decodeEntities(value).replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, "$1")
+    .replace(/<\/(?:h[1-6]|p|strong|span|em)\s*$/i, "");
+  let text = decoded;
+  if (decoded.includes("<")) {
+    // Pass only editorial tags to the inert template, even when a title
+    // mixes markup and a literal comparison. Entities were already decoded.
+    let markup = false;
+    // A bare tag name mentioned in a sentence has no closing element.
+    const mentionsScript = !/<\/script\b/i.test(decoded);
+    const html = decoded.replace(/[<&]/g, (character, index) => {
+      if (character === "&") return "&amp;";
+      const rest = decoded.slice(index);
+      if (mentionsScript && index > 0 && /^<script>/i.test(rest)) return "&lt;";
+      if (!rest.startsWith("<!--") && !articleTag.test(rest) && !ignoredTag.test(rest)) return "&lt;";
+      markup = true;
+      return "<";
+    });
+    if (!markup) return decoded.replace(/\s+/g, " ").trim();
+    const fragment = templateFor(html);
+    fragment.querySelectorAll("script,style,noscript,iframe,svg,template,object").forEach(node => node.remove());
+    fragment.querySelectorAll("br,hr,p,h1,h2,h3,h4,h5,h6,div,section,article,li,td,blockquote").forEach(node => {
+      node.before(" ");
+      node.after(" ");
+    });
+    text = fragment.textContent ?? "";
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+const compact = (value: string | null | undefined, limit: number) => newsPlainText(value ?? "").slice(0, limit);
 
 function templateFor(value: string) {
   const template = document.createElement("template");
@@ -799,7 +875,7 @@ export function readNewsArticle(html: string, articleUrl: string, responseUrl?: 
     && template.querySelector('meta[property="og:type"]')?.getAttribute("content") !== "article";
   // A site-wide fallback (og:image pointing at the home page or the logo) is not the article's picture.
   const hero = googleRelay ? undefined : [...template.querySelectorAll('meta[property="og:image"], meta[property="og:image:secure_url"], meta[name="twitter:image"], meta[name="twitter:image:src"], meta[itemprop="image"]')]
-    .map((node) => sourceUrl(node.getAttribute("content") ?? "", articleUrl))
+    .map((node) => pictureUrl(node.getAttribute("content") ?? "", articleUrl))
     .find((url) => !!url && url.pathname.length > 1 && !/(?:^|\/)(?:(?:logo|favicon|default|placeholder)[\w-]*\.\w{2,4}|null|undefined)$/i.test(url.pathname))?.href;
 
   // Lazy loaders keep the real <img> in <noscript>: put it back before scripts and noscript go.
@@ -858,7 +934,7 @@ export function readNewsArticle(html: string, articleUrl: string, responseUrl?: 
       .map((node) => node ? (node.getAttribute("class") ?? "") + " " + node.id : "").join(" "));
     if (marks.some((token) => ["avatar", "logo", "icon", "author", "headshot", "badge", "emoji", "share", "social", "sponsor", "ad", "adv"].includes(token))) return;
     const url = imageCandidates(image)
-      .map((candidate) => sourceUrl(candidate, articleUrl))
+      .map((candidate) => pictureUrl(candidate, articleUrl))
       .find((candidate): candidate is URL => !!candidate);
     if (!url || /\.svg$/i.test(url.pathname) || decorativeImage(url) || decorativeHost.test(url.hostname)) return;
     const { width, height } = imageSize(image, url);

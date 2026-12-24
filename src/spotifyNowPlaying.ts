@@ -1,36 +1,71 @@
 import type { MediaSession } from "./asterApi";
 
-/* The track the player just asked Spotify to play. Spotify Connect reports the change a
-   second or two later; until it does, every player in Aster shows the chosen track at once
-   (title, artist, cover), and then takes Spotify's own state as soon as it names that track. */
-
-type Announced = { session: MediaSession; at: number };
+type Announced = { session: MediaSession; startedAt?: number };
+type Identity = Pick<MediaSession, "uri" | "title" | "artist" | "album">;
 let announced: Announced | undefined;
 /** The cover of the confirmed track, while Spotify's own report has none yet. */
-let confirmed: { title: string; artist: string; cover: string } | undefined;
+let confirmed: (Identity & { cover: string }) | undefined;
 const listeners = new Set<(session: MediaSession) => void>();
-/** Longest wait for Spotify to report the new track before trusting it again. */
+/** Allow a late media poll after the native player confirms the selection. */
 const PATIENCE = 8000;
 
-const same = (a: { title: string; artist: string }, b: { title: string; artist: string }) =>
-  a.title.trim().toLowerCase() === b.title.trim().toLowerCase()
-  && (!a.artist || !b.artist || a.artist.split(",")[0].trim().toLowerCase() === b.artist.split(",")[0].trim().toLowerCase());
+// The transport shows Play until the first matching report, even when the
+// receiver has already accepted the load and is about to start the track.
+/** Spotify starting to play, however it was started: the music widget opens on the source that played last. */
+const startListeners = new Set<() => void>();
+export function onSpotifyStarted(listener: () => void) {
+  startListeners.add(listener);
+  return () => { startListeners.delete(listener); };
+}
+function spotifyStarted() { startListeners.forEach((listener) => listener()); }
+
+export const spotifyTrackStarting = () => announced !== undefined;
+
+const normalized = (name: string) => name.trim().toLowerCase();
+function same(a: Identity, b: Identity) {
+  if (a.uri && b.uri) return a.uri === b.uri;
+  return normalized(a.title) === normalized(b.title)
+    && (!a.album || !b.album || normalized(a.album) === normalized(b.album))
+    && (!a.artist || !b.artist || normalized(a.artist.split(",")[0]) === normalized(b.artist.split(",")[0]));
+}
 
 /** Called with the chosen track right when the play command leaves. */
-export function announceSpotifyTrack(track: { title: string; artist: string; album?: string | null; cover?: string | null; duration?: number }) {
+export function announceSpotifyTrack(track: { uri?: string; title: string; artist: string; album?: string | null; cover?: string | null; duration?: number }) {
   const session: MediaSession = {
-    app: "Spotify Connect", title: track.title, artist: track.artist, album: track.album ?? undefined,
-    cover: track.cover ?? null, playing: true, elapsed: 0, duration: track.duration,
+    app: "Spotify Connect", uri: track.uri, title: track.title, artist: track.artist, album: track.album ?? undefined,
+    cover: track.cover ?? null, playing: false, elapsed: 0, duration: track.duration,
   };
-  announced = { session, at: Date.now() };
+  spotifyStarted();
+  appliedReport = issuedReport;
+  pendingPlay = undefined;
+  shownPlaying = false;
+  announced = { session };
   lastSession = session;
   confirmed = undefined;
   listeners.forEach((listener) => listener(session));
 }
 
+/** A poll from the previous play can even name the same song. Only the matching
+ *  native request can confirm that this play has started. */
+export function confirmSpotifyTrack() {
+  if (!announced) return;
+  announced.startedAt = Date.now();
+  for (const notify of [...mediaChangeListeners]) notify();
+}
+
 /** Forgets a choice whose play command failed. */
 export function withdrawSpotifyTrack() {
+  if (announced) clearSpotifySession();
+}
+
+export function clearSpotifySession() {
+  appliedReport = issuedReport;
   announced = undefined;
+  confirmed = undefined;
+  pendingPlay = undefined;
+  lastSession = null;
+  shownPlaying = undefined;
+  for (const notify of [...mediaChangeListeners]) notify();
 }
 
 /* Play and pause the same way: the button shows the new state on the press, and a report
@@ -48,13 +83,16 @@ const PLAY_PATIENCE = 4000;
 export function announceSpotifyPlaying(action: "toggle" | "play" | "pause") {
   if (action === "toggle" && shownPlaying === undefined) return;
   const playing = action === "toggle" ? !shownPlaying : action === "play";
+  if (playing) spotifyStarted();
   pendingPlay = { playing, before: shownPlaying, at: Date.now() };
   shownPlaying = playing;
+  const pending = pendingPlay;
   playingListeners.forEach((listener) => listener(playing));
+  return pending;
 }
 /** The command failed: back to what was shown before the press. */
-export function withdrawSpotifyPlaying() {
-  if (!pendingPlay) return;
+export function withdrawSpotifyPlaying(expected?: typeof pendingPlay) {
+  if (!pendingPlay || (expected && expected !== pendingPlay)) return;
   const before = pendingPlay.before;
   pendingPlay = undefined;
   if (before === undefined) return;
@@ -66,9 +104,29 @@ export function onSpotifyPlayingAnnounced(listener: (playing: boolean) => void) 
   return () => { playingListeners.delete(listener); };
 }
 
+let issuedReport = 0;
+let appliedReport = 0;
+
+/** Ignore a delayed poll after a newer report, track selection or disconnect. */
+export function beginSpotifyReport() {
+  const request = ++issuedReport;
+  return (reported: MediaSession | null) => {
+    if (request <= appliedReport) return lastSession;
+    appliedReport = request;
+    return reconcileSpotifySession(reported);
+  };
+}
+
 /** Spotify's report, or the chosen track while Spotify has not caught up yet. */
+/** Whether Spotify was playing at its last report: the widget follows the source that starts, not one that goes on. */
+let reportedPlaying = false;
+
 export function reconcileSpotifySession(reported: MediaSession | null): MediaSession | null {
+  if (reported?.playing && !reportedPlaying) spotifyStarted();
+  reportedPlaying = !!reported?.playing;
   const session = reconcileTrack(reported);
+  // A transfer can end the session before Play/Pause is acknowledged.
+  if (pendingPlay && (!session?.title || !lastSession || !same(session, lastSession))) pendingPlay = undefined;
   if (session && pendingPlay) {
     if (session.playing === pendingPlay.playing || Date.now() - pendingPlay.at >= PLAY_PATIENCE) pendingPlay = undefined;
     else { shownPlaying = pendingPlay.playing; return { ...session, playing: pendingPlay.playing }; }
@@ -80,14 +138,13 @@ export function reconcileSpotifySession(reported: MediaSession | null): MediaSes
 
 function reconcileTrack(reported: MediaSession | null): MediaSession | null {
   if (announced) {
-    const fresh = Date.now() - announced.at < PATIENCE;
+    if (announced.startedAt === undefined) return announced.session;
     if (reported?.title && same(reported, announced.session)) {
       const cover = announced.session.cover;
-      if (cover) confirmed = { title: reported.title, artist: reported.artist, cover };
+      if (cover) confirmed = { ...announced.session, cover };
       announced = undefined;
-    } else if (fresh) {
-      const elapsed = (Date.now() - announced.at) / 1000;
-      return { ...announced.session, elapsed: Math.min(elapsed, announced.session.duration ?? elapsed) };
+    } else if (Date.now() - announced.startedAt < PATIENCE) {
+      return announced.session;
     } else {
       announced = undefined;
     }

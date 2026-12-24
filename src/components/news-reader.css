@@ -23,16 +23,16 @@
   --reader-line: calc(max(14px, 1.27rem) * var(--reader-scale, 1) * 1.62);
   padding: max(22px, 2.8rem) 0 var(--reader-line);
 }
-.news-reader-hero:has(.news-reader-banner.is-loaded) {
+.news-reader-hero[hidden] { display: none; }
+.news-reader-hero[data-cover] {
   /* The cover fades into the page inside that one line, under the title. */
   --reader-cover-fade: var(--reader-line);
   min-height: clamp(320px, 78vh, 58rem);
   padding-top: clamp(180px, 43vh, 35rem);
-  color: #fff;
 }
+.news-reader-hero:has(.news-reader-banner.is-loaded) { color: #fff; }
 /* The cover fades into the page, which is light in the light theme: the white title ends above that fade, on the
    dark part, in both themes alike (the themes differ only in colours). */
-.news-reader-hero:has(.news-reader-banner.is-loaded) { padding-bottom: var(--reader-cover-fade); }
 .news-reader-banner {
   z-index: -2;
   position: absolute;
@@ -223,7 +223,7 @@
   background: var(--ui-canvas);
   color: var(--ui-ink-1);
 }
-.app:has(> .news-reader) .topbar { visibility: hidden; }
+.app[data-shows~="top-news-reader"] .topbar { visibility: hidden; }
 .cc-fullscreen .cc.cc-news-expanded:has(> .news-reader) .cc-footer {
   position: absolute;
   z-index: 53;
@@ -236,7 +236,7 @@
 }
 @media (max-width: 700px) {
   .news-reader-heading h1 { font-size: clamp(22px, 4.7vw, 32px); }
-  .news-reader-hero:has(.news-reader-banner.is-loaded) { padding-top: max(140px, 40vh); }
+  .news-reader-hero[data-cover] { padding-top: max(140px, 40vh); }
 }
 .news-reader-list { margin: 0 0 1.2em; padding-inline-start: 1.3em; }
 .news-reader-list li { margin: 0 0 .35em; }

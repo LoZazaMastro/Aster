@@ -41,6 +41,24 @@ pub(crate) fn removed(
         && (matches!(marker.try_exists(), Ok(false)) || registration_absent)
 }
 
+/// What Ubisoft Connect's own record in the game folder says. Connect writes `uplay_install.state` from the
+/// start of a download and puts the installed build's id first only once the game is installed: the file
+/// then begins with the byte 0x0A. The GOG Galaxy integration (local_helper.py) and Lutris
+/// (util/ubisoft/helpers.py) tell an installed game the same way. None: no record, an older game.
+pub(crate) fn ubisoft_state_installed(root: &Path) -> Option<bool> {
+    use std::io::Read;
+    let mut first = [0u8; 1];
+    let mut file = std::fs::File::open(root.join("uplay_install.state")).ok()?;
+    Some(matches!(file.read(&mut first), Ok(1)) && first[0] == 0x0A)
+}
+
+/// A Ubisoft game that can be started: Connect's record does not say it is still on its way, and the
+/// game's program is there. While Connect downloads, the folder, the registry entry and even the
+/// program can already exist (Trackmania, 23 Dec: «Avvia» as soon as the download window closed).
+pub(crate) fn ubisoft_installed(root: &Path) -> bool {
+    ubisoft_state_installed(root) != Some(false) && ubisoft_payload(root)
+}
+
 /// A client may create the Ubisoft directory and registration while downloading.
 /// Require a game executable too, disregarding installers, tools and patch data.
 pub(crate) fn ubisoft_payload(root: &Path) -> bool {
@@ -172,6 +190,29 @@ mod tests {
             "untracked"
         );
     }
+    #[test]
+    fn a_ubisoft_game_connect_is_still_downloading_is_not_installed() {
+        let fixture = Folder::new();
+        let game = fixture.0.join("Game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("Game.exe"), b"program").unwrap();
+        // No record: an older game, the program decides.
+        assert_eq!(ubisoft_state_installed(&game), None);
+        assert!(ubisoft_installed(&game));
+        // The record of a download: the build being fetched comes first, not the installed one.
+        fs::write(game.join("uplay_install.state"), [0x52, 0x02, b'a', b'b']).unwrap();
+        assert_eq!(ubisoft_state_installed(&game), Some(false));
+        assert!(!ubisoft_installed(&game));
+        fs::write(game.join("uplay_install.state"), []).unwrap();
+        assert!(!ubisoft_installed(&game));
+        // Installed: the installed build's id comes first.
+        fs::write(game.join("uplay_install.state"), [0x0A, 0x02, b'a', b'b']).unwrap();
+        assert_eq!(ubisoft_state_installed(&game), Some(true));
+        assert!(ubisoft_installed(&game));
+        fs::remove_file(game.join("Game.exe")).unwrap();
+        assert!(!ubisoft_installed(&game));
+    }
+
     #[test]
     fn ubisoft_open_partial_complete_cancel_removal_and_real_removal() {
         let fixture = Folder::new();

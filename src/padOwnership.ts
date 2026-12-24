@@ -13,6 +13,11 @@ export function initialPadOwnership(owner: PadClaim | null = null): PadOwnership
   return { owner, ownerAt: -Infinity, pending: null };
 }
 
+/** The one real pad left, whose prompts go on when the pad in use leaves (a game's virtual one, at its end). */
+export function onlyRealPad<T extends { virtual?: boolean }>(pads: readonly T[]): T | undefined {
+  return pads.length === 1 && !pads[0].virtual ? pads[0] : undefined;
+}
+
 export function claimPad(state: PadOwnership, candidate: PadClaim, now: number): PadOwnership {
   if (state.owner?.key === candidate.key) {
     return { owner: candidate, ownerAt: Math.max(state.ownerAt, now), pending: null };

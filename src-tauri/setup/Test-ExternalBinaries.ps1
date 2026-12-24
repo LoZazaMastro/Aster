@@ -36,10 +36,13 @@ try {
     foreach ($expected in @($pin.version, $pin.url, $pin.sha256, [string]$pin.size)) {
         if (!$scriptText.Contains($expected)) { throw 'A pinned WebView2 value is missing from the MSI action.' }
     }
-    if ($scriptText.IndexOf('Get-FileHash') -lt 0 -or
-        $scriptText.IndexOf('Get-FileHash') -ge $scriptText.IndexOf('Start-Process')) {
+    $package = $scriptText.IndexOf('Start-Process -FilePath $program')
+    if ($scriptText.IndexOf('Get-FileHash') -lt 0 -or $scriptText.IndexOf('Get-FileHash') -ge $package) {
         throw 'WebView2 must verify the hash before execution.'
     }
+    $small = $scriptText.IndexOf('Start-Process -FilePath $small')
+    $signed = $scriptText.IndexOf('Get-AuthenticodeSignature -LiteralPath $small')
+    if ($signed -lt 0 -or $signed -ge $small) { throw 'The WebView2 bootstrapper must be verified before execution.' }
 
     if ($Msi) {
         # Use the same SQL helper as the wrapper, without running Build.ps1 or installing.

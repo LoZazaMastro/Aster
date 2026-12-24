@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { siEpicgames, siGogdotcom, siIgdb, siIgn, siPlaystation, siWikipedia } from "simple-icons";
 import { gameAssociation, searchEmulationMetadata, setEmulatedGameAssociation, setGameAssociation, type AssociationSource, type GameAssociation } from "../asterApi";
+import { emulationCatalog } from "../emulationCatalog";
 import { searchAssociationOptions, type AssociationCandidate } from "../gameAssociationSources";
 import { useScrollFocus } from "../hooks";
 import { t } from "../i18n";
@@ -9,12 +10,14 @@ import { replaceAssociatedGames, toast } from "../store";
 import type { Game } from "../types";
 import { AsterIcon } from "./AsterIcon";
 import { AsterLoader } from "./AsterLoader";
+import { emulationConsoleName, hasEmulationConsoleWordmark } from "./EmulationConsoleMark";
 import { FilterRibbon } from "./FilterRibbon";
 import { GameWorkspace } from "./GameWorkspace";
 import { SourceIcon } from "./Glyph";
 import { useHints, type Hint } from "./Hints";
 import { Img } from "./Img";
 import { InlineKeyboard } from "./InlineKeyboard";
+import { PreferenceDropdown } from "./PreferenceDropdown";
 import { SetupScroll } from "./SetupScroll";
 import "./game-association.css";
 
@@ -87,6 +90,23 @@ export function GameAssociationPicker({ game, onClose, onSaved, onPick, associat
   const [query, setQuery] = useState(game.name);
   const [selectedSource, setSource] = useState<AssociationSource>("steam");
   const source = platform ? "launchbox" : selectedSource;
+  // A port of an older game (one running on the Switch emulator, say) has its record under the console it
+  // first came out on. Only for a game already in the library: at review the choice goes back to the
+  // caller, which files it under the game's own console.
+  const [consoles, setConsoles] = useState<readonly { id: string; label: string }[]>([]);
+  const [searchPlatform, setSearchPlatform] = useState(platform);
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [consoleFocus, setConsoleFocus] = useState(platform ?? "");
+  const chooser = !!platform && !onPick && consoles.some(({ id }) => id === platform);
+  const lookup = chooser ? searchPlatform ?? platform : platform;
+  useEffect(() => {
+    if (!platform || onPick) return;
+    let active = true;
+    void emulationCatalog().then((items) => {
+      if (active) setConsoles(items.map(({ id, name }) => ({ id, label: hasEmulationConsoleWordmark(id) ? emulationConsoleName(id) : t(name) })));
+    }, () => {});
+    return () => { active = false; };
+  }, [platform, !onPick]);
   const [current, setCurrent] = useState<GameAssociation | null>(chosen ?? null);
   const [found, setFound] = useState<{ key: string; items: Hit[]; failed?: boolean }>();
   const [edit, setEdit] = useState(false);
@@ -95,7 +115,7 @@ export function GameAssociationPicker({ game, onClose, onSaved, onPick, associat
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const term = query.trim();
-  const searchKey = (platform ?? source) + ":" + term;
+  const searchKey = (lookup ?? source) + ":" + term;
   useEffect(() => {
     let active = true;
     if (chosen === undefined && platform) {
@@ -111,9 +131,9 @@ export function GameAssociationPicker({ game, onClose, onSaved, onPick, associat
     let active = true;
     if (term.length < 2) return;
     const timer = window.setTimeout(() => {
-      const request: Promise<Hit[]> = platform
-        ? searchEmulationMetadata(platform, term).then(hits => hits
-          .filter(hit => hit.platform === platform)
+      const request: Promise<Hit[]> = lookup
+        ? searchEmulationMetadata(lookup, term).then(hits => hits
+          .filter(hit => hit.platform === lookup)
           .map(hit => ({
             association: { source: "launchbox", id: 0, key: String(hit.id), title: hit.title, year: hit.year },
             covers: hit.covers, fields: hit.year ? 1 : 0,
@@ -127,14 +147,15 @@ export function GameAssociationPicker({ game, onClose, onSaved, onPick, associat
       // Andrea, 11 Dec: typing with the pad, 170 ms sent a search per letter and LaunchBox closed after three.
     }, 480);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [source, term, searchKey, platform]);
+  }, [source, term, searchKey, lookup]);
 
   const save = async (association: GameAssociation | null, covers: string[] = []) => {
     if (saving) return;
     if (onPick) return onPick(association, covers);
     setSaving(true);
     try {
-      const games = platform ? await setEmulatedGameAssociation(game.id, association ? Number(association.key) : null)
+      const games = platform ? await setEmulatedGameAssociation(game.id, association ? Number(association.key) : null,
+          association && lookup && lookup !== platform ? lookup : undefined)
         : await setGameAssociation(game.id, association);
       replaceAssociatedGames(games, [game.id]);
       if (onSaved) onSaved(association);
@@ -147,7 +168,7 @@ export function GameAssociationPicker({ game, onClose, onSaved, onPick, associat
   };
   const response = found?.key === searchKey ? found : undefined;
   const results = response?.items ?? [];
-  const options = ["search", ...results.map((hit) => hitKey(hit.association)), ...(current ? ["reset"] : [])];
+  const options = [...(chooser ? ["console"] : []), "search", ...results.map((hit) => hitKey(hit.association)), ...(current ? ["reset"] : [])];
   const index = Math.max(0, options.indexOf(selected));
   const focus = options[index];
   useScrollFocus(list, focus);
@@ -164,8 +185,31 @@ export function GameAssociationPicker({ game, onClose, onSaved, onPick, associat
     setSelected("search");
     list.current?.scrollTo({ top: 0 });
   };
+  const openConsoles = () => {
+    if (saving || !lookup) return;
+    setConsoleFocus(lookup);
+    setSelected("console");
+    setConsoleOpen(true);
+  };
+  const chooseConsole = (id: string) => {
+    setConsoleOpen(false);
+    if (id === lookup) return;
+    setSearchPlatform(id);
+    list.current?.scrollTo({ top: 0 });
+  };
+  useInput((action) => {
+    if (action === "b") return setConsoleOpen(false);
+    if (action === "a") return chooseConsole(consoleFocus);
+    if (action === "up" || action === "down") {
+      const next = consoles[consoles.findIndex(({ id }) => id === consoleFocus) + (action === "up" ? -1 : 1)];
+      return next ? setConsoleFocus(next.id) : "edge";
+    }
+    return "silent";
+  }, PICKER_PRIORITY + 1, consoleOpen);
+  useHints([["a", "Select"], ["b", "Back"]], PICKER_PRIORITY + 1, consoleOpen);
   const activate = () => {
-    if (focus === "search") setEdit(true);
+    if (focus === "console") openConsoles();
+    else if (focus === "search") setEdit(true);
     else if (focus === "reset") void save(null);
     else {
       const hit = results[index - 1];
@@ -182,11 +226,11 @@ export function GameAssociationPicker({ game, onClose, onSaved, onPick, associat
     if (action === "up" || action === "down") return move(action === "up" ? -1 : 1);
     if (action === "a") return activate();
     return "silent";
-  }, PICKER_PRIORITY, !edit);
+  }, PICKER_PRIORITY, !edit && !consoleOpen);
   const hints: Hint[] = [["a", focus === "search" ? "Edit" : "Select"]];
   if (!platform) hints.push([["lb", "rb"], "Source"]);
   hints.push(["b", "Back"]);
-  useHints(hints, PICKER_PRIORITY, !edit);
+  useHints(hints, PICKER_PRIORITY, !edit && !consoleOpen);
 
   const searchTitle = t("Search editions");
   const searching = term.length >= 2 && !response;
@@ -197,7 +241,12 @@ export function GameAssociationPicker({ game, onClose, onSaved, onPick, associat
   return <>
     <GameWorkspace game={game} title={t("Correct association")} className="game-workspace-association" entryKey="association">
       <div className="game-association" aria-busy={saving || searching || undefined}>
-        {platform ? <p className="game-association-platform">{platformTitle ?? platform.toUpperCase()}</p> :
+        {chooser && lookup ? <div className="game-association-console">
+          <PreferenceDropdown id="association-console" label={t("Console")} selected={lookup} options={consoles}
+            open={consoleOpen} focused={!edit && focus === "console"} optionFocus={consoleFocus}
+            onOpen={() => consoleOpen ? setConsoleOpen(false) : openConsoles()} onFocus={() => setSelected("console")}
+            onFocusOption={setConsoleFocus} onSelect={chooseConsole} onDismiss={() => setConsoleOpen(false)} />
+        </div> : platform ? <p className="game-association-platform">{platformTitle ?? platform.toUpperCase()}</p> :
           <FilterRibbon appearance="text" items={allowedSources} value={source} label={t("Source")} onSelect={changeSource} buttons={["lb", "rb"]} showAll />}
         <div className="game-association-search">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">

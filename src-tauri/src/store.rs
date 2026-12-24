@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,12 @@ pub struct GameMeta {
     pub association: Option<GameAssociation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// «Sort as» (Steam's name for it): alphabetical order uses it instead of the title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort_as: Option<String>,
+    /// The player's own note for the game («Tag»), shown over its cover in the Library.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_tag: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub emulation_graphics: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,12 +224,25 @@ pub struct Accounts {
     pub steam_signed_in: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steam_account_id: Option<u64>,
+    /// Changes on relink, not when the same player's session expires.
+    pub steam_revision: u32,
+    /// Signed in by the QR approval: the web session has no refresh cookie of Steam's and is
+    /// renewed from the download session, so the two can only end together, with Sign out.
+    /// Absent in profiles signed in on Steam's page, which keep Steam's own refresh.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub steam_qr: bool,
+    /// Paired with the catalog, including after a partial profile restore.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) steam_catalog_tag: Option<[u8; 16]>,
     /// Legacy Web API token, retained for loading old profiles.
     #[serde(with = "secret")]
     pub steam_token: String,
     /// Microsoft refresh token for Xbox Live; rotated on every use.
     #[serde(with = "secret")]
     pub xbox_refresh: String,
+    /// Which sign-in the refresh token belongs to: 0 Aster's own registration (profiles from before 1.1.1),
+    /// 1 the one Microsoft lists the account's purchases for.
+    pub xbox_client: u8,
     pub xbox_gamertag: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub stremio_session: String,
@@ -232,6 +253,11 @@ pub struct Accounts {
     pub external_store_links: HashMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gog_galaxy_account: Option<String>,
+    /// The Ubisoft account's session (JSON, sealed on disk) from Aster's own sign-in, for the
+    /// games Aster installs itself (ubisoft_direct/). Apart from external_store_sessions, so the
+    /// library linked from Ubisoft Connect or Playnite keeps syncing as before.
+    #[serde(with = "secret", default, skip_serializing_if = "String::is_empty")]
+    pub ubisoft_session: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub amazon_linked: bool,
     /// Epic through the Legendary client in earlier versions; Epic now signs in with
@@ -259,6 +285,7 @@ impl Accounts {
             "amazon" => self.amazon_linked,
             "ea" => self.linked_catalogs.contains(crate::ea_library::LINKED) || self.linked_catalogs.contains("ea"),
             "gog" if self.gog_galaxy_account.is_some() => true,
+            "ubisoft" if !self.ubisoft_session.is_empty() => true,
             _ => self.linked_catalogs.contains(provider) || self.external_store_sessions.contains_key(provider),
         }
     }
@@ -315,6 +342,9 @@ pub struct Cache {
     pub details: HashMap<u32, serde_json::Value>,
     /// Last good answer from each store account, used when it can't be reached.
     pub owned_steam: Vec<crate::accounts::OwnedSteam>,
+    pub steam_revision: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) steam_catalog_tag: Option<[u8; 16]>,
     pub owned_xbox: Vec<crate::accounts::XboxTitle>,
     pub owned_external: HashMap<String, Vec<Game>>,
     /// Install folder sizes for stores that don't report one, by install folder.
@@ -348,9 +378,12 @@ const CACHE_FILE: &str = "cache.json";
 
 impl AppState {
     pub fn load(dir: PathBuf) -> Self {
+        let user: UserData = read_json(&dir.join(USER_FILE));
+        let mut cache: Cache = read_json(&dir.join(CACHE_FILE));
+        crate::accounts::reconcile_steam_catalog(&mut cache, &user.accounts);
         let state = AppState {
-            user: Mutex::new(read_json(&dir.join(USER_FILE))),
-            cache: Mutex::new(read_json(&dir.join(CACHE_FILE))),
+            user: Mutex::new(user),
+            cache: Mutex::new(cache),
             removed_custom_media: Mutex::new(HashSet::new()),
             running: Mutex::new(Vec::new()),
             app_choices: Mutex::new(Vec::new()),
@@ -397,9 +430,57 @@ impl AppState {
             .map_err(|_| "Could not save changes".into())
     }
 
+    /// Several saves close together become one: the file grows with the library (15 MB for a thousand games), and
+    /// every page read in the background used to write it whole while everything else waited for the cache.
     pub fn save_cache(&self, cache: &Cache) {
-        write_json(&self.dir.join(CACHE_FILE), cache);
+        if CACHE_WRITER.load(Ordering::Acquire) { CACHE_CHANGED.store(true, Ordering::Release); }
+        else { write_json(&self.dir.join(CACHE_FILE), cache); }
     }
+
+    /// Writes what is still waiting. The cache is held only while it is read, not while the disk writes.
+    fn flush_cache(&self, patience: Duration) {
+        let _one = CACHE_WRITE.lock().unwrap_or_else(|error| error.into_inner());
+        if !CACHE_CHANGED.load(Ordering::Acquire) { return; }
+        let asked = Instant::now();
+        let bytes = loop {
+            match self.cache.try_lock() {
+                Ok(cache) => {
+                    CACHE_CHANGED.store(false, Ordering::Release);
+                    break serde_json::to_vec(&*cache);
+                }
+                Err(std::sync::TryLockError::Poisoned(cache)) => {
+                    CACHE_CHANGED.store(false, Ordering::Release);
+                    break serde_json::to_vec(&**cache.get_ref());
+                }
+                Err(std::sync::TryLockError::WouldBlock) if asked.elapsed() < patience => std::thread::sleep(Duration::from_millis(5)),
+                Err(std::sync::TryLockError::WouldBlock) => return,
+            }
+        };
+        if let Ok(bytes) = bytes { write_bytes(&self.dir.join(CACHE_FILE), &bytes); }
+    }
+}
+
+static CACHE_WRITER: AtomicBool = AtomicBool::new(false);
+static CACHE_CHANGED: AtomicBool = AtomicBool::new(false);
+static CACHE_WRITE: Mutex<()> = Mutex::new(());
+const CACHE_WRITE_EVERY: Duration = Duration::from_secs(5);
+
+/// From here on the cache is written at most every few seconds, by a thread of its own.
+pub fn write_cache_in_background(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let app = app.clone();
+    let started = std::thread::Builder::new().name("cache-writer".into()).spawn(move || loop {
+        std::thread::sleep(CACHE_WRITE_EVERY);
+        app.state::<AppState>().flush_cache(CACHE_WRITE_EVERY);
+    });
+    CACHE_WRITER.store(started.is_ok(), Ordering::Release);
+}
+
+/// Aster is closing: what waits is written now, and later saves go straight to the disk.
+pub fn finish_cache(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    CACHE_WRITER.store(false, Ordering::Release);
+    if let Some(state) = app.try_state::<AppState>() { state.flush_cache(Duration::from_secs(2)); }
 }
 
 /// Account tokens in `user.json`, encrypted with DPAPI for the signed-in Windows user, so a
@@ -621,7 +702,7 @@ mod tests {
         let preferences = fresh.settings.aster.unwrap();
         for key in ["accent", "theme", "weatherCity", "newsTopics", "newsFeeds", "emulation",
             "installFolder", "musicFolder", "musicMixChannels", "musicEqualizer", "gameMedia",
-            "gameDualSenseAsXbox", "gamingStartupProcesses", "cinemaDownloadFolder", "homeMedia"] {
+            "gameDualSenseAsXbox", "gameXboxPadType", "gamingStartupProcesses", "cinemaDownloadFolder", "homeMedia"] {
             assert!(preferences.get(key).is_none(), "Unexpected first-run field {key}");
         }
         assert_eq!(preferences["cinemaEngine"]["cacheSeconds"], 120);
@@ -665,12 +746,15 @@ mod tests {
 
 /// Writes through a temp file so a crash mid-write never truncates the original.
 pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) {
-    let Ok(bytes) = serde_json::to_vec(value) else { return };
+    if let Ok(bytes) = serde_json::to_vec(value) { write_bytes(path, &bytes); }
+}
+
+fn write_bytes(path: &Path, bytes: &[u8]) {
     let tmp = path.with_extension("json.tmp");
     // Flushed to the disk before it takes the original's place: a power cut must not leave an empty file.
     let written = fs::File::create(&tmp).and_then(|mut file| {
         use std::io::Write;
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         // The large cache can be rebuilt and is written often; settings can't.
         if bytes.len() < 1024 * 1024 { file.sync_all() } else { Ok(()) }
     });

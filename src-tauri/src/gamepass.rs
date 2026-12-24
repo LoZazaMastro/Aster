@@ -21,7 +21,7 @@ const BATCH: usize = 20;
 /// The catalog changes a few times a month.
 pub const FRESH_SECS: i64 = 24 * 3600;
 /// Bumped when a cached catalog lacks something newer code reads (tags, genres).
-pub const FORMAT: u32 = 9;
+pub const FORMAT: u32 = 10;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -188,6 +188,52 @@ pub(crate) fn for_pc(package: &Value) -> bool {
     platforms.is_none_or(|list| list.is_empty() || list.iter().any(|d| d.get("PlatformName").and_then(Value::as_str) != Some("Windows.Xbox")))
 }
 
+pub(crate) fn stub_app(id: &str) -> bool {
+    id.eq_ignore_ascii_case("GDKStubGame")
+}
+
+// A GDK stub registers a shortcut for the publisher's launcher. Its MSIXVC size
+// and family are real, but neither proves that the game itself is installed.
+fn stub_package(package: &Value) -> bool {
+    package["Applications"].as_array().is_some_and(|apps| {
+        !apps.is_empty() && apps.iter().all(|app| app["ApplicationId"].as_str().is_some_and(stub_app))
+    })
+}
+
+fn needs_launcher(p: &Value) -> bool {
+    let packages = all_packages(p);
+    if packages.is_empty() {
+        return p.pointer("/DisplaySkuAvailabilities/0/Sku/Properties/BundledSkus")
+            .and_then(Value::as_array).is_none_or(Vec::is_empty);
+    }
+    let mut pc = packages.into_iter().filter(|pkg| for_pc(pkg)).peekable();
+    pc.peek().is_some() && pc.all(stub_package)
+}
+
+fn mark_external(game: &mut Game, p: &Value) {
+    game.size_bytes = None;
+    game.tags.push("external".into());
+    // Publisher ids distinguish the launcher only after checking for a native PC payload.
+    let provider = match p.pointer("/Properties/PublisherId").and_then(Value::as_str) {
+        Some("10111770") => "ubisoft",
+        Some("10100990") => "ea",
+        Some("10121270") => "battlenet",
+        Some("32536790") => "riot",
+        _ if game.tags.iter().any(|tag| tag == "eaplay") => "ea",
+        _ => return,
+    };
+    game.tags.push(format!("partner:{provider}"));
+}
+
+pub(crate) fn external_entry<'a>(catalog: &'a Catalog, product: &str) -> Option<&'a Game> {
+    catalog.games.iter().find(|g| {
+        g.tags.iter().any(|tag| tag == "external") &&
+        (g.id.strip_prefix(ID_PREFIX).is_some_and(|id| id.eq_ignore_ascii_case(product))
+            || catalog.details.get(&g.id).and_then(|d| d["bundled"].as_array())
+                .is_some_and(|ids| ids.iter().any(|id| id.as_str().is_some_and(|v| v.eq_ignore_ascii_case(product)))))
+    })
+}
+
 fn package_size(p: &Value) -> u64 {
     all_packages(p).into_iter().filter(|x| for_pc(x)).find_map(|x| x.get("MaxDownloadSizeInBytes").and_then(Value::as_u64)).unwrap_or(0)
 }
@@ -216,6 +262,10 @@ fn complete_bundle(game: &mut Game, details: &mut Value, packages: &HashMap<Stri
         details["genres"] = genres;
         if details.get("features").and_then(Value::as_array).is_none_or(Vec::is_empty) {
             details["features"] = json!(features(p));
+        }
+        if needs_launcher(p) && games.iter().filter_map(|id| packages.get(*id)).all(needs_launcher) {
+            mark_external(game, p);
+            return;
         }
     }
     let size: u64 = ids.iter().filter_map(|id| packages.get(id)).map(package_size).sum();
@@ -328,8 +378,8 @@ pub(crate) fn parse(p: &Value, install: &str) -> Option<(Game, Value)> {
     if !packages.is_empty() && !packages.iter().any(|x| for_pc(x)) && bundled.is_empty() {
         return None;
     }
-    if packages.is_empty() && bundled.is_empty() {
-        game.tags.push("external".into());
+    if bundled.is_empty() && needs_launcher(p) {
+        mark_external(&mut game, p);
     }
     let primary = p
         .pointer("/DisplaySkuAvailabilities/0/Sku/Properties/BundledSkus")
@@ -459,6 +509,49 @@ pub fn install_uri() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn product(publisher: &str, packages: Value) -> Value {
+        json!({
+            "ProductId": "9PMB5879J2FW", "ProductKind": "Game",
+            "LocalizedProperties": [{"ProductTitle": "Game"}],
+            "Properties": {"PublisherId": publisher},
+            "DisplaySkuAvailabilities": [{"Sku": {"Properties": {"Packages": packages}}}]
+        })
+    }
+
+    #[test]
+    fn publisher_alone_does_not_override_a_native_game() {
+        let p = product("10111770", json!([{"Applications": [{"ApplicationId":"Game"}]}]));
+        assert!(!needs_launcher(&p));
+        let p = product("10111770", json!([{"Applications": [{"ApplicationId":"GDKStubGame"}, {"ApplicationId":"Game"}]}]));
+        assert!(!needs_launcher(&p));
+        let p = product("10111770", json!([{"PlatformDependencies":[{"PlatformName":"Windows.Xbox"}]}]));
+        assert!(parse(&p, "").is_none());
+    }
+
+    #[test]
+    fn launcher_only_packages_are_never_counted_as_game_downloads() {
+        let child = product("10111770", json!([{"Applications": [{"ApplicationId":"GDKStubGame"}], "MaxDownloadSizeInBytes": 10612736}]));
+        let mut bundle = product("10111770", json!([]));
+        bundle["ProductId"] = json!("9PDNF24PP2V2");
+        bundle["DisplaySkuAvailabilities"][0]["Sku"]["Properties"]["BundledSkus"] = json!([{"BigId":"9PMB5879J2FW"}]);
+        let (mut game, mut details) = parse(&bundle, "").unwrap();
+        complete_bundle(&mut game, &mut details, &HashMap::from([("9PMB5879J2FW".into(), child)]));
+        assert_eq!(game.tags, ["external", "partner:ubisoft"]);
+        assert!(game.size_bytes.is_none() && details.get("items").is_none());
+        let catalog = Catalog { details: HashMap::from([(game.id.clone(), details)]), games: vec![game], ..Default::default() };
+        assert!(external_entry(&catalog, "9PDNF24PP2V2").is_some());
+        assert!(external_entry(&catalog, "9PMB5879J2FW").is_some());
+        assert!(external_entry(&catalog, "9NDF1F263RZ4").is_none());
+    }
+
+    #[test]
+    fn partners_without_a_package_use_their_own_launcher() {
+        for (publisher, tag) in [("10100990", "partner:ea"), ("10121270", "partner:battlenet"), ("32536790", "partner:riot")] {
+            let (game, _) = parse(&product(publisher, json!([])), "").unwrap();
+            assert_eq!(game.tags, ["external", tag]);
+        }
+    }
 
     #[test]
     fn finds_the_catalog_page_of_an_installed_package() {

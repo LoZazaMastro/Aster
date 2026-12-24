@@ -1,3 +1,4 @@
+import { conversionEnd, directDuration, directSeekable } from "../cinemaDuration";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CinemaBitmapCaptions } from "./CinemaBitmapCaptions";
 import { CinemaTextCaptions } from "./CinemaTextCaptions";
@@ -317,7 +318,13 @@ function NativePlayback({ data, active, onClose, onProgress, nextEpisode, seekSe
         setSourceAudio(Array.isArray(tracks) ? tracks : tracks.audio);
         if (!Array.isArray(tracks)) {
           setSourceSubtitles(tracks.subtitles);
-          if (tracks.duration && Number.isFinite(tracks.duration) && tracks.duration > 0 && !playingDuration.current) {
+          if (tracks.duration && Number.isFinite(tracks.duration) && tracks.duration > 0) {
+            // A slow probe can arrive after the browser reported a short conversion.
+            probedDuration.current = tracks.duration;
+            if (conversionAtRef.current != null && playingDuration.current &&
+                conversionEnd(playingDuration.current, tracks.duration, undefined) === "partial") {
+              earlyEnd.current = playingDuration.current;
+            }
             playingDuration.current = tracks.duration;
             setDuration(tracks.duration);
           }
@@ -327,6 +334,12 @@ function NativePlayback({ data, active, onClose, onProgress, nextEpisode, seekSe
     return () => { present = false; };
   }, [shouldProbe, data.torrentJobId, data.url]);
   const playingDuration = useRef<number | undefined>(undefined);
+  /* Andrea, 19 Dec: a stream whose conversion stopped early (the file still arriving) left the bar on
+     the converted length, 4:26 of a 50-minute video. The length read from the file itself wins, and
+     playback goes on from where the conversion stopped. */
+  const probedDuration = useRef<number | undefined>(undefined);
+  const earlyEnd = useRef<number | undefined>(undefined);
+  const retryAt = useRef<number | undefined>(undefined);
   const offset = conversionAt ?? 0;
   const [ended, setEnded] = useState(false);
   const [elapsed, setElapsed] = useState(data.at);
@@ -399,6 +412,22 @@ function NativePlayback({ data, active, onClose, onProgress, nextEpisode, seekSe
       setWaiting(false);
     }
   };
+  // A stream can land a little before the resume point, or never get there: the film then played under the
+  // opening screen until the time limit called it a failure. Once it has run for a second, it is shown.
+  const runningFrom = useRef<{ attempt: number; time: number } | undefined>(undefined);
+  const showIfRunning = () => {
+    const element = video.current;
+    if (enteredMovie || firstFrame || failed.current || !element || element.paused || element.seeking || element.readyState < 2 || !element.videoWidth) {
+      runningFrom.current = undefined;
+      return;
+    }
+    const from = runningFrom.current;
+    if (!from || from.attempt !== attempt || element.currentTime < from.time) runningFrom.current = { attempt, time: element.currentTime };
+    else if (element.currentTime - from.time >= 1) {
+      api.log("info", "Cinema shown by its running clock");
+      showFrame();
+    }
+  };
   const isCurrentFrame = (element: HTMLVideoElement, time: number) => {
     if (video.current !== element || attempt !== playbackGeneration.current || element.seeking || !element.videoWidth || failed.current) return false;
     const resume = restartAt.current;
@@ -435,7 +464,17 @@ function NativePlayback({ data, active, onClose, onProgress, nextEpisode, seekSe
         encoder: copyVideo ? undefined : mode as CinemaEncoder,
         hdr: metadata && !Array.isArray(metadata) ? metadata.hdr ?? undefined : undefined,
       }, (error) => recoverConversion(error === "cinema-transcode-timeout" ? "timeout" : "decode", error), (length) => {
+        if (!active || attempt !== playbackGeneration.current) return;
         const full = conversionAt + length;
+        const known = probedDuration.current ?? data.durationHint;
+        const outcome = conversionEnd(full, probedDuration.current, data.durationHint, retryAt.current);
+        if (outcome === "stalled") return fail("network");
+        if (outcome === "partial" && known) {
+          earlyEnd.current = full;
+          api.log("info", `Cinema conversion stopped early (${Math.round(full)} of ${Math.round(known)} s)`);
+          return;
+        }
+        earlyEnd.current = undefined;
         playingDuration.current = full;
         setDuration(full);
       });
@@ -702,7 +741,9 @@ function NativePlayback({ data, active, onClose, onProgress, nextEpisode, seekSe
     drawing.drawImage(element, 0, 0);
     setPreservingFrame(true);
   };
-  const startConversion = (time: number) => {
+  const startConversion = (time: number, continuing = false) => {
+    retryAt.current = continuing ? time : undefined;
+    earlyEnd.current = undefined;
     holdFrame();
     window.clearTimeout(seekTimer.current);
     seekTimer.current = undefined;
@@ -748,9 +789,9 @@ function NativePlayback({ data, active, onClose, onProgress, nextEpisode, seekSe
   const seekTo = (time: number) => {
     const el = video.current;
     if (!el || !Number.isFinite(time)) return;
-    const end = conversionAt == null ? el.duration : playingDuration.current ?? data.durationHint;
-    if (conversionAt == null && !Number.isFinite(end)) return;
+    const end = conversionAt == null ? probedDuration.current ?? directDuration(el.duration) : playingDuration.current ?? data.durationHint;
     const target = Math.max(0, Math.min(time, end ?? time));
+    if (conversionAt == null && !directSeekable(el, target)) return;
     showControls();
     if (enteredMovie) setOpeningGone(true);
     holdFrame();
@@ -885,10 +926,10 @@ function NativePlayback({ data, active, onClose, onProgress, nextEpisode, seekSe
   };
   const updateDuration = () => {
     if (conversionAt != null) return;
-    const end = video.current?.duration;
-    if (!end || !Number.isFinite(end)) return;
-    playingDuration.current = end;
-    setDuration(end);
+    const total = probedDuration.current ?? directDuration(video.current?.duration, data.durationHint);
+    if (!total) return;
+    playingDuration.current = total;
+    setDuration(total);
   };
   const playLabel = ended && nextEpisode ? t("Next episode") : t(playing ? "Pause" : "Resume");
 
@@ -906,7 +947,11 @@ function NativePlayback({ data, active, onClose, onProgress, nextEpisode, seekSe
     <video key={attempt} className="aster-native-video" src={conversionAt == null ? data.url : undefined} data-transcoded={conversionAt != null || undefined} style={captionStyle} ref={video} playsInline autoPlay={!keepAudioPaused.current} preload="auto"
       onLoadedMetadata={() => {
         const end = video.current?.duration ?? 0;
-        if (conversionAt == null && restartAt.current > 0 && restartAt.current < end) seekTo(restartAt.current);
+        // The first-frame gate must not wait for a resume position outside
+        // the stream's seekable window. No seeked event is guaranteed there.
+        if (conversionAt == null && video.current && restartAt.current > 0 &&
+            !directSeekable(video.current, restartAt.current)) restartAt.current = 0;
+        if (conversionAt == null && restartAt.current > 0 && (!Number.isFinite(end) || restartAt.current < end)) seekTo(restartAt.current);
         else setElapsed(previewTime.current ?? offset);
         if (video.current) {
           video.current.volume = volume;
@@ -925,7 +970,12 @@ function NativePlayback({ data, active, onClose, onProgress, nextEpisode, seekSe
       onWaiting={() => { if (!video.current?.paused) setWaiting(true); }}
       onPlay={() => { keepAudioPaused.current = false; setPlaying(true); setEnded(false); }}
       onPause={() => { setWaiting(false); setPlaying(false); saveProgress(); }} onSeeked={(event) => {
-        if (seekTimer.current != null || previewTime.current != null && Math.abs(offset + event.currentTarget.currentTime - previewTime.current) > .3) return;
+        const el = event.currentTarget;
+        if (seekTimer.current != null || el.seeking) return;
+        if (previewTime.current != null && Math.abs(offset + el.currentTime - previewTime.current) > .3) {
+          if (conversionAt != null || Number.isFinite(el.duration)) return;
+          setElapsed(el.currentTime);
+        }
         previewTime.current = null;
         setPreservingFrame(false);
         saveProgress();
@@ -946,7 +996,11 @@ function NativePlayback({ data, active, onClose, onProgress, nextEpisode, seekSe
         if (conversionAtRef.current != null) recoverConversion(problem, detail);
         else fail(problem, detail);
       }}
-      onTimeUpdate={updatingTime} onEnded={() => { saveProgress(); setWaiting(false); setEnded(true); setPlaying(false); }}>
+      onTimeUpdate={() => { showIfRunning(); updatingTime(); }} onEnded={() => {
+        const reached = offset + (video.current?.currentTime ?? 0);
+        if (conversionAt != null && earlyEnd.current != null && reached >= earlyEnd.current - 2) return startConversion(earlyEnd.current, true);
+        saveProgress(); setWaiting(false); setEnded(true); setPlaying(false);
+      }}>
       {caption && !caption.embedded && captionUrl && <track ref={externalCaption} data-external-subtitle key={captionUrl} kind="subtitles" src={captionUrl} srcLang={caption.lang} />}
     </video>
     {enteredMovie && !failure && <CinemaTextCaptions video={video} position={prefs.position} style={captionStyle}

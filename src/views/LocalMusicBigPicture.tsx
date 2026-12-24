@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { isTauri, toSrc } from "../api";
-import { getMusicArtistBio, listenMusicScan, musicLibrary, musicPlaylists, type LocalPlaylist, type MusicAlbumCover, type MusicScanProgress, type Track } from "../asterApi";
+import { api, isTauri, toSrc } from "../api";
+import { checkMusicLibrary, listenMusicScan, musicLibrary, musicPlaylists, type LocalPlaylist, type MusicAlbumCover, type MusicScanProgress, type Track } from "../asterApi";
 import { albumArtistOf, albumYear, credits, groupAlbums, groupArtists, isLocalImage, isVariousArtists, portraitFor, sortTracksByTitle, trackArtists, trackSearchText, type Album } from "../musicLibrary";
 import { ArtistImagesDialog, artistImageKey, useArtistImages } from "../components/ArtistImages";
 import { AsterIcon } from "../components/AsterIcon";
@@ -11,7 +11,7 @@ import { MusicLibraryFilters, stepMusicLibraryFilter, type MusicLibraryKind } fr
 import { useHints, type Hint } from "../components/Hints";
 import { HomeMediaIcon } from "../components/HomeMediaIcon";
 import { Img } from "../components/Img";
-import { ArtistBackdrop, ArtistHeader } from "../components/MusicArtistPage";
+import { AlbumDescription, ArtistBackdrop, ArtistDescription, ArtistHeader } from "../components/MusicArtistPage";
 import { LoadingStack, SpotifyBackdrop, SpotifyHomeHero } from "../components/SpotifyArtwork";
 import { MusicShelfArt, MusicShelfSection, MusicShelfTile } from "../components/MusicShelf";
 import { InlineKeyboard } from "../components/InlineKeyboard";
@@ -28,7 +28,10 @@ import { topActionScroll, useGridColumns, useScrollFocus } from "../hooks";
 import { locale, t } from "../i18n";
 import { useScreenEntry, useSettled } from "../motion";
 import { Layer, useInput } from "../input";
-import { openLocalMusicStage, restoreLastPlayedTrack, startTrack, useMusic } from "../music";
+import { openLocalMusicStage, restoreLastPlayedTrack, showStageIfWanted, startTrack as startQueued, useMusic } from "../music";
+
+/** A track started from this page: it plays, and Now playing opens when the player asked for that. */
+const startTrack: typeof startQueued = (...order) => { startQueued(...order); showStageIfWanted("local"); };
 import { musicTimeLabel as timeLabel } from "../musicPlayer";
 import { useAlbumArtwork } from "../nowPlaying";
 import { useStore } from "../store";
@@ -46,6 +49,7 @@ type Command = { id: string; label: string; detail?: string; value?: ReactNode; 
 type Group = { heading?: string; layout?: "shelf" | "grid" | "actions"; rows: Command[]; loadMore?: () => void };
 type Shelf = "albums" | "artists" | "tracks";
 type Direction = "l" | "r" | "u" | "d";
+const NO_PLAYLISTS = ["playlists"] as const;
 type CollectionOrigin = { tab: MusicTab; id: string; artist: string; album: string; playlist: string; section: MusicLibraryKind; scroll: number; limit: number };
 
 const batch = 100;
@@ -165,22 +169,10 @@ function localShelfTileId(target: EventTarget | null) {
   return target instanceof Element ? target.closest<HTMLElement>("[data-local-music-home-tile]")?.dataset.localMusicHomeTile : undefined;
 }
 
-function ArtistDescription({ artist, tracks }: { artist: string; tracks: readonly Track[] }) {
-  const [bio, setBio] = useState<{ artist: string; language: string; mbid?: string; result: Awaited<ReturnType<typeof getMusicArtistBio>> }>();
+function LocalArtistDescription({ artist, tracks }: { artist: string; tracks: readonly Track[] }) {
   const identifiers = useMemo(() => new Set(tracks.filter(item => trackArtists(item).length === 1).map(({ artistMbid }) => artistMbid?.trim().toLowerCase()).filter(Boolean)), [tracks]);
   const mbid = identifiers.size === 1 ? identifiers.values().next().value : undefined;
-
-  const language = locale();
-  useEffect(() => {
-
-    let current = true;
-    void getMusicArtistBio(artist, language, mbid).then((result) => { if (current) setBio({ artist, language, mbid, result }); }, () => {});
-    return () => { current = false; };
-  }, [artist, language, mbid]);
-  const summary = bio?.artist === artist && bio.language === language && bio.mbid === mbid ? bio.result : null;
-  return <div className="music-bp-artist-bio" data-expanded={Boolean(summary?.description)}>
-    <div>{summary?.description && <blockquote className="music-bp-artist-description" cite={summary.source} lang={summary.language}>{summary.description}</blockquote>}</div>
-  </div>;
+  return <ArtistDescription artist={artist} mbid={mbid} />;
 }
 
 /** Album artist line; compilations read "Various Artists" in the interface language. */
@@ -190,7 +182,7 @@ function CollectionHeader({ title, track, album, cover, portrait, artistTracks, 
   title: string; track?: Track; album: boolean; cover?: string | null; portrait: boolean; artistTracks: readonly Track[]; children: ReactNode;
 }) {
   if (!album) return <ArtistHeader title={title} hasImage={portrait}>
-    <ArtistDescription key={title} artist={title} tracks={artistTracks} />{children}
+    <LocalArtistDescription key={title} artist={title} tracks={artistTracks} />{children}
   </ArtistHeader>;
   const detail = [albumArtistLabel(track), track?.year].filter(Boolean).join(" · ");
   return <header className="music-bp-collection music-bp-album">
@@ -198,13 +190,18 @@ function CollectionHeader({ title, track, album, cover, portrait, artistTracks, 
     <div className="music-bp-collection-copy">
       <h2>{title}</h2>
       {detail && <p>{detail}</p>}
+      {track && !track.compilation && (track.albumArtist || track.artist) && <AlbumDescription key={title} album={title} artist={track.albumArtist || track.artist} />}
       {children}
     </div>
   </header>;
 }
 
-type MusicScanSnapshot = { tracks: Track[]; loading: boolean; failed: boolean; progress?: MusicScanProgress };
+/** `checking`: the saved library is on screen and its folder is being listed again behind it. */
+type MusicScanSnapshot = { tracks: Track[]; loading: boolean; failed: boolean; checking?: boolean; progress?: MusicScanProgress };
 const emptyScan: MusicScanSnapshot = { tracks: [], loading: false, failed: false };
+// The check of a folder still running, by folder: leaving the tab and coming back joins it instead of
+// asking for a second one, and receives what it finds.
+const folderChecks = new Map<string, { id: string; found: Promise<Track[] | null> }>();
 const warmScanMs = 30_000;
 // How long the first opening of the Home waits for the hero's picture before coming in without it.
 const revealLimit = 1_200;
@@ -218,6 +215,8 @@ function startMusicScan(path: string, autoImages: boolean, force: boolean) {
     listeners.forEach(callback => callback(snapshot));
   };
   const scanId = crypto.randomUUID();
+  let checkId: string | undefined;
+  const asked = performance.now();
   const incoming = new Map<string, ArtistPortrait>();
   let disposers: Array<(() => void) | undefined> = [];
   let artistTracks: Map<string, Set<number>> | undefined;
@@ -271,7 +270,7 @@ function startMusicScan(path: string, autoImages: boolean, force: boolean) {
     })).catch(() => undefined) : Promise.resolve(undefined);
   const watch = isTauri ? import("@tauri-apps/api/event").then(({ listen }) =>
     listen<ArtistPortrait>("aster:music-portrait", ({ payload }) => {
-      if (!current || (payload?.scanId && payload.scanId !== scanId) || typeof payload?.artist !== "string"
+      if (!current || (payload?.scanId && payload.scanId !== scanId && payload.scanId !== checkId) || typeof payload?.artist !== "string"
         || (!payload.portrait && !payload.background)) return;
       const key = artistKey(payload.artist);
       if (!key || (artistTracks && !artistTracks.has(key))) return;
@@ -282,15 +281,9 @@ function startMusicScan(path: string, autoImages: boolean, force: boolean) {
       flushChanges();
     })).catch(() => undefined) : Promise.resolve(undefined);
   const report = listenMusicScan((progress) => {
-    if (current && progress.scanId === scanId) publish({ progress });
+    if (current && (progress.scanId === scanId || progress.scanId === checkId)) publish({ progress });
   }).catch(() => undefined);
-  void Promise.all([watch, covers, report]).then((subscriptions) => {
-    if (!current) { subscriptions.forEach((dispose) => dispose?.()); return undefined; }
-    disposers = subscriptions;
-    // Opening the tab reads the saved library; only a retry the user asked for scans the folder again.
-    return musicLibrary(path, autoImages || force, scanId, force, force);
-  }).then((items) => {
-    if (!current || !items) return;
+  const show = (items: Track[]) => {
     const displayed = items.map(displayMusicTrack);
     artistTracks = new Map();
     albumTracks = new Map();
@@ -305,8 +298,49 @@ function startMusicScan(path: string, autoImages: boolean, force: boolean) {
         albumTracks.get(item.albumId)!.add(index);
       }
     }
-    const catalog = displayed.map(applyPortrait);
-    publish({ tracks: catalog });
+    changedTracks.clear();
+    publish({ tracks: displayed.map(applyPortrait) });
+  };
+  // Issue #24: the saved library is shown first; only then is the folder listed again, behind it, and only
+  // what changed is read. A folder that is slow or does not answer leaves on screen what was saved.
+  const checkFolder = async () => {
+    let check = folderChecks.get(path);
+    if (!check) {
+      const id = crypto.randomUUID();
+      const found = checkMusicLibrary(path, id).finally(() => { if (folderChecks.get(path)?.id === id) folderChecks.delete(path); });
+      folderChecks.set(path, check = { id, found });
+    }
+    checkId = check.id;
+    const lookingForPictures = () => snapshot.progress?.phase.startsWith("portraits");
+    publish({ checking: true, ...(lookingForPictures() ? {} : { progress: undefined }) });
+    const began = performance.now();
+    try {
+      const fresh = await check.found;
+      if (!current) return;
+      if (fresh) show(fresh);
+      void api.log("info", `music: background check answered in ${Math.round(performance.now() - began)} ms, ${fresh ? `${fresh.length} tracks now shown` : "nothing to change on screen"}`);
+    } catch {
+      if (current) void api.log("warn", `music: background check did not finish after ${Math.round(performance.now() - began)} ms, the saved library stays on screen`);
+    } finally {
+      // What may still follow is the search for the pictures of new artists, which says so itself.
+      if (current) publish({ checking: false, ...(lookingForPictures() ? {} : { progress: undefined }) });
+    }
+  };
+  void Promise.all([watch, covers, report]).then((subscriptions) => {
+    if (!current) { subscriptions.forEach((dispose) => dispose?.()); return undefined; }
+    disposers = subscriptions;
+    // Opening the tab reads the saved library; only a retry the user asked for scans the folder again.
+    // The artists' pictures come with a real reading of the folder (Aster decides that), or with a retry.
+    return musicLibrary(path, force, scanId, force, force);
+  }).then((items) => {
+    if (!current || !items) return;
+    const answered = performance.now();
+    show(items);
+    publish({ loading: false });
+    if (!isTauri) return;
+    requestAnimationFrame(() => void api.log("info", `music: first render, ${items.length} tracks, library answered in ${Math.round(answered - asked)} ms, on screen ${Math.round(performance.now() - answered)} ms later`));
+    // A reading the user asked for has just listed the folder itself.
+    if (!force) void checkFolder();
   }, () => { if (current) { publish({ failed: true, progress: undefined }); } })
     .finally(() => { if (current) publish({ loading: false }); });
   const dispose = () => { current = false; cancelAnimationFrame(portraitFrame); disposers.forEach((unlisten) => unlisten?.()); };
@@ -368,10 +402,10 @@ export function LocalMusicBigPicture({ active, selectedFolderId, setHomeWaiting 
   const folder = folders.find((entry) => entry.id === selectedFolderId)
     ?? folders.find((entry) => entry.path === prefs?.musicFolder) ?? folders[0];
   const path = folder?.path;
-  const autoImages = prefs?.artistImageSearch !== false;
+  const autoImages = true;
   const language = locale();
   const hasFolders = folders.length > 0;
-  const [{ tracks, loading, failed: loadError, progress: scanProgress }, setScan] = useState<MusicScanSnapshot>(() => ({ ...emptyScan, loading: Boolean(path) }));
+  const [{ tracks, loading, failed: loadError, checking = false, progress: scanProgress }, setScan] = useState<MusicScanSnapshot>(() => ({ ...emptyScan, loading: Boolean(path) }));
   const forceLookup = useRef(false);
   const readCachedArtwork = useRef(false);
   const [scanAttempt, setScanAttempt] = useState(0);
@@ -469,7 +503,8 @@ export function LocalMusicBigPicture({ active, selectedFolderId, setHomeWaiting 
   const selectedAlbum = albums.find(([id]) => id === albumId)?.[1];
   const collectionName = artist || selectedAlbum?.[0]?.album || selectedPlaylist?.title || "";
   const libraryRoot = tab === "library" && !collectionName;
-  useScreenEntry(JSON.stringify([tab, artist, albumId, playlistId, libraryRoot ? librarySection : null]), content);
+  const pageKey = JSON.stringify([tab, artist, albumId, playlistId, libraryRoot ? librarySection : null]);
+  useScreenEntry(pageKey, content);
   const collectionType = collectionName ? artist ? "artist" : selectedPlaylist ? "playlist" : "album" : undefined;
   const collectionTracks = selectedAlbum ?? selectedPlaylist?.tracks;
   const collectionTrack = collectionTracks?.find((item) => item.cover) ?? collectionTracks?.[0];
@@ -482,9 +517,11 @@ export function LocalMusicBigPicture({ active, selectedFolderId, setHomeWaiting 
   const artistAlbums = useMemo(() => artist ? albums.filter(([, entries]) =>
     entries.some((entry) => trackArtists(entry).includes(artist) || credits(entry.albumArtist).includes(artist))) : [], [albums, artist]);
   const artistImages = artist ? customImages[artistImageKey(artist)] : undefined;
-  const artistPortrait = artist ? artistImages?.background ?? artistImages?.portrait ??
+  // Andrea, 19 Dec: a portrait chosen for the artist never covers a background the artist already has;
+  // backgrounds first (chosen, then found), portraits only without one.
+  const artistPortrait = artist ? artistImages?.background ??
     library.find(item => item.artistBackgrounds?.[artist])?.artistBackgrounds?.[artist] ??
-    library.map(item => portraitFor(item, artist)).find(Boolean) : undefined;
+    artistImages?.portrait ?? library.map(item => portraitFor(item, artist)).find(Boolean) : undefined;
   const { searched, foundAlbums, foundArtists } = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase(locale());
     const matches = (...values: (string | number | null | undefined)[]) =>
@@ -553,9 +590,9 @@ export function LocalMusicBigPicture({ active, selectedFolderId, setHomeWaiting 
 
   const playActions = (items: Track[]): Command[] => [
     { id: "play-collection", label: t("Play all"), icon: <MusicTransportIcon name="play" />,
-      run: () => { useMusic.setState({ shuffle: false }); startTrack(items, 0); } },
+      run: () => { useMusic.setState({ shuffle: false }); startTrack(items, 0, true, true); } },
     { id: "shuffle-collection", label: t("Shuffle play"), icon: <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M3 7h3c5 0 6 10 11 10h3m-3-3 3 3-3 3M3 17h3c5 0 6-10 11-10h3m-3-3 3 3-3 3" /></svg>,
-      run: () => { useMusic.setState({ shuffle: true }); startTrack(items, Math.floor(Math.random() * items.length)); } },
+      run: () => { useMusic.setState({ shuffle: true }); startTrack(items, Math.floor(Math.random() * items.length), true, true); } },
   ];
   const openCollection = useCallback((kind: "artist" | "album" | "playlist", id: string, returnId: string) => {
     collectionReturn.current.push({ tab, id: returnId, artist, album: albumId, playlist: playlistId, section: librarySection,
@@ -751,14 +788,14 @@ export function LocalMusicBigPicture({ active, selectedFolderId, setHomeWaiting 
   }, [focused?.id, limit, pagedTracks]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rowPage = tab === "home" || tab === "search";
-  useScrollFocus(content, `${tab}:${focused?.id}`, { enabled: !rowPage });
+  useScrollFocus(content, `${tab}:${focused?.id}`, { enabled: !rowPage, retarget: true, page: pageKey });
   // The Home and Search move between their rows exactly as the Spotify Home does.
   useRowScroll(content, `${tab}:${focused?.id}`, rowPage && interactive && !collectionName && homeReady,
-    tab === "home" ? ".spotify-section button:not(:disabled)" : ".music-bp-group button:not(:disabled)", restoredSearchScroll);
+    tab === "home" ? ".spotify-section button:not(:disabled)" : ".music-bp-group button:not(:disabled)", pageKey, restoredSearchScroll);
 
   useInput((action, repeatPress) => {
     if (libraryRoot && (action === "lt" || action === "rt")) {
-      if (!repeatPress) changeLibraryFilter(stepMusicLibraryFilter(librarySection, action === "lt" ? -1 : 1));
+      if (!repeatPress) changeLibraryFilter(stepMusicLibraryFilter(librarySection, action === "lt" ? -1 : 1, NO_PLAYLISTS));
       return;
     }
     if (!collectionName && (action === "lb" || action === "rb")) {
@@ -913,8 +950,10 @@ export function LocalMusicBigPicture({ active, selectedFolderId, setHomeWaiting 
   useEffect(() => {
     if (revealed && !scanShown) setShowHomeScan(true);
   }, [revealed, scanShown]);
+  // The folder listed again behind the library, and the pictures of the artists it found new.
+  const checkShown = checking || !!scanProgress?.phase.startsWith("portraits");
   return <>
-    {editImages && artist && <ArtistImagesDialog key={artist} artist={artist} googlePortraits onClose={() => setEditImages(false)} />}
+    {editImages && artist && <ArtistImagesDialog key={artist} artist={artist} onClose={() => setEditImages(false)} />}
     {feature && !collectionName && <LocalHomeBackdrop image={usingFallback ? undefined : preparedHero?.image}
       itemKey={landingKey} portrait={heroItem?.portrait} waiting={homeHero && !usingFallback && !!heroImage && !preparedHero} visible={homeHero} />}
     {collectionType === "artist" && <ArtistBackdrop sources={[artistPortrait]} viewport={content} />}
@@ -933,7 +972,7 @@ export function LocalMusicBigPicture({ active, selectedFolderId, setHomeWaiting 
       } : undefined}>
       {!collectionName && <SectionRibbon active={interactive} items={tabs.map(({ id, label }) => ({ id, label: t(label) }))} value={tab} label={t("Music tabs")}
         idPrefix={tabsId} controls={panelId} onSelect={changeTab} showAll preserveSpace={!libraryRoot} />}
-      {libraryRoot && <MusicLibraryFilters value={librarySection} onSelect={changeLibraryFilter} />}
+      {libraryRoot && <MusicLibraryFilters value={librarySection} onSelect={changeLibraryFilter} hidden={NO_PLAYLISTS} />}
       {feature && !collectionName && <LocalHomeHero item={heroItem}
         reserveSpace={!!heroItem} visible={homeHero} />}
       <SetupScroll className={feature ? "music-provider-scroll spotify-browse-scroll music-provider-page-scroll" : "music-bp-scroll"}
@@ -951,7 +990,7 @@ export function LocalMusicBigPicture({ active, selectedFolderId, setHomeWaiting 
           {emptyPlaylists && (playlistIndex?.folder === path ? <p className="music-bp-status" role="status">
             {t(playlistIndex.failed ? "Could not read local playlists" : "No local playlists")}
           </p> : <AsterLoader />)}
-          {(!feature || showHomeScan) && path && scanShown && !loadError && !collectionName && <MusicScanStatus progress={scanProgress} waiting={loading} />}
+          {(!feature || showHomeScan) && path && (scanShown || checkShown) && !loadError && !collectionName && <MusicScanStatus progress={scanProgress} waiting={loading || checking} />}
           {feature && (revealed || tracks.length > 0) && <LoadingStack loaded placeholder={null} inert={!revealed} className={revealed ? "music-bp-home-rows" : "music-bp-home-rows is-waiting"}>{homeGroups.map((group, i) => {
             const selection = group.rows.some(({ id }) => id === focused?.id) ? focused?.id : undefined;
             return group.layout === "shelf" ? <LocalMusicShelf key={group.heading ?? i} group={group} focus={selection} /> : groupSection(group, i);

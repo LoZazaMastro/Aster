@@ -43,6 +43,9 @@ export interface Game {
   art: Art;
   customCover?: boolean;
   steamAppId?: number | null;
+  steamFamilyCopies?: number;
+  steamFamilyPoolSize?: number;
+  steamLicenseRevoked?: boolean;
   catalogEditionId?: number;
   playtimeMinutes: number;
   lastPlayed?: number | null;
@@ -57,7 +60,10 @@ export interface Game {
   achievements?: Achievements | null;
   emulatorAchievements?: "rpcs3" | "shadps4" | "vita3k" | "xenia";
   emulationPlatform?: string | null;
+  emulationProfileId?: string | null;
   emulationAssociationId?: number | null;
+  /** The console of the associated record, when the player picked one of another console than the game's own. */
+  emulationAssociationPlatform?: string | null;
   /** Game Pass collections the game is in: "new", "leaving", "popular", "eaplay". */
   tags?: string[];
   /** Store categories, in the catalog's language. */
@@ -74,6 +80,10 @@ export interface Game {
   site?: string | null;
   /** When it came out ("2025-11-04", "2025-11" or "2025"), where Aster already has it on file. */
   releaseDate?: string | null;
+  /** «Sort as», as in Steam: only alphabetical order reads it, it is never shown as the title. */
+  sortAs?: string | null;
+  /** The player's own one-line note («Tag»), shown over the cover when the game is selected. */
+  userTag?: string | null;
 }
 
 /** Something to add on the Apps tab: an app from the Start menu, or a site. */
@@ -131,8 +141,9 @@ export interface StoreHit {
   currency: string | null;
 }
 
-/** What the install dialog offers for a game Aster installs itself (Epic, GOG, Amazon). */
+/** What the install dialog offers for a library game. */
 export interface StoreInstallOptions {
+  steamLibraries?: { location: string; freeBytes: number | null; isDefault: boolean }[];
   /** The suggested game folder: Aster puts the game in `<store>\<id>` inside it. */
   location: string;
   freeBytes?: number | null;
@@ -155,6 +166,10 @@ export interface StoreInstallChoice {
   location?: string;
   language?: string;
   xboxVolumeId?: string;
+  /** The game's program, picked in its folder after a download whose own wasn't found. */
+  program?: string;
+  /** The store's own client installs it: chosen by the player, or Aster's own install didn't work. */
+  client?: boolean;
 }
 
 export interface XboxInstallVolume {
@@ -165,9 +180,16 @@ export interface XboxInstallVolume {
 }
 
 export interface InstallProgress {
+  /** One-based within a store, excluding the operation already running. */
+  queuePosition?: number;
+  steamControls?: boolean;
+  /** Current eligibility for canceling a live Steam install. Queued requests are checked separately. */
+  steamCancelable?: boolean;
   id: string;
   update?: boolean;
-  updateSource?: "steam" | "epic" | "gog" | "xbox";
+  updateSource?: "steam" | "epic" | "gog" | "ubisoft" | "amazon" | "xbox" | "battlenet" | "ea";
+  /** An update-queue transfer that brings DLC, not the game's update. */
+  content?: "dlc";
   state: "pending" | "client" | "downloading" | "installing" | "paused" | "canceling" | "done" | "canceled" | "error" | "untracked";
   percent: number;
   /** Bytes so far and in all; 0 until Windows knows. */
@@ -177,6 +199,12 @@ export interface InstallProgress {
   speed?: number;
   at?: number;
   error?: string | null;
+  /** Stable code of `error` (src-tauri/src/failure.rs), e.g. "steam.license_revoked". Decide on this, never on the words. */
+  errorCode?: string;
+  /** What the store is doing within `state` when it says more: checking files, or waiting to try again. */
+  phase?: "verifying" | "retrying";
+  /** While "retrying": when the next try starts (Unix ms), for the countdown. */
+  retryAt?: number;
 }
 
 export interface CustomGameLocation {
@@ -223,8 +251,10 @@ export interface Suggestion {
 }
 
 export interface AccountsStatus {
-  steam: { user: string | null; connected: boolean; owned: number };
+  steam: { user: string | null; connected: boolean; revision?: number; owned: number };
   xboxGamertag: string | null;
+  /** Signed in before 1.1.1: one more sign-in lists the games bought and never started. */
+  xboxSignInAgain?: boolean;
   discordLinked?: boolean;
 }
 
@@ -255,7 +285,7 @@ export interface MusicFolder {
   icon?: string;
   onHome?: boolean;
 }
-export type WidgetId = "activity" | "weather" | "news" | "music" | "audio" | "apps" | "notifications" | "discord";
+export type WidgetId = "activity" | "weather" | "news" | "music" | "audio" | "apps" | "notifications" | "discord" | "steamFriends";
 export type GuideId = "navigation" | "control-center-widgets" | "control-center" | "window-dashboard" | "game-music" | "launch-window" | "artwork" | "settings" | "library" | "keyboard";
 export interface EmulationGraphicsPreferences {
   graphics: "original" | "sharp" | "max";
@@ -303,10 +333,22 @@ export interface AsterSettings {
   showDetailsTrailer?: boolean;
   homePinnedGames?: string[];
   homePinAddedAt?: Record<string, number>;
+  /** Games taken off Home's row, with when (ms). One comes back once it is played or installed again after that. */
+  homeRemovedAt?: Record<string, number>;
   gameDualSenseAsXbox?: Record<string, boolean>;
+  /** The pad a game sees while the option above is on; absent means Xbox One. */
+  gameXboxPadType?: Record<string, "xbox360">;
+  gameHdr?: Record<string, boolean>;
+  outputDisplay?: string;
+  /** While Gaming Mode is on, `outputDisplay` is Windows' main display; the one before comes back on leaving. */
+  outputMainInGaming?: boolean;
   /** Games whose window Aster leaves untouched (anti-cheat or compatibility). Off by default. */
   gameCompositorOff?: Record<string, boolean>;
+  /** Apps that receive the controller as it is, without Aster's pointer and keyboard. */
+  appPadControlOff?: Record<string, boolean>;
   gameLaunchOptions?: Record<string, string>;
+  /** For a Steam game with more than one way to start: the ways Steam offered last, and the one always used. */
+  steamLaunchWays?: Record<string, { options: string[]; always?: string }>;
   gamingModeDefault?: boolean;
   gamingModeHideShell?: boolean;
   gamingInputServices?: boolean;
@@ -314,6 +356,7 @@ export interface AsterSettings {
   xboxGameBar?: boolean;
   /** Offer controller help in elevated game installers. Windows still handles elevation. */
   setupPad?: boolean;
+  homeShortcut?: number;
   gamingCursorAutoHide?: boolean;
   gamingCursorDelay?: number;
   gamingStartupProcesses?: string[];
@@ -355,6 +398,12 @@ export interface AsterSettings {
   ambient?: boolean;
   ambientSeconds?: number;
   ambientTrailers?: boolean;
+  /** The on-screen keyboard's key arrangement. Missing means the one of the interface language. */
+  keyboardLayout?: import("./controllerKeyboardLayout").KeyboardLayout;
+  /** In-game notices are announced to screen readers. On unless set to false. */
+  readNoticesAloud?: boolean;
+  /** Starting a track from a music page opens the Now playing screen. Off unless chosen. */
+  musicAutoStage?: boolean;
 }
 
 /** What a bundle is made of: the "main" game, its "launcher", another "game", or an "addon". */

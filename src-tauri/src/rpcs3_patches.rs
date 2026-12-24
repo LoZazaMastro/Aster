@@ -346,28 +346,68 @@ fn stale(root: &Path) -> bool {
         .map_or(true, |age| age > REFRESH)
 }
 
+/// A first visit should list patches without starting the game. Existing profiles are
+/// read offline. Regular refresh still happens in the background at launch.
+pub(crate) async fn prepare(root: &Path, rom: &Path) {
+    if patch_list(root).exists() { return; }
+    let (base, game) = (root.to_owned(), rom.to_owned());
+    let identified = tauri::async_runtime::spawn_blocking(move ||
+        crate::rpcs3_database::patch_identity(&base, &game).is_some()
+    ).await;
+    if matches!(identified, Ok(true)) {
+        if let Err(error) = refresh_list(root.to_owned(), true).await {
+            crate::log::warn(&format!("RPCS3: initial patch list unavailable ({error})"));
+        }
+    }
+}
+
 /// Downloads the official patch list when it is missing or older than three days. RPCS3 checks the
 /// same SHA-256 the service sends; a list that fails it is not written.
 pub(crate) async fn refresh(root: PathBuf) -> Result<bool, String> {
+    refresh_list(root, false).await
+}
+
+async fn refresh_list(root: PathBuf, initial: bool) -> Result<bool, String> {
     use sha2::Digest;
-    if !stale(&root) { return Ok(false); }
+    static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = REFRESH_LOCK.lock().await;
+    let path = patch_list(&root);
+    if !stale(&root) || (initial && path.exists()) { return Ok(false); }
+    let directory = root.join("portable/patches");
+    if !root.join("portable").ancestors().all(crate::emulators::rom_discovery::plain_path)
+        || (directory.symlink_metadata().is_ok() && !crate::emulators::rom_discovery::plain_path(&directory)) {
+        return Err("patch folder not usable".into());
+    }
     let client = reqwest::Client::builder().user_agent("Aster/0.1 (game launcher)")
-        .timeout(Duration::from_secs(60)).build().map_err(|error| error.to_string())?;
-    let body = client.get(URL).send().await.and_then(reqwest::Response::error_for_status)
-        .map_err(|error| error.to_string())?.bytes().await.map_err(|error| error.to_string())?;
-    if body.len() > MAX_LIST { return Err("patch list too large".into()); }
+        .timeout(Duration::from_secs(if initial { 12 } else { 60 })).build().map_err(|error| error.to_string())?;
+    let mut response = client.get(URL).send().await.and_then(reqwest::Response::error_for_status)
+        .map_err(|error| error.to_string())?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if body.len() + chunk.len() > MAX_LIST { return Err("patch list too large".into()); }
+        body.extend_from_slice(&chunk);
+    }
     let value: serde_json::Value = serde_json::from_slice(&body).map_err(|error| error.to_string())?;
     if value.get("return_code").and_then(serde_json::Value::as_i64) != Some(0) { return Err("patch service refused".into()); }
     let patch = value.get("patch").and_then(serde_json::Value::as_str).ok_or("patch list missing")?;
     let expected = value.get("sha256").and_then(serde_json::Value::as_str).unwrap_or_default().to_ascii_lowercase();
     let actual: String = sha2::Sha256::digest(patch.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
     if actual != expected || !patch.starts_with("Version:") { return Err("patch list checksum mismatch".into()); }
-    let directory = root.join("portable/patches");
     if !directory.exists() { fs::create_dir_all(&directory).map_err(|error| error.to_string())?; }
     if !crate::emulators::rom_discovery::plain_path(&directory) { return Err("patch folder not usable".into()); }
-    let temporary = directory.join("patch.yml.aster-download");
-    fs::write(&temporary, patch).map_err(|error| error.to_string())?;
-    fs::rename(&temporary, patch_list(&root)).map_err(|error| error.to_string())?;
+    use std::io::Write;
+    let temporary = directory.join(format!("patch.yml.{}.tmp", std::process::id()));
+    let mut out = fs::File::create_new(&temporary).map_err(|error| error.to_string())?;
+    let written = out.write_all(patch.as_bytes());
+    drop(out);
+    if initial && path.exists() {
+        let _ = fs::remove_file(temporary);
+        return Ok(false);
+    }
+    if let Err(error) = written.and_then(|_| fs::rename(&temporary, path)) {
+        let _ = fs::remove_file(temporary);
+        return Err(error.to_string());
+    }
     Ok(true)
 }
 

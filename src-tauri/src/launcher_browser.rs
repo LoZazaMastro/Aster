@@ -15,8 +15,7 @@ use windows_sys::Win32::{
         Shell::{AssocQueryStringW, ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE},
         WindowsAndMessaging::{
             AllowSetForegroundWindow, EnumWindows, GetAncestor, GetForegroundWindow, GetWindow,
-            GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, IsZoomed, SetWindowPos, ShowWindow, GA_ROOTOWNER,
-            SW_MAXIMIZE,
+            GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos, GA_ROOTOWNER,
             GWL_EXSTYLE, GW_OWNER, HWND_NOTOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
             SWP_NOSIZE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         },
@@ -156,11 +155,7 @@ fn handoff(app: &AppHandle, ticket: u64, identity: &Identity, before: &[Surface]
             // Edge can forward --app to another instance. It still gets navigation,
             // but only the process we started may have its window restyled.
             let site_process = identity.started.filter(|_| new_window_only);
-            // Andrea, 16 Dec: a web page opened as an app always comes up maximized. In Gaming Mode
-            // its window is made borderless full screen instead, so it is left to that.
-            if new_window_only && !crate::gaming_mode::active() && unsafe { IsZoomed(target) } == 0 {
-                unsafe { ShowWindow(target, SW_MAXIMIZE); }
-            }
+            // Maximize only the confirmed foreground root, including a reused tab.
             if app_return::bind_browser(app, ticket, target, window.pid, id.clone(), site_process) {
                 let topmost = unsafe { GetWindowLongPtrW(target, GWL_EXSTYLE) } & WS_EX_TOPMOST as isize != 0;
                 if !main.is_null() && !topmost {
@@ -222,7 +217,9 @@ pub(super) fn open_site_app(app: &AppHandle, executable: &Path, uri: &str, id: S
     open_with(app, Some(executable.to_string_lossy().into_owned()), |_| {
         let mut command = std::process::Command::new(executable);
         if let Some(folder) = executable.parent() { command.current_dir(folder); }
-        let pid = command.arg(format!("--app={uri}")).spawn()
+        // Edge may hand the site to a copy already running, which reads only the switch.
+        command.arg(format!("--app={uri}")).arg("--start-maximized");
+        let pid = crate::launch_feedback::spawn_maximized(|| command.spawn())
             .map_err(|error| format!("Couldn't open the website in Edge: {error}"))?.id();
         Ok(crate::launch_curtain::live_process_creation(pid).map(|created| (pid, created)))
     }, Some(id), true).map(|_| ())

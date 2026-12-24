@@ -287,6 +287,29 @@ pub struct DiscoveryServer {
     task_handle: tokio::task::JoinHandle<()>,
 }
 
+// libmdns publishes both A and AAAA records. Windows defaults to an IPv6-only
+// socket, so ask for dual stack before binding and retain IPv4 on legacy hosts.
+fn discovery_listener(port: u16) -> std::io::Result<TcpListener> {
+    let address = SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), port);
+    #[cfg(windows)]
+    {
+        use socket2::{Domain, Protocol, Socket, Type};
+        let dual_stack = || -> std::io::Result<TcpListener> {
+            let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+            socket.set_only_v6(false)?;
+            socket.bind(&address.into())?;
+            socket.listen(128)?;
+            Ok(socket.into())
+        };
+        dual_stack().or_else(|error| {
+            warn!("Dual-stack discovery unavailable ({error}), using IPv4");
+            TcpListener::bind(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port))
+        })
+    }
+    #[cfg(not(windows))]
+    TcpListener::bind(address)
+}
+
 impl DiscoveryServer {
     pub fn new(
         config: Config,
@@ -294,16 +317,9 @@ impl DiscoveryServer {
         event_tx: mpsc::UnboundedSender<DiscoveryEvent>,
     ) -> Result<Self, Error> {
         let discovery = RequestHandler::new(config, event_tx);
-        let address = if cfg!(windows) {
-            SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), *port)
-        } else {
-            // this creates a dual stack socket on non-windows systems
-            SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), *port)
-        };
-
         let (close_tx, close_rx) = oneshot::channel();
 
-        let listener = match TcpListener::bind(address) {
+        let listener = match discovery_listener(*port) {
             Ok(listener) => listener,
             Err(e) => {
                 warn!("Discovery server failed to start: {e}");

@@ -4,6 +4,7 @@ import { api } from "../api";
 import { errorText, locale } from "../i18n";
 import { toast, useStore } from "../store";
 import type { Game } from "../types";
+import { compareSortNames, gameNameOrder, gameSortName, placeBySortName } from "../gameOrder";
 import { cleanTitle, sagaCompare, sagaPlaces, type GameSeries, type SagaGame, type SagaPlace } from "../sagaOrder";
 
 /**
@@ -121,6 +122,24 @@ export function sagas(games: readonly Game[], series?: ReadonlyMap<string, GameS
  */
 const asked = new Set<string>();
 const foundDates = new Map<string, number>();
+// The answers outlive a restart: the same games were asked again at every start, with every catalog behind each.
+const SAGA_DATES = "aster.sagaDates";
+const DAY = 86_400_000;
+const answers: Record<string, [year: number, at: number]> = (() => {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(SAGA_DATES) ?? "{}");
+    return Object.fromEntries(Object.entries(saved && typeof saved === "object" ? saved as Record<string, [number, number]> : {})
+      .filter(([, answer]) => Array.isArray(answer) && Date.now() - answer[1] < (answer[0] ? 90 : 14) * DAY));
+  } catch { return {}; }
+})();
+for (const [id, [year]] of Object.entries(answers)) {
+  asked.add(id);
+  if (year) foundDates.set(id, year * 10000);
+}
+const keepAnswer = (id: string, year: number) => {
+  answers[id] = [year, Date.now()];
+  try { localStorage.setItem(SAGA_DATES, JSON.stringify(answers)); } catch { /* asked again next time */ }
+};
 export function useSagaReleaseDates(games: readonly Game[], series?: ReadonlyMap<string, GameSeries>): ReadonlyMap<string, number> {
   const [version, setVersion] = useState(0);
   const wanted = useMemo(() => {
@@ -141,6 +160,7 @@ export function useSagaReleaseDates(games: readonly Game[], series?: ReadonlyMap
           const details = await api.getDetails(id);
           const year = /\b(19[5-9]\d|20\d\d)\b/.exec(details?.releaseDate ?? "")?.[1];
           if (year) foundDates.set(id, Number(year) * 10000);
+          if (details) keepAnswer(id, Number(year ?? 0));
         } catch { /* no details: the game keeps its place by name */ }
       }
       if (live) setVersion((n) => n + 1);
@@ -158,8 +178,9 @@ export function applyLibraryView(games: Game[], view: LibraryView, options: Libr
   const shown = installed === null && uninstalled === null && favorites === null ? games
     : games.filter((game) => (installed !== false || !game.installed) && (uninstalled !== false || game.installed)
       && (!favorites || game.favorite));
-  const collator = new Intl.Collator(locale(), { sensitivity: "base", numeric: true });
-  const name = (a: Game, b: Game) => collator.compare(a.name, b.name);
+  const language = locale();
+  // «Sort as» (game properties) stands in for the title, as in Steam (gameOrder.ts).
+  const name = gameNameOrder(language);
   const release = (game: Game) => releaseKey(game, dates);
   // Games without the value (never played, unknown size or release date) go after the others, by name.
   const ordered = (value: (game: Game) => number | null | undefined, direction: 1 | -1) => (a: Game, b: Game) => {
@@ -168,13 +189,18 @@ export function applyLibraryView(games: Game[], view: LibraryView, options: Libr
     return direction * (x - y) || name(a, b);
   };
   const descending = (value: (game: Game) => number | null | undefined) => ordered(value, -1);
-  const saga = view.sort === "az" ? sagas(shown, series, dates) : new Map<string, SagaPlace>();
+  // A–Z keeps each saga together in the order it came out. A game the player gave a «Sort as» stays out of
+  // the sagas and goes right after the game its sort name follows (placeBySortName): named
+  // «LEGO® The Lord of the Rings™ 2», LEGO® The Hobbit™ comes right after LEGO® The Lord of the Rings™.
+  const named = view.sort === "az" ? shown.filter((game) => game.sortAs?.trim()) : [];
+  const bySaga = named.length ? shown.filter((game) => !game.sortAs?.trim()) : shown;
+  const saga = view.sort === "az" ? sagas(bySaga, series, dates) : new Map<string, SagaPlace>();
   const byRelease = ordered(release, 1);
-  const inSaga = sagaCompare(saga, (a, b) => collator.compare(a.name, b.name));
+  const inSaga = sagaCompare(saga, (a, b) => compareSortNames(a.name, b.name, language));
   const titles = (a: Game, b: Game) => {
     const x = saga.get(a.id)?.saga, y = saga.get(b.id)?.saga;
     if (x && x === y) return inSaga(sagaGame(a, dates), sagaGame(b, dates));
-    return collator.compare(x ?? a.name, y ?? b.name) || name(a, b);
+    return compareSortNames(x ?? gameSortName(a), y ?? gameSortName(b), language) || name(a, b);
   };
   const compare: Record<LibrarySort, (a: Game, b: Game) => number> = {
     az: titles,
@@ -188,5 +214,11 @@ export function applyLibraryView(games: Game[], view: LibraryView, options: Libr
     smallest: ordered((game) => game.sizeBytes, 1),
   };
   const sort = compare[view.sort];
+  if (view.sort === "az" && named.length) {
+    const alphabetical = (games: Game[], chosen: Game[]) => placeBySortName([...games].sort(sort), chosen, language);
+    if (!view.first) return alphabetical(bySaga, named);
+    return [true, false].flatMap((installed) => alphabetical(bySaga.filter((game) => game.installed === installed),
+      named.filter((game) => game.installed === installed)));
+  }
   return [...shown].sort(view.first ? (a, b) => Number(b.installed) - Number(a.installed) || sort(a, b) : sort);
 }

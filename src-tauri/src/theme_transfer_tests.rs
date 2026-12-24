@@ -77,7 +77,7 @@ async fn downloads_the_whole_track_from_contiguous_ranges() {
         track
     });
     let mut last = 0;
-    let path = read_ranged_theme_body(test_request(address), &folder.0, |bytes, size, phase| {
+    let path = read_ranged_theme_body(test_request(address), &folder.0, false, |bytes, size, phase| {
         assert!(bytes >= last);
         assert_eq!(size, Some(total));
         if phase == "processing" {
@@ -106,7 +106,7 @@ async fn reads_a_complete_response_if_the_first_range_is_ignored() {
         ).as_bytes()).await.unwrap();
         socket.write_all(data).await.unwrap();
     });
-    let path = read_ranged_theme_body(test_request(address), &folder.0, |_, _, _| {}).await.unwrap();
+    let path = read_ranged_theme_body(test_request(address), &folder.0, false, |_, _, _| {}).await.unwrap();
     assert_eq!(std::fs::read(path).unwrap(), data);
     server.await.unwrap();
 }
@@ -128,7 +128,7 @@ async fn does_not_publish_when_the_next_range_is_truncated_or_its_total_changes(
             let declared = if changed_total { total + 1 } else { total };
             write_range(&mut second, RANGE_BYTES, declared - 1, declared, b"incomplete").await;
         });
-        let error = read_ranged_theme_body(test_request(address), &folder.0, |_, _, _| {}).await.unwrap_err();
+        let error = read_ranged_theme_body(test_request(address), &folder.0, false, |_, _, _| {}).await.unwrap_err();
         assert_eq!(error, "Could not download the audio");
         assert!(folder.empty());
         server.await.unwrap();
@@ -151,7 +151,7 @@ async fn refuses_a_full_response_after_a_range_has_been_written() {
         assert!(request_headers(&mut second).await.contains(&format!("\r\nrange: bytes={RANGE_BYTES}-")));
         second.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nContent-Length: 16\r\nConnection: close\r\n\r\nOggS payload     ").await.unwrap();
     });
-    let error = read_ranged_theme_body(test_request(address), &folder.0, |_, _, _| {}).await.unwrap_err();
+    let error = read_ranged_theme_body(test_request(address), &folder.0, false, |_, _, _| {}).await.unwrap_err();
     assert_eq!(error, "Could not download the audio");
     assert!(folder.empty());
     server.await.unwrap();
@@ -177,7 +177,7 @@ async fn cancellation_during_the_next_range_removes_the_partial_file_promptly() 
     });
     let path = folder.0.clone();
     let transfer = tokio::spawn(async move {
-        read_ranged_theme_body(test_request(address), &path, |_, _, _| {}).await
+        read_ranged_theme_body(test_request(address), &path, false, |_, _, _| {}).await
     });
     tokio::time::timeout(Duration::from_secs(2), second_started).await.unwrap().unwrap();
     transfer.abort();

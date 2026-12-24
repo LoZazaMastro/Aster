@@ -1,0 +1,114 @@
+[package]
+name = "aurelia-steam"
+version = "0.7.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Aurelia CLI Steam launcher"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Drackrath/Aurelia"
+exclude = [".github/", "scripts/", "flake.nix", "flake.lock"]
+
+# Crate name "aurelia" is taken.
+[lib]
+name = "aurelia"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aurelia"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+clap = { version = "4", features = ["derive"] }
+directories = "6" # Match steam-vent's directories version so only one copy is linked
+rpassword = "7"
+keyvalues-serde = "0.2" # Used for text VDF deserialization into structs
+protobuf = "3.7.2" # rust-protobuf runtime; matches steam-vent-proto's MessageField/EnumOrUnknown so we can build StoreBrowse requests
+rand = "0.10" # Match steam-vent's rand version so only one copy is linked
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "socks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+steam-vdf-parser = "0.1.1" # Needed for raw binary PICS VDF parsing (not supported by keyvalues-serde or steam-vent yet)
+steam-vent = { package = "aurelia-steam-vent", version = "0.8.0" } # Fork with per-session logon IDs
+steam-vent-proto = { package = "aurelia-steam-vent-proto", version = "0.6.1" } # proto is no longer re-exported as steam_vent::proto since 0.5; depend on it directly
+bytes = "1" # Raw message bodies for steam-vent decoders
+steam-vent-core = { package = "aurelia-steam-vent-core", version = "0.2" } # Name EncodableMessage for app-routed sends
+steam-vent-proto-common = { package = "aurelia-steam-vent-proto-common", version = "0.6.1" } # RpcMethod/RpcMessage traits, to hand-wire the CloudConfigStore RPC (library collections) not shipped in steam-vent-proto
+steam-vent-chat = { package = "aurelia-steam-vent-chat", version = "0.9.0" } # Fork on aurelia-steam-vent 0.8
+steamid-ng = "3" # Construct SteamIDs (from u64 / string) to pass to steam-vent-chat; matches steam-vent's steamid-ng
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "time", "net", "io-util", "sync", "io-std", "process"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] } # Split the game server websocket
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] } # Own transport for game server logons; matches steam-vent
+tokio-stream = "0.1" # Consume steam-vent's notification broadcast streams (friend chat events)
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+walkdir = "3"
+zip = { version = "9.8.1", default-features = false, features = ["deflate-flate2-zlib-rs"] } # Deflate only: Steam zips nothing else.
+zune-jpeg = "0.5" # Decode friend avatars for stand-in games
+tar = "0.4" # Extract downloaded Proton/Wine-GE runtime tarballs (.tar.gz/.tar.xz)
+hex = "0.4"
+crc32fast = "1" # Auth ticket CRCs for ClientAuthList
+sha1 = { version = "0.11", features = ["oid"] } # oid for RSA PKCS#1 verify
+sha2 = "0.11" # Stand-in library hashes
+rsa = "0.10" # Verify ownership ticket signatures; matches steam-vent
+flate2 = "1"
+xz2 = "0.1"
+cbc = { version = "0.2", features = ["alloc", "block-padding"] }
+aes = "0.9"
+base64 = "0.22" # Encrypted file names in depot manifests
+tempfile = "3" # Holds built Workshop chunks until they are sent
+zstd = { version = "0.13", default-features = false } # Workshop chunks for upload
+steam-cdn = { package = "aurelia-steam-cdn", version = "5.4.1" } # Fork on aurelia-steam-vent 0.8
+libc = "0.2"
+regex = "1"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] } # Enumerate/kill aurelia processes for `kill`/`daemon`
+qrcode = { version = "0.15", default-features = false } # Terminal QR rendering for `login --qr`
+chacha20poly1305 = "0.11"
+argon2 = "0.6"
+zeroize = "1" # Wipe secrets on drop
+ring = "0.17" # Ed25519 networking keys; already via rustls
+keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust", "windows-native", "apple-native"] }
+unicode-width = "0.2" # Display width for CLI table columns
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tga"] } # Screenshots of stand-in games
+
+[build-dependencies]
+# Pure-Rust protobuf codegen (no protoc) for the CloudConfigStore messages used by
+# library collections; version tracks the `protobuf` runtime above.
+protobuf-codegen = "3.7.2"
+
+[target.'cfg(windows)'.dependencies]
+# Used to stop the detached daemon from inheriting the spawning process's stdio
+# handles (otherwise a parent like Heroic never sees EOF and hangs).
+# Shell/Registry/Threading/WindowsAndMessaging: UAC-elevated game launch.
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10" # Read app bundles' Info.plist; keyring already links it
+core-foundation-sys = "0.8" # CFBundleCopyInfoDictionaryForURL, which core-foundation doesn't wrap
+
+[profile.release]
+opt-level = "z"      # optimize for size
+lto = "thin"          # whole-program inlining + cross-crate dead-code elimination
+codegen-units = 1    # better cross-module optimization (slower compile)
+panic = "abort"      # drop unwinding tables & landing pads
+strip = "symbols"    # strip symbol/debug info from the binary
+
+[dev-dependencies]
+http = "1" # Build reqwest responses offline in tests
+
+[package.metadata.deb]
+name = "aurelia"
+maintainer = "Aurelia Contributors"
+copyright = "2026, Aurelia Contributors"
+license-file = "LICENSE"
+section = "games"
+priority = "optional"
+depends = "$auto, libssl3"
+assets = [
+    ["target/release/aurelia", "usr/bin/aurelia", "755"],
+]
+
+[lints.clippy]
+# CI rejects allow/expect; use a struct.
+too_many_arguments = "deny"

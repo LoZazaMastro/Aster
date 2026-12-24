@@ -20,7 +20,7 @@
   max-width: 100%;
 }
 .emulation-graphics-error { margin: 0; color: var(--bad-ink, var(--bad)); }
-.app.aster-light:has(.view.is-active .emulation-graphics-settings, .emulation-graphics-settings[data-emulation-graphics-scope="game"]) > .aster-scene > .topbar::before {
+.app.aster-light:is([data-shows~="view-is-active-emulation-graphics-settings"][data-shows~="view-is-active-emulation-graphics-settings"][data-shows~="view-is-active-emulation-graphics-settings"], [data-shows~="emulation-graphics-settings-data-emulation-graphics-scope-game"][data-shows~="emulation-graphics-settings-data-emulation-graphics-scope-game"]) > .aster-scene > .topbar::before {
   background: none;
 }
 .emulation-graphics-settings[data-emulation-graphics-scope="game"] .aster-panel-heading { overflow-wrap: anywhere; }

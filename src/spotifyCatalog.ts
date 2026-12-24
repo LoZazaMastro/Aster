@@ -63,13 +63,14 @@ export function withRememberedRest(fresh: SpotifyPage, remembered: SpotifyPage |
 /** Every page of a Library list of the Web API profile, one after the other. */
 async function profileLibrary(kind: SpotifyLibraryKind, live: () => boolean, progress: (items: (SpotifyRecentTrack | SpotifyCollection)[]) => void) {
   const items = new Map<string, SpotifyRecentTrack | SpotifyCollection>();
+  const cursors = new Set<string>();
   let offset = 0;
   let after: string | undefined;
   for (;;) {
-    if (!live()) return { items: [...items.values()], complete: false };
     let result: Awaited<ReturnType<typeof spotifyProfilePage>>;
     let attempt = 0;
     for (;;) {
+      if (!live()) return { items: [...items.values()], complete: false };
       try { result = await spotifyProfilePage(kind, offset, after); break; }
       catch (error) {
         // A long library can meet Spotify's rate limit: wait and ask the same page again.
@@ -79,16 +80,21 @@ async function profileLibrary(kind: SpotifyLibraryKind, live: () => boolean, pro
       }
     }
     for (const item of result.items) if (!items.has(itemKey(item))) items.set(itemKey(item), item);
-    // Stops at the last page, or if Spotify would answer the same page again.
-    const advanced = kind === "artists" ? !!result.after && result.after !== after : result.offset > offset;
-    if (!result.next || !advanced) return { items: [...items.values()], complete: true };
+    if (result.incomplete || (result.after && cursors.has(result.after) && result.next)) {
+      return { items: [...items.values()], complete: false, failed: true };
+    }
+    if (!result.next) return { items: [...items.values()], complete: true };
+    if (result.after) cursors.add(result.after);
     progress([...items.values()]);
     offset = result.offset;
     after = result.after;
   }
 }
 
-export async function loadSpotifyPage(request: SpotifyRequest, live: () => boolean = () => true, onProgress?: (page: SpotifyPage) => void): Promise<SpotifyPage> {
+let catalogGeneration = 0;
+export async function loadSpotifyPage(request: SpotifyRequest, isLive: () => boolean = () => true, onProgress?: (page: SpotifyPage) => void): Promise<SpotifyPage> {
+  const generation = catalogGeneration;
+  const live = () => generation === catalogGeneration && isLive();
   const { tab, group, query, filter, extraPage, webCatalog, webLinked } = request;
   let value: SpotifyCatalog = { tracks: [], albums: [], artists: [], playlists: [] };
   let more = false;
@@ -129,12 +135,14 @@ export async function loadSpotifyPage(request: SpotifyRequest, live: () => boole
     if (libraryList && !value[filter].length && before?.value[filter].length) incomplete = true;
   } else if (group?.remote) {
     const detail = await spotifyProfileDetails(group.remote);
+    incomplete = !!detail.incomplete;
     value.detail = detail.collection;
     value.tracks = detail.tracks;
     value.albums = detail.albums;
     let offset = group.kind === "artist" ? detail.nextAlbumOffset : detail.nextTrackOffset;
     for (let index = 0; index < extraPage && offset != null && live(); index++) {
       const page = await spotifyProfileDetailPage(group.remote, offset);
+      incomplete = page.incomplete;
       value.tracks.push(...page.tracks);
       value.albums.push(...page.albums);
       offset = page.next;
@@ -167,6 +175,7 @@ export async function loadSpotifyPage(request: SpotifyRequest, live: () => boole
       partial = true;
     }
   }
+  if (generation !== catalogGeneration) throw new Error("Spotify session changed");
   const page: SpotifyPage = { value, more, partial, ...(incomplete ? { incomplete } : {}) };
   const key = spotifyPageKey(request);
   if (!partial && !incomplete) rememberSpotifyPage(key, page);
@@ -191,13 +200,29 @@ const MAX_BYTES = 1_200_000;
 type Stored = Record<string, { at: number; page: SpotifyPage }>;
 let memory: Stored | undefined;
 
+/* Point 27: Spotify's DJ is a hosted radio, not a playlist. Pages saved before 19 Dec still hold it, and
+   one is shown whenever a fresh read is partial (offline, a rate limit). It leaves them as they are read back. */
+const SPOTIFY_DJ = "37i9dQZF1EYkqdzj48dyYq";
+const notDj = (item: SpotifyCollection) => !(item.kind === "playlist" && item.id === SPOTIFY_DJ);
+function withoutDj(page: SpotifyPage): SpotifyPage {
+  const value = page?.value;
+  if (!value) return page;
+  return { ...page, value: {
+    ...value,
+    playlists: (value.playlists ?? []).filter(notDj),
+    ...(value.sections ? { sections: value.sections.map((section) => ({ ...section, items: (section.items ?? []).filter(notDj) })) } : {}),
+  } };
+}
+
 function stored(): Stored {
   if (memory) return memory;
   memory = {};
   if (!providerCatalogCacheEnabled("spotify")) return memory;
   try {
     const data: unknown = JSON.parse(localStorage.getItem(SPOTIFY_SESSION_KEY) || "{}");
-    if (data && typeof data === "object" && !Array.isArray(data)) memory = data as Stored;
+    if (data && typeof data === "object" && !Array.isArray(data)) {
+      memory = Object.fromEntries(Object.entries(data as Stored).map(([key, entry]) => [key, { ...entry, page: withoutDj(entry?.page) }]));
+    }
   } catch { /* A damaged entry is just a first visit. */ }
   return memory;
 }
@@ -244,6 +269,7 @@ function rememberSpotifyPage(key: string, page: SpotifyPage) {
 /** Forgets every remembered page (sign-out, another account, cache turned off). */
 onProviderCatalogCleared((provider) => {
   if (provider !== "spotify") return;
+  catalogGeneration++;
   memory = {};
   window.clearTimeout(saveTimer);
 });
@@ -319,6 +345,9 @@ export type CardArt = { square?: string; banner?: string; at?: number };
    session was ready, or after a timeout), so their headers never showed; v1 is dropped. */
 const CARD_ART_KEY = "aster.music.cardart.v2.spotify";
 const EMPTY_CARD_ART_TTL = 12 * 60 * 60 * 1000;
+/* Andrea, 19 Dec: a playlist changes its face (Daily Mix and the other mixes every day, a cover the
+   owner uploads): its cover and background are asked for again after a few hours, never kept for good. */
+const PLAYLIST_ART_TTL = 4 * 60 * 60 * 1000;
 let cardArt: Map<string, CardArt> | undefined;
 const cardArtWaiting = new Set<string>();
 const cardArtListeners = new Set<() => void>();
@@ -345,6 +374,12 @@ function publishCardArt() {
 }
 onProviderCatalogCleared((provider) => {
   if (provider !== "spotify") return;
+  window.clearTimeout(cardArtSave);
+  window.clearTimeout(cardArtRetryTimer);
+  cardArtRetryTimer = 0;
+  cardArtWaiting.clear();
+  cardArtAttempts.clear();
+  cardArtRetry.clear();
   cardArt = new Map();
   try { localStorage.removeItem(CARD_ART_KEY); } catch { /* Storage is unavailable. */ }
 });
@@ -353,11 +388,22 @@ onProviderCatalogCleared((provider) => {
 export function spotifyCardPictures(key: string): CardArt | undefined {
   return cardArtStore().get(key);
 }
+
+/** A saved activity card may still contain the last track's album art. */
+export function playlistCover(card?: string | null, identity?: string | null, byId = false) {
+  return card && (byId || !/\/image\/ab6761/i.test(card)) ? card : identity || undefined;
+}
+
 export function subscribeCardArt(listener: () => void) {
   cardArtListeners.add(listener);
   return () => { cardArtListeners.delete(listener); };
 }
 export const cardArtRevision = () => cardArtVersion;
+/** Pictures kept elsewhere (another service's) have changed: the pages that draw them look again. */
+export function notifyCardArt() {
+  cardArtVersion++;
+  cardArtListeners.forEach((listener) => listener());
+}
 
 /* Cards Spotify could not be asked about yet: asked again with a growing pause (2 s up to a
    minute). Their hero shows the card's own cover meanwhile, never nothing. */
@@ -386,7 +432,10 @@ function retryCardArtLater(cards: [string, string][]) {
 function cardArtWanted(store: Map<string, CardArt>, key: string) {
   if (cardArtWaiting.has(key)) return false;
   const known = store.get(key);
-  return !known || (!known.square && !known.banner && (!known.at || Date.now() - known.at > EMPTY_CARD_ART_TTL));
+  if (!known) return true;
+  const age = known.at ? Date.now() - known.at : Infinity;
+  if (key.startsWith("playlist:")) return age > PLAYLIST_ART_TTL;
+  return !known.square && !known.banner && age > EMPTY_CARD_ART_TTL;
 }
 
 /** Asks Spotify for the cards whose pictures are not known yet. */
@@ -398,6 +447,7 @@ export function requestCardArt(cards: { kind: string; id: string }[]) {
     const batch = missing.slice(start, start + 48);
     batch.forEach(([kind, id]) => cardArtWaiting.add(kind + ":" + id));
     void spotifyCardArt(batch).catch(() => null).then((answer) => {
+      if (store !== cardArt) return;
       const unanswered: [string, string][] = [];
       let changed = false;
       for (const [kind, id] of batch) {
@@ -409,7 +459,8 @@ export function requestCardArt(cards: { kind: string; id: string }[]) {
         if (!art) { unanswered.push([kind, id]); continue; }
         const [square, banner] = art;
         cardArtAttempts.delete(key);
-        store.set(key, { square: square ?? undefined, banner: banner ?? undefined, ...(!square && !banner ? { at: Date.now() } : {}) });
+        const fresh = !square && !banner || kind === "playlist";
+        store.set(key, { square: square ?? undefined, banner: banner ?? undefined, ...(fresh ? { at: Date.now() } : {}) });
         changed = true;
       }
       if (changed) publishCardArt();
@@ -423,19 +474,22 @@ export function requestCardArt(cards: { kind: string; id: string }[]) {
     not answered. An album shows its artist's header picture; a playlist without a header
     of its own shows the header of the first of its artists that has one (known once the
     playlist was opened); only without any, the card's own large picture. */
-export function spotifyHeroPictures(card: { kind: string; id: string; cover?: string | null; artistId?: string; artist?: string }, custom?: { background?: string; portrait?: string },
-  customHeader?: (name: string) => string | undefined): { images: string[] | null; wide: boolean } {
+export function spotifyHeroPictures(card: { kind: string; id: string; cover?: string | null; coverById?: boolean; artistId?: string; artist?: string }, custom?: { background?: string; portrait?: string },
+  customHeader?: (name: string) => string | undefined, known: (key: string) => CardArt | undefined = spotifyCardPictures): { images: string[] | null; wide: boolean } {
   if (custom?.background) return { images: [custom.background], wide: true };
-  const art = spotifyCardPictures(card.kind + ":" + card.id);
+  const art = known(card.kind + ":" + card.id);
   if (!art) return { images: null, wide: false };
-  if (art.banner) return { images: [...new Set([art.banner, ...spotifyFullImage(card.cover)])], wide: true };
+  const cardCover = card.kind === "playlist" ? playlistCover(card.cover, art.square, card.coverById) : card.cover;
+  if (art.banner) return { images: [...new Set([art.banner, ...spotifyFullImage(cardCover)])], wide: true };
   if (card.kind !== "artist") {
-    const borrowed = firstArtistHeader(heroArtists(card), customHeader);
+    const borrowed = firstArtistHeader(heroArtists(card), customHeader, known);
     if (!borrowed.settled) return { images: null, wide: false };
     if (borrowed.url) return { images: spotifyFullImage(borrowed.url), wide: true };
   }
-  const cover = custom?.portrait ?? card.cover;
-  const square = card.kind === "album" ? spotifyFullImage(cover) : [art.square, spotifyLargeImage(cover), cover];
+  const cover = custom?.portrait ?? cardCover;
+  // A playlist's cover just read from Spotify comes before the picture remembered for it, which can be old.
+  const square = card.kind === "album" ? spotifyFullImage(cover)
+    : card.kind === "playlist" ? [spotifyLargeImage(cover), cover, art.square] : [art.square, spotifyLargeImage(cover), cover];
   return { images: [...new Set(square.filter((url): url is string => !!url))], wide: false };
 }
 
@@ -481,6 +535,7 @@ function rememberedPageArtists(key: string): SpotifyArtistRef[] {
 }
 onProviderCatalogCleared((provider) => {
   if (provider !== "spotify") return;
+  window.clearTimeout(pageArtistSave);
   pageArtistStore = new Map();
   try { localStorage.removeItem(PAGE_ARTISTS_KEY); } catch { /* Storage is unavailable. */ }
 });
@@ -516,12 +571,14 @@ export function requestArtistHeaders(artists: SpotifyArtistRef[]) {
  * an artist earlier in the list has not answered yet: the page keeps waiting rather than
  * showing a later artist's picture it would then replace.
  */
-export function firstArtistHeader(artists: SpotifyArtistRef[], custom?: (name: string) => string | undefined): { url?: string; settled: boolean } {
+export function firstArtistHeader(artists: SpotifyArtistRef[], custom?: (name: string) => string | undefined,
+  known: (key: string) => CardArt | undefined = spotifyCardPictures): { url?: string; settled: boolean } {
   for (const artist of artists) {
     const own = artist.name ? custom?.(artist.name) : undefined;
     if (own) return { url: own, settled: true };
-    if (!artist.id || !/^[A-Za-z0-9]{22}$/.test(artist.id)) continue;
-    const art = spotifyCardPictures("artist:" + artist.id);
+    // A Spotify artist, or a YouTube Music one (a channel).
+    if (!artist.id || !/^(?:[A-Za-z0-9]{22}|UC[\w-]{22})$/.test(artist.id)) continue;
+    const art = known("artist:" + artist.id);
     if (!art) return { settled: false };
     if (art.banner) return { url: art.banner, settled: true };
   }

@@ -155,7 +155,7 @@ export function SpeakerLevelsPanel({ onClose }: { onClose: () => void }) {
         <div className="cc-speaker-levels-details">
           <p>{output.name}</p>
           {mapping.includes(-1) && <p>{t("The current device cannot output this speaker layout")}</p>}
-          {output.software && <p>{t("These levels apply to local music, Spotify, YouTube Music and speaker tests.")}</p>}
+          {output.software && <p>{t("These levels apply to local music, Spotify and speaker tests.")}</p>}
         </div>
         <div className="cc-speaker-levels-layout">
           <SpeakerRoom speakers={speakers} focused={focused} playing={null}

@@ -708,27 +708,92 @@ async fn native_store_page(game: &Game, language: &str, year: Option<i32>) -> Op
     }
 }
 
+/// Why a catalog gave nothing for a store game's page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Miss {
+    /// The catalog answered and has no game by that title (or several, none of them certain).
+    NoMatch,
+    /// The catalog couldn't be read.
+    Failed,
+    /// The catalog was still answering when its time ran out.
+    Timeout,
+}
+
+/// The longest one catalog is waited for. The others' answers make the page meanwhile, and the
+/// page is never held by the slowest one.
+const SOURCE_BUDGET: Duration = Duration::from_secs(20);
+
+async fn within_budget<T>(budget: Duration, lookup: impl std::future::Future<Output = Result<T, Miss>>) -> Result<T, Miss> {
+    tokio::time::timeout(budget, lookup).await.unwrap_or(Err(Miss::Timeout))
+}
+
+/// The line aster.log gets for a page that ends without a description, and its code: a catalog that
+/// ran out of time comes before one that couldn't be read, and that before «no game by that title».
+fn details_miss(misses: &[(&'static str, Miss)]) -> (crate::failure::Code, String) {
+    use crate::failure::Code;
+    let code = if misses.iter().any(|(_, miss)| *miss == Miss::Timeout) { Code::DetailsTimeout }
+        else if misses.iter().any(|(_, miss)| *miss == Miss::Failed) { Code::DetailsSourceFailed }
+        else { Code::DetailsNoMatch };
+    if misses.is_empty() { return (code, "the catalogs that have the game have no description".into()); }
+    let why = misses.iter().map(|(source, miss)| format!("{source}: {}", match miss {
+        Miss::NoMatch => "no match",
+        Miss::Failed => "not read",
+        Miss::Timeout => "timeout",
+    })).collect::<Vec<_>>().join(", ");
+    (code, why)
+}
+
+/// How well a Steam title stands for `title`: 2 for the full title, 1 for a numbered title with its
+/// subtitle added (art_match.rs), 0 for anything else.
+fn steam_title_rank(title: &str, candidate: &str) -> u8 {
+    match art_match::detail_score(title, None, candidate, None) {
+        6 => 2,
+        art_match::SUBTITLED => 1,
+        _ => 0,
+    }
+}
+
 pub(crate) async fn matching_steam_page<F, Fut>(title: &str, reference: &Value, steam_page: F) -> Option<(u32, Value)>
 where
     F: Fn(u32) -> Fut,
     Fut: std::future::Future<Output = Option<Value>>,
 {
-    use futures::{stream, StreamExt};
+    steam_match(title, reference, steam_page).await.ok()
+}
+
+async fn steam_match<F, Fut>(title: &str, reference: &Value, steam_page: F) -> Result<(u32, Value), Miss>
+where
+    F: Fn(u32) -> Fut,
+    Fut: std::future::Future<Output = Option<Value>>,
+{
     let query = art_match::detail_search_title(title);
-    let candidates = art::steam_apps(&art::client(), &query).await?;
-    let matching = candidates.into_iter().filter(|(candidate, _)| art_match::detail_score(title, None, candidate, None) == 6);
+    let candidates = art::steam_apps(&art::client(), &query).await.ok_or(Miss::Failed)?;
+    steam_match_among(title, reference, candidates, steam_page).await
+}
+
+/// The one Steam page, among Steam's search results, that is certainly this game.
+async fn steam_match_among<F, Fut>(title: &str, reference: &Value, candidates: Vec<(String, u32)>, steam_page: F) -> Result<(u32, Value), Miss>
+where
+    F: Fn(u32) -> Fut,
+    Fut: std::future::Future<Output = Option<Value>>,
+{
+    use futures::{stream, StreamExt};
+    // Only the best kind of match is opened: a subtitled title never competes with the full one.
+    let best = candidates.iter().map(|(candidate, _)| steam_title_rank(title, candidate)).max().unwrap_or(0);
+    if best == 0 { return Err(Miss::NoMatch); }
+    let matching = candidates.into_iter().filter(|(candidate, _)| steam_title_rank(title, candidate) == best);
     let pages = stream::iter(matching).map(|(_, id)| {
         let fetch = &steam_page;
         async move {
             let page = fetch(id).await?;
             let verified = page.get("steamCatalogType").and_then(Value::as_str) == Some("game")
                 && page.get("steamCatalogTitle").and_then(Value::as_str)
-                    .is_some_and(|candidate| art_match::detail_score(title, None, candidate, None) == 6);
+                    .is_some_and(|candidate| steam_title_rank(title, candidate) == best);
             verified.then_some((id, page))
         }
     }).buffered(4).filter_map(std::future::ready).collect::<Vec<_>>().await;
-    let index = art_match::unique(&pages, |(id, page)| Some((steam_reference_score(reference, page), *id)))?;
-    pages.into_iter().nth(index)
+    let index = art_match::unique(&pages, |(id, page)| Some((steam_reference_score(reference, page), *id))).ok_or(Miss::NoMatch)?;
+    pages.into_iter().nth(index).ok_or(Miss::NoMatch)
 }
 
 pub(crate) fn steam_reference_score(reference: &Value, candidate: &Value) -> u8 {
@@ -767,25 +832,26 @@ pub(crate) fn add_steam_videos(page: &mut Value, steam: &Value) {
     }
 }
 
-async fn store_fallback_catalog(source: &str, query: &str, title: &str, year: Option<i32>, language: &str) -> Option<Value> {
-    let hits = search(source, query, language).await.ok()?;
-    let hit = matching_hit(&hits, title, year)?;
+async fn store_fallback_catalog(source: &str, query: &str, title: &str, year: Option<i32>, language: &str) -> Result<Value, Miss> {
+    let hits = search(source, query, language).await.map_err(|_| Miss::Failed)?;
+    let hit = matching_hit(&hits, title, year).ok_or(Miss::NoMatch)?;
     let mut page = details(source, &hit.key, &hit.title, language).await.unwrap_or_else(|_| hit.details.clone());
     if page.get("cover").is_none() {
         if let Some(cover) = &hit.cover { page["cover"] = json!(cover); }
     }
-    Some(page)
+    Ok(page)
 }
 
-async fn store_fallback_ign(query: &str, title: &str, year: Option<i32>) -> Option<Value> {
-    let hits = crate::ign_metadata::search(query).await.ok()?;
-    let index = art_match::unique(&hits, |hit| Some((art_match::detail_score(title, year, &hit.title, hit.year), hit.slug.clone())))?;
+async fn store_fallback_ign(query: &str, title: &str, year: Option<i32>) -> Result<Value, Miss> {
+    let hits = crate::ign_metadata::search(query).await.map_err(|_| Miss::Failed)?;
+    let index = art_match::unique(&hits, |hit| Some((art_match::detail_score(title, year, &hit.title, hit.year), hit.slug.clone())))
+        .ok_or(Miss::NoMatch)?;
     let hit = &hits[index];
-    let Ok(mut page) = crate::ign_metadata::details_with_media(&hit.slug).await else { return Some(hit.details.clone()); };
+    let Ok(mut page) = crate::ign_metadata::details_with_media(&hit.slug).await else { return Ok(hit.details.clone()); };
     if page.get("videos").and_then(Value::as_array).is_some_and(|videos| !videos.is_empty()) {
         page[IGN_OBSERVED_AT] = editorial_now().into();
     }
-    Some(page)
+    Ok(page)
 }
 
 fn fill_store_catalog(page: Value, fallback: Value) -> Value {
@@ -826,7 +892,14 @@ where
     page = fill(page, recovered.clone());
     let year = year_of(&page).or(year);
     let query = art_match::detail_search_title(title);
-    let steam = if game.source != "steam" { matching_steam_page(title, &page, steam_page).await.map(|(_, page)| page) } else { None };
+    // Each catalog is asked within its own time, so a slow or broken one costs the page only its part.
+    let mut misses: Vec<(&'static str, Miss)> = Vec::new();
+    let steam = if game.source != "steam" {
+        match within_budget(SOURCE_BUDGET, steam_match(title, &page, steam_page)).await {
+            Ok((_, page)) => Some(page),
+            Err(miss) => { misses.push(("steam", miss)); None }
+        }
+    } else { None };
     if let Some(mut fallback) = steam.clone() {
         local_metadata::hide_steam_services(&mut fallback, true);
         page = fill(page, fallback.clone());
@@ -834,18 +907,28 @@ where
     }
     if !local_metadata::missing(&page).is_empty() {
         let (igdb, ign, launchbox) = futures::join!(
-            store_fallback_catalog("igdb", &query, title, year, language),
-            store_fallback_ign(&query, title, year),
-            store_fallback_catalog("launchbox", &query, title, year, "english"),
+            within_budget(SOURCE_BUDGET, store_fallback_catalog("igdb", &query, title, year, language)),
+            within_budget(SOURCE_BUDGET, store_fallback_ign(&query, title, year)),
+            within_budget(SOURCE_BUDGET, store_fallback_catalog("launchbox", &query, title, year, "english")),
         );
-        for fallback in [igdb, ign, launchbox].into_iter().flatten() {
-            page = fill_store_catalog(page, fallback.clone());
-            recovered = fill_store_catalog(recovered, fallback);
+        for (source, fallback) in [("igdb", igdb), ("ign", ign), ("launchbox", launchbox)] {
+            match fallback {
+                Ok(fallback) => {
+                    page = fill_store_catalog(page, fallback.clone());
+                    recovered = fill_store_catalog(recovered, fallback);
+                }
+                Err(miss) => misses.push((source, miss)),
+            }
         }
     }
     if let Some(steam) = steam.filter(|page| !empty(page.get("videos"))) {
         add_steam_videos(&mut page, &steam);
         recovered["steamMedia"] = json!({ "videos": steam["videos"], "trailer": steam["trailer"] });
+    }
+    // The next game with an empty page can be told from aster.log alone: which catalog said what.
+    if empty(page.get("description")) {
+        let (code, why) = details_miss(&misses);
+        crate::failure::warn(code, &format!("game details {} «{title}» ({}): no description; {why}", game.id, game.source));
     }
     let mut cache = cache.lock().unwrap();
     if cache.len() >= 96 {
@@ -1531,6 +1614,81 @@ mod tests {
         assert_eq!(retry_after(Some("0")), Duration::from_secs(2));
         assert_eq!(retry_after(Some("3600")), Duration::from_secs(20));
         assert_eq!(retry_after(Some("Wed, 21 Oct 2026 07:28:00 GMT")), LAUNCHBOX_PAUSE);
+    }
+
+    /// Andrea, 21 Dec: «Crash Bandicoot 4» from Battle.net opened an empty page. Steam has it only as
+    /// «Crash Bandicoot™ 4: It’s About Time», which the full-title rule refused.
+    #[test]
+    fn a_store_game_listed_without_its_subtitle_finds_its_steam_page() {
+        let crash = "Crash Bandicoot™ 4: It’s About Time";
+        assert_eq!(steam_title_rank("Crash Bandicoot 4", crash), 1);
+        assert_eq!(steam_title_rank("Crash Bandicoot 4: It's About Time", crash), 2);
+        assert_eq!(steam_title_rank("Crash Bandicoot", crash), 0);
+        assert_eq!(steam_title_rank("Call of Duty", "Call of Duty®: Black Ops 4"), 0);
+        assert_eq!(steam_title_rank("Call of Duty: Black Ops 4", "Call of Duty®: Black Ops 4"), 2);
+        assert_eq!(steam_title_rank("STAR WARS Jedi: Fallen Order™", "STAR WARS Jedi: Fallen Order"), 2);
+        assert_eq!(steam_title_rank("Diablo IV", "Diablo® IV"), 2);
+        assert_eq!(steam_title_rank("Overwatch 2", "Overwatch® 2"), 2);
+        // An edition is never Steam's page for the plain game, as before.
+        assert_eq!(steam_title_rank("Control", "Control Ultimate Edition"), 0);
+    }
+
+    #[tokio::test]
+    async fn steam_page_for_a_subtitled_title_is_verified_and_never_guessed_between_two() {
+        const CRASH: &str = "Crash Bandicoot™ 4: It’s About Time";
+        // Steam's catalog as a table: app, title, kind.
+        let catalog = |id: u32| async move {
+            let (title, kind) = match id {
+                1378990 => (CRASH, "game"),
+                7 => ("Crash Bandicoot 4: Soundtrack", "music"),
+                8 => ("Borderlands 3", "game"),
+                9 => ("Borderlands 3: Bounty of Blood", "dlc"),
+                10 => ("Tekken 8: First Round", "game"),
+                11 => ("Tekken 8: Second Round", "game"),
+                _ => return None,
+            };
+            Some(json!({ "steamCatalogType": kind, "steamCatalogTitle": title, "description": "text" }))
+        };
+        let found = |title: &'static str, ids: &'static [u32]| async move {
+            let mut listed = Vec::new();
+            for id in ids { listed.push((catalog(*id).await.unwrap()["steamCatalogTitle"].as_str().unwrap().to_owned(), *id)); }
+            steam_match_among(title, &json!({}), listed, catalog).await.map(|(id, _)| id)
+        };
+        // Battle.net's name for the game, and Steam's only result for it.
+        assert_eq!(found("Crash Bandicoot 4", &[1378990]).await, Ok(1378990));
+        // A soundtrack sold under the game's name is not the game.
+        assert_eq!(found("Crash Bandicoot 4", &[7, 1378990]).await, Ok(1378990));
+        assert_eq!(found("Crash Bandicoot 4", &[7]).await, Err(Miss::NoMatch));
+        // The game's own page is opened; its subtitled add-on is not even looked at.
+        assert_eq!(found("Borderlands 3", &[9, 8]).await, Ok(8));
+        // Two games that both add a subtitle: nothing says which one, so neither.
+        assert_eq!(found("Tekken 8", &[10, 11]).await, Err(Miss::NoMatch));
+        assert_eq!(found("Crash Bandicoot", &[1378990]).await, Err(Miss::NoMatch));
+    }
+
+    #[tokio::test]
+    async fn a_catalog_that_never_answers_costs_only_its_own_time() {
+        let never = within_budget(Duration::from_millis(30), std::future::pending::<Result<Value, Miss>>());
+        let quick = within_budget(Duration::from_millis(30), async { Ok::<_, Miss>(json!({ "description": "text" })) });
+        let refused = within_budget(Duration::from_millis(30), async { Err::<Value, _>(Miss::Failed) });
+        let started = Instant::now();
+        let (never, quick, refused) = futures::join!(never, quick, refused);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(never, Err(Miss::Timeout));
+        assert_eq!(quick.unwrap()["description"], "text");
+        assert_eq!(refused, Err(Miss::Failed));
+    }
+
+    #[test]
+    fn a_page_without_a_description_says_why_with_one_code() {
+        use crate::failure::Code;
+        let all = [("steam", Miss::NoMatch), ("igdb", Miss::NoMatch), ("ign", Miss::NoMatch), ("launchbox", Miss::NoMatch)];
+        assert_eq!(details_miss(&all), (Code::DetailsNoMatch,
+            "steam: no match, igdb: no match, ign: no match, launchbox: no match".into()));
+        assert_eq!(details_miss(&[("steam", Miss::NoMatch), ("igdb", Miss::Failed)]).0, Code::DetailsSourceFailed);
+        let slow = details_miss(&[("steam", Miss::Failed), ("launchbox", Miss::Timeout)]);
+        assert_eq!(slow, (Code::DetailsTimeout, "steam: not read, launchbox: timeout".into()));
+        assert_eq!(details_miss(&[]).0, Code::DetailsNoMatch);
     }
 
     #[tokio::test]

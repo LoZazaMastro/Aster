@@ -74,7 +74,7 @@ export function money(value: number, currency: string | null): string {
 }
 
 export function speedText(bytesPerSecond: number): string {
-  if (bytesPerSecond < 100_000) {
+  if (bytesPerSecond < 99_950) {
     const kilobytes = bytesPerSecond / 1000;
     const options = kilobytes > 0 && kilobytes < 1 ? { maximumSignificantDigits: 2 } : { maximumFractionDigits: 1 };
     return t("{n} kB/s", { n: kilobytes.toLocaleString(locale(), options) });
@@ -89,14 +89,57 @@ export function timeLeft(seconds: number): string {
   return h ? t("{h} h {m} min left", { h, m: minutes % 60 }) : t("{m} min left", { m: minutes });
 }
 
+/** Steam reports network bytes during download and bytes to apply during installation.
+ * Neither is the final installed size, particularly for patches. */
+export function installSizeStat(p: InstallProgress, fallback?: number | null) {
+  const steam = p.id.startsWith("steam:");
+  // Windows reports 1 until it knows the size.
+  const all = Number.isSafeInteger(p.total) && p.total > 1 ? p.total : steam ? null : fallback;
+  if (steam) {
+    if (p.state === "installing") {
+      return { shown: all && p.downloaded > 0 ? { value: size(all), label: t("Installing…") } : null, all: null };
+    }
+    if (!["downloading", "paused", "pending"].includes(p.state)) return { shown: null, all: null };
+    if (!(p.downloaded > 0)) return { shown: all ? { value: size(all), label: t("Download size") } : null, all };
+  }
+  const label = all ? t("of {size}", { size: size(all) }) : p.downloaded ? t("Downloaded") : t("Download size");
+  return { shown: { value: size(p.downloaded), label }, all };
+}
+
 export function installLabel(p: InstallProgress): string {
-  const percent = Math.round(p.percent);
   const source = p.id.split(":", 1)[0] as Source;
+  // Steam uses different byte counters for transfer and staging. Match the
+  // activity ring whenever we have the actual numerator and denominator.
+  const measured = steamBytesKnown(p);
+  const value = measured ? 100 * p.downloaded / p.total : Number.isFinite(p.percent) ? p.percent : 0;
+  const limit = p.state === "downloading" || (measured && p.downloaded < p.total) ? 99 : 100;
+  const percent = Math.min(limit, Math.max(0, Math.floor(value)));
+  // The store's own step comes first: «Download 40%» while it checks files or waits would be wrong.
+  if (p.state === "downloading" || p.state === "installing") {
+    if (p.phase === "retrying") return retryLabel(p.retryAt);
+    if (p.phase === "verifying") {
+      return p.state === "installing" && p.total > 0 && percent < 100 ? t("Verifying files… {percent}%", { percent }) : t("Verifying files…");
+    }
+  }
+  // DLC go through the update queue but never read as the game's update.
+  if (p.content === "dlc") {
+    if (p.state === "pending" && source === "steam") return t("Waiting for Steam…");
+    if (p.state === "pending") return p.queuePosition ? [t("Queued"), SOURCE_NAME[source], "#" + p.queuePosition].filter(Boolean).join(" · ") : t("Waiting to install…");
+    if (p.state === "downloading" && !downloadComplete(p)) {
+      return p.total > 0 ? t("Downloading DLC… {percent}%", { percent }) : t("Downloading DLC…");
+    }
+    if (p.state === "downloading" || p.state === "installing") return t("Installing DLC…");
+    if (p.state === "done") return t("Installed");
+  }
   switch (p.state) {
     case "client":
-      if (source === "steam") return t("Confirm the installation in Steam");
+      // Steam reaches this state only when its own window asks for the install: say where to answer.
+      if (source === "steam") return t("Confirm the installation in Steam's window");
       return t("Waiting for {store}", { store: SOURCE_NAME[source] ?? t("Store") });
     case "pending":
+      if (p.queuePosition && p.queuePosition > 0) {
+        return [t(p.update ? "Update queued" : "Queued"), SOURCE_NAME[source], "#" + p.queuePosition].filter(Boolean).join(" · ");
+      }
       return p.id.startsWith("steam:") ? t("Waiting for Steam…") : t("Waiting to install…");
     case "paused":
       return t(p.update ? "Update paused" : "Install paused");
@@ -105,13 +148,58 @@ export function installLabel(p: InstallProgress): string {
     case "done":
       return t("Installed");
     case "downloading":
+      // Andrea, 19 Dec: a finished download is no longer «Download 100%». Stores keep reporting
+      // "downloading" while they unpack and check the files, so a complete download reads as the next step.
+      if (downloadComplete(p)) return t("Installing…");
       // An update has two steps, as Steam shows them: the download, then applying it to the game.
       if (p.update) return t("Downloading update… {percent}%", { percent });
       return p.total > 0 ? t("Downloading… {percent}%", { percent }) : t("Downloading…");
     default:
+      if (p.update && source === "steam" && (p.total <= 0 || percent === 100)) return t("Installing…");
       if (p.update) return t("Applying update… {percent}%", { percent });
       return percent >= 100 || p.total <= 0 ? t("Installing…") : t("Installing… {percent}%", { percent });
   }
+}
+
+/** «Waiting to retry · 0:08» until the store tries again, then «Retrying…». */
+export function retryLabel(at: number | undefined, now = Date.now()): string {
+  const left = at === undefined || !Number.isFinite(at) ? 0 : Math.ceil((at - now) / 1000);
+  return left > 0 ? t("Waiting to retry · {time}", { time: countdownClock(left) }) : t("Retrying…");
+}
+
+/** «File in use · retrying in 0:04» while a move waits for a file another program holds. */
+export function fileInUseLabel(at: number | undefined, now = Date.now()): string {
+  const left = at === undefined || !Number.isFinite(at) ? 0 : Math.ceil((at - now) / 1000);
+  return left > 0 ? t("File in use · retrying in {time}", { time: countdownClock(left) }) : t("Retrying…");
+}
+
+function countdownClock(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function steamBytesKnown(p: InstallProgress): boolean {
+  return p.id.startsWith("steam:") && Number.isSafeInteger(p.total) && p.total > 0
+    && Number.isSafeInteger(p.downloaded) && p.downloaded >= 0;
+}
+
+// A single-precision percentage can round to 100 before the last bytes arrive.
+export function downloadComplete(p: InstallProgress): boolean {
+  if (steamBytesKnown(p)) return p.downloaded >= p.total;
+  return p.percent >= 100 || (p.total > 0 && p.downloaded >= p.total);
+}
+
+// In the Steam queue only a partial byte counter belongs to this download.
+// The overall percentage may still describe a previous or pending disk step.
+export function installBarPercent(p: InstallProgress): number | undefined {
+  if (!p.id.startsWith("steam:")) return p.percent;
+  if (p.state === "downloading" && downloadComplete(p)) return undefined;
+  if ((p.state === "downloading" || p.state === "paused") && steamBytesKnown(p)) return 100 * Math.min(p.downloaded, p.total) / p.total;
+  if (p.state === "pending" || p.state === "installing") {
+    if (!steamBytesKnown(p) || p.downloaded <= 0 || p.downloaded > p.total) return undefined;
+    if (p.state === "pending" && p.downloaded === p.total) return undefined;
+    return 100 * p.downloaded / p.total;
+  }
+  return p.percent;
 }
 
 export function hash(s: string): number {

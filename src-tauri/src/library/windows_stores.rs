@@ -26,18 +26,51 @@ pub(crate) fn gog_removal(game: &Game) -> Option<super::Removal> {
         if root != Path::new(game.install_dir.as_ref()?).canonicalize().ok()? { return None; }
         let program = root.join("unins000.exe").canonicalize().ok()?;
         if program.parent() != Some(root.as_path()) || !program.is_file() { return None; }
-        return Some(super::Removal{marker:program.clone(),command:std::process::Command::new(program),registry:games,key});
+        return Some(super::Removal{exe:PathBuf::from(super::real_path(&program.to_string_lossy())),
+            // GOG's uninstaller is Inno Setup's: these make it remove the game without its own windows. Aster has
+            // already asked the player.
+            arguments:"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART".into(),marker:program,registry:games,key});
     }
     None
 }
 
+/// A store's registry list: None when the store is not installed; the read error when the key is
+/// there but cannot be opened, so its games are kept rather than dropped.
+fn store_key(path: &str) -> Result<Option<winreg::RegKey>, std::io::Error> {
+    match winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(path) {
+        Ok(key) => Ok(Some(key)),
+        Err(error) if !super::read_failed(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Every game key of a store list; a key that cannot be enumerated or opened is reported and
+/// skipped, the others are read.
+fn game_keys(root: &winreg::RegKey, store: &'static str, out: &mut Scan) -> Vec<(String, winreg::RegKey)> {
+    let mut keys = Vec::new();
+    for key in root.enum_keys() {
+        match key {
+            Ok(name) => match root.open_subkey(&name) {
+                Ok(sub) => keys.push((name, sub)),
+                Err(error) => out.skip_record(store, &format!("key {name}: {error}")),
+            },
+            Err(error) => out.skip_record(store, &format!("key list: {error}")),
+        }
+    }
+    keys
+}
+
 pub fn scan_gog() -> Scan {
-    let Some(root) = reg::hklm(r"SOFTWARE\WOW6432Node\GOG.com\Games") else { return Scan::default() };
+    let mut out = Scan::default();
+    let root = match store_key(r"SOFTWARE\WOW6432Node\GOG.com\Games") {
+        Ok(Some(root)) => root,
+        Ok(None) => return out,
+        Err(error) => { out.store_unreadable("gog", &format!("registry: {error}")); return out; }
+    };
     let galaxy = galaxy_client();
 
     let mut games = Vec::new();
-    for key in root.enum_keys().flatten() {
-        let Ok(sub) = root.open_subkey(&key) else { continue };
+    for (key, sub) in game_keys(&root, "gog", &mut out) {
         let get = |name: &str| sub.get_value::<String, _>(name).unwrap_or_default();
         let (name, path, id) = (get("gameName"), get("path"), get("gameID"));
         let id = if id.is_empty() { key.clone() } else { id };
@@ -61,7 +94,8 @@ pub fn scan_gog() -> Scan {
                 let cwd = get("workingDir");
                 Launch::Exe {
                     path: exe,
-                    args: get("launchParam").split_whitespace().map(String::from).collect(),
+                    // A quoted argument can hold spaces (DOSBox: -conf "..\\some file.conf").
+                    args: crate::epic_install::split_args(&get("launchParam")),
                     cwd: Some(if cwd.is_empty() { path.clone() } else { cwd }),
                 }
             }
@@ -71,7 +105,22 @@ pub fn scan_gog() -> Scan {
         game.install_dir = Some(path);
         games.push(game);
     }
-    Scan { games, asset_dirs: Vec::new() }
+    out.games = games;
+    out
+}
+
+/// The folder GOG's keys give for an installed game (not an add-on).
+pub(crate) fn gog_install_path(id: &str) -> Option<PathBuf> {
+    if !gog_installed(id) { return None; }
+    let root = reg::hklm(r"SOFTWARE\WOW6432Node\GOG.com\Games")?;
+    let found = root.enum_keys().flatten().take(8192).find_map(|key| {
+        let sub = root.open_subkey(&key).ok()?;
+        let get = |field: &str| sub.get_value::<String, _>(field).unwrap_or_default();
+        let registered = get("gameID");
+        let own = if registered.is_empty() { key == id } else { registered == id };
+        (own && get("dependsOn").trim().is_empty()).then(|| PathBuf::from(get("path")))
+    });
+    found.filter(|path| path.is_absolute() && path.is_dir())
 }
 
 pub(crate) fn gog_installed(id: &str) -> bool {
@@ -99,17 +148,21 @@ pub(crate) fn ubisoft_install_state(id: &str) -> super::ExternalInstall {
     let Some(dir)=reg::hklm_str(&format!(r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\{id}"),"InstallDir") else {return ExternalInstall::Unknown;};
     let dir=PathBuf::from(dir.replace('/',"\\"));
     if !dir.is_absolute() || !dir.is_dir(){return ExternalInstall::Unknown;}
-    if crate::client_lifecycle::ubisoft_payload(&dir) {ExternalInstall::Complete} else {ExternalInstall::Incomplete}
+    if crate::client_lifecycle::ubisoft_installed(&dir) {ExternalInstall::Complete} else {ExternalInstall::Incomplete}
 }
 
 pub fn scan_ubisoft() -> Scan {
-    let Some(root) = reg::hklm(r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs") else { return Scan::default() };
+    let mut out = Scan::default();
+    let root = match store_key(r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs") {
+        Ok(Some(root)) => root,
+        Ok(None) => return out,
+        Err(error) => { out.store_unreadable("ubisoft", &format!("registry: {error}")); return out; }
+    };
     let mut games = Vec::new();
-    for id in root.enum_keys().flatten() {
-        let Ok(sub) = root.open_subkey(&id) else { continue };
+    for (id, sub) in game_keys(&root, "ubisoft", &mut out) {
         let dir: String = sub.get_value("InstallDir").unwrap_or_default();
         let dir = dir.replace('/', "\\");
-        if !Path::new(&dir).is_absolute() || !crate::client_lifecycle::ubisoft_payload(Path::new(&dir)) {
+        if !Path::new(&dir).is_absolute() || !crate::client_lifecycle::ubisoft_installed(Path::new(&dir)) {
             continue;
         }
         let name = reg::hklm_str(&format!(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Uplay Install {id}"), "DisplayName")
@@ -120,7 +173,8 @@ pub fn scan_ubisoft() -> Scan {
         game.install_dir = Some(dir);
         games.push(game);
     }
-    Scan { games, asset_dirs: Vec::new() }
+    out.games = games;
+    out
 }
 
 #[derive(Deserialize)]
@@ -144,6 +198,9 @@ struct XboxDiscovery {
     /// Cuphead) are among them, with every other Store app. Only an Xbox title of the account makes one a game.
     #[serde(default)]
     apps: Vec<UwpApp>,
+    /// The game folders under XboxGames, when the package list already walked them.
+    #[serde(skip)]
+    flat: Option<Vec<PathBuf>>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -168,16 +225,214 @@ pub(crate) fn installed_uwp_game(family: &str, name: &str) -> Option<Game> {
     let executable = Path::new(&app.executable);
     if !relative_location(executable) || xbox_payload_missing(&loc, &[app.executable.clone()]) { return None; }
     let app_id = if app.app_id.is_empty() { "App" } else { &app.app_id };
+    if crate::gamepass::stub_app(app_id) { return None; }
     let mut game = Game::new("xbox", &app.family, name.to_owned(), Launch::Uri { uri: format!(r"shell:AppsFolder\{}!{app_id}", app.family) });
     game.install_dir = Some(app.location.clone());
     game.exe_names = crate::model::exe_name(&app.executable).into_iter().collect();
     Some(game)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 struct StartApp {
     name: String,
     aumid: String,
+}
+
+/// The package states Windows reports while a package can't be used: still being staged
+/// (Gaming Services halfway through a download), on a drive that is gone or offline, or
+/// waiting for a repair. Such a package is not an installed game yet, whatever its folder holds.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct PackageHealth {
+    partially_staged: bool,
+    not_available: bool,
+    offline: bool,
+    needs_remediation: bool,
+}
+
+impl PackageHealth {
+    fn usable(self) -> bool {
+        !(self.partially_staged || self.not_available || self.offline || self.needs_remediation)
+    }
+}
+
+/// What the scan needs from one registered package. Only cheap properties are read for
+/// every package; files and app list entries are read for the few that matter.
+#[derive(Clone, Default, Debug)]
+struct PackageFacts {
+    family: String,
+    /// The identity name, the part of the family before the publisher id.
+    name: String,
+    location: String,
+    framework: bool,
+    resource: bool,
+    optional: bool,
+    store_signed: bool,
+    health: PackageHealth,
+    /// The install folder holds MicrosoftGame.config: a GDK game or one of its add-ons.
+    game_config: bool,
+    manifest: ManifestApp,
+    /// The display name Windows resolved for the package, read for games only.
+    display: Option<String>,
+}
+
+impl PackageFacts {
+    fn listed(&self) -> bool {
+        !self.framework && !self.resource && self.health.usable() && !self.location.is_empty()
+    }
+}
+
+/// The first application an AppxManifest.xml declares, and whether the package extends another.
+#[derive(Clone, Default, Debug, PartialEq)]
+struct ManifestApp {
+    app_id: Option<String>,
+    executable: Option<String>,
+    display: Option<String>,
+    main_dependency: bool,
+}
+
+fn parse_appx_manifest(text: &str) -> ManifestApp {
+    let Ok(doc) = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')) else { return ManifestApp::default() };
+    let root = doc.root_element();
+    if root.tag_name().name() != "Package" {
+        return ManifestApp::default();
+    }
+    fn child<'a, 'input>(node: roxmltree::Node<'a, 'input>, name: &str) -> Option<roxmltree::Node<'a, 'input>> {
+        node.children().find(|n| n.tag_name().name() == name)
+    }
+    let app = child(root, "Applications").and_then(|apps| child(apps, "Application"));
+    let attr = |name: &str| app.and_then(|node| node.attribute(name)).map(str::trim)
+        .filter(|value| !value.is_empty()).map(String::from);
+    let display = child(root, "Properties").and_then(|props| child(props, "DisplayName"))
+        .and_then(|node| node.text()).map(str::trim).filter(|text| !text.is_empty()).map(String::from);
+    let main_dependency = child(root, "Dependencies")
+        .is_some_and(|deps| deps.children().any(|n| n.tag_name().name() == "MainPackageDependency"));
+    ManifestApp { app_id: attr("Id"), executable: attr("Executable"), display, main_dependency }
+}
+
+/// Builds the same inventory the PowerShell query gave, from the packages Windows listed.
+fn discovery_from(packages: &[PackageFacts], starts: Vec<StartApp>, drives: Vec<PathBuf>) -> XboxDiscovery {
+    let mut games = Vec::new();
+    let mut apps = Vec::new();
+    for pkg in packages.iter().filter(|pkg| pkg.listed()) {
+        if pkg.game_config {
+            games.push(AppxGame {
+                family: pkg.family.clone(),
+                location: pkg.location.clone(),
+                app_id: pkg.manifest.app_id.clone(),
+                display: pkg.display.clone().or_else(|| pkg.manifest.display.clone()),
+                optional: pkg.optional || pkg.manifest.main_dependency,
+            });
+            continue;
+        }
+        let Some(exe) = pkg.manifest.executable.as_deref() else { continue };
+        if pkg.optional || !pkg.store_signed || !exe.to_ascii_lowercase().ends_with(".exe") {
+            continue;
+        }
+        apps.push(UwpApp {
+            family: pkg.family.clone(),
+            location: pkg.location.clone(),
+            app_id: pkg.manifest.app_id.clone().unwrap_or_default(),
+            executable: exe.to_owned(),
+        });
+    }
+    let starts = starts.into_iter().filter(|app| app.aumid.contains('!')).collect();
+    XboxDiscovery { packages: games, starts, drives, apps, flat: None }
+}
+
+/// App list entries are read only for game packages and for packages whose identity matches a
+/// game folder under XboxGames: those are the only places the scan looks them up.
+fn wants_entries(pkg: &PackageFacts, identities: &HashSet<String>) -> bool {
+    pkg.listed() && !pkg.optional && (pkg.game_config || identities.contains(&pkg.name.to_ascii_lowercase()))
+}
+
+fn fixed_drives() -> Vec<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8).filter(|bit| mask & (1 << bit) != 0).filter_map(|bit| {
+        let drive = format!("{}:\\", char::from(b'A' + bit));
+        let wide: Vec<u16> = drive.encode_utf16().chain([0]).collect();
+        // 3 is a fixed disk; a card reader with no card fails the metadata read.
+        (unsafe { GetDriveTypeW(wide.as_ptr()) } == 3 && std::fs::metadata(&drive).is_ok()).then(|| PathBuf::from(drive))
+    }).collect()
+}
+
+/// Reads the package list straight from Windows. A failure here means the API itself is
+/// missing or refused, and the caller falls back to PowerShell.
+fn winrt_discovery() -> windows::core::Result<XboxDiscovery> {
+    use windows::core::HSTRING;
+    use windows::Management::Deployment::{PackageManager, PackageTypes};
+
+    static MTA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    MTA.get_or_init(|| unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }.is_ok());
+
+    let manager = PackageManager::new()?;
+    let list = manager.FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main | PackageTypes::Optional)?;
+    let mut packages = Vec::new();
+    let mut handles = Vec::new();
+    for package in list {
+        if let Some(facts) = package_facts(&package)? {
+            packages.push(facts);
+            handles.push(package);
+        }
+    }
+
+    let drives = fixed_drives();
+    let flat = flat_game_locations(&drives);
+    let identities: HashSet<String> = flat.iter()
+        .filter_map(|loc| read_shell_visuals(&loc.join("MicrosoftGame.config")).identity)
+        .map(|name| name.to_ascii_lowercase()).collect();
+    let mut starts = Vec::new();
+    for (facts, package) in packages.iter().zip(&handles) {
+        if !wants_entries(facts, &identities) { continue; }
+        let Ok(entries) = package.GetAppListEntries() else { continue };
+        for entry in &entries {
+            let Ok(aumid) = entry.AppUserModelId() else { continue };
+            let name = entry.DisplayInfo().and_then(|info| info.DisplayName()).map(|n| n.to_string()).unwrap_or_default();
+            starts.push(StartApp { name, aumid: aumid.to_string() });
+        }
+    }
+    let mut found = discovery_from(&packages, starts, drives);
+    found.flat = Some(flat);
+    Ok(found)
+}
+
+fn package_facts(package: &windows::ApplicationModel::Package) -> windows::core::Result<Option<PackageFacts>> {
+    use windows::ApplicationModel::PackageSignatureKind;
+    if package.IsFramework()? || package.IsResourcePackage().unwrap_or(false) {
+        return Ok(None);
+    }
+    let status = package.Status()?;
+    let health = PackageHealth {
+        partially_staged: status.IsPartiallyStaged().unwrap_or(false),
+        not_available: status.NotAvailable()?,
+        offline: status.PackageOffline()?,
+        needs_remediation: status.NeedsRemediation()?,
+    };
+    let id = package.Id()?;
+    let mut facts = PackageFacts { family: id.FamilyName()?.to_string(), name: id.Name()?.to_string(), health, ..Default::default() };
+    if !health.usable() {
+        return Ok(Some(facts));
+    }
+    facts.location = match package.InstalledPath() {
+        Ok(path) => path.to_string(),
+        // Windows older than 2004 has no InstalledPath: let PowerShell do the whole scan.
+        Err(error) if error.code() == windows::Win32::Foundation::E_NOINTERFACE => return Err(error),
+        Err(_) => String::new(),
+    };
+    if facts.location.is_empty() {
+        return Ok(Some(facts));
+    }
+    facts.optional = package.IsOptional().unwrap_or(false);
+    facts.store_signed = package.SignatureKind().is_ok_and(|kind| kind == PackageSignatureKind::Store);
+    let loc = Path::new(&facts.location);
+    facts.game_config = loc.join("MicrosoftGame.config").is_file();
+    if facts.game_config || (facts.store_signed && !facts.optional) {
+        facts.manifest = std::fs::read_to_string(loc.join("AppxManifest.xml")).map(|text| parse_appx_manifest(&text)).unwrap_or_default();
+    }
+    if facts.game_config {
+        facts.display = package.DisplayName().ok().map(|name| name.to_string()).filter(|name| !name.trim().is_empty());
+    }
+    Ok(Some(facts))
 }
 
 const XBOX_QUERY: &str = r#"
@@ -214,18 +469,33 @@ fn is_launcher(name: &str) -> bool {
 }
 
 pub fn scan_xbox() -> Scan {
+    let found = match winrt_discovery() {
+        Ok(found) => found,
+        Err(error) => {
+            crate::failure::warn(crate::failure::Code::XboxInventoryFallback,
+                &format!("package list unavailable ({:#010x}), reading it through PowerShell", error.code().0));
+            let Some(found) = powershell_discovery() else {
+                // Neither inventory answered: that says nothing about what is installed.
+                let mut out = Scan::default();
+                out.store_unreadable("xbox", "no package list from Windows");
+                return out;
+            };
+            found
+        }
+    };
+    scan_xbox_discovered(found)
+}
+
+fn powershell_discovery() -> Option<XboxDiscovery> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", XBOX_QUERY])
         .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    let Ok(output) = output else { return Scan::default() };
+        .output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
-    let Ok(found) = serde_json::from_str::<XboxDiscovery>(text.trim().trim_start_matches('\u{feff}')) else { return Scan::default() };
-
-    scan_xbox_discovered(found)
+    serde_json::from_str::<XboxDiscovery>(text.trim().trim_start_matches('\u{feff}')).ok()
 }
 
 fn scan_xbox_discovered(found: XboxDiscovery) -> Scan {
@@ -253,7 +523,8 @@ fn scan_xbox_discovered(found: XboxDiscovery) -> Scan {
         }
     }
 
-    for loc in flat_game_locations(&found.drives) {
+    let flat = found.flat.unwrap_or_else(|| flat_game_locations(&found.drives));
+    for loc in flat {
         let visuals = read_shell_visuals(&loc.join("MicrosoftGame.config"));
         if visuals.content_pack {
             continue;
@@ -271,7 +542,8 @@ fn scan_xbox_discovered(found: XboxDiscovery) -> Scan {
 }
 
 fn xbox_game(loc: &Path, visuals: &ShellVisuals, family: &str, app_id: &str, display: Option<&str>) -> Option<Game> {
-    if xbox_payload_missing(loc, &visuals.executables) {
+    if crate::gamepass::stub_app(app_id) || (!visuals.app_ids.is_empty() && visuals.app_ids.iter().all(|id| crate::gamepass::stub_app(id)))
+        || xbox_payload_missing(loc, &visuals.executables) {
         return None;
     }
     let name = [visuals.name.as_deref(), display].into_iter().flatten()
@@ -440,6 +712,17 @@ fn folder_name(loc: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_store_that_is_not_installed_is_not_an_unreadable_store() {
+        assert!(matches!(store_key(r"SOFTWARE\Aster test\No such store"), Ok(None)));
+        // A key that cannot be opened is reported and skipped; the list goes on.
+        let mut out = Scan::default();
+        out.skip_record("gog", "key 1207658924: access denied");
+        out.skip_record("gog", "key 1207658925: access denied");
+        assert_eq!(out.partial, ["gog"]);
+        assert!(out.unreadable.is_empty());
+    }
+
     /// Shaped like Microsoft's sample DLC config for the GDK.
     const CONTENT_PACK: &str = r##"<?xml version="1.0" encoding="utf-8"?>
 <Game configVersion="1">
@@ -521,6 +804,128 @@ mod tests {
         let no_ids = parse_config(&GAME.replace(" Id=\"Game\"", ""));
         assert_eq!(registered_app(&no_ids, &starts[2..]).map(|app| app.aumid.as_str()), Some(app));
         assert!(registered_app(&no_ids, &starts).is_none());
+    }
+
+    const APPX_GAME: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10">
+  <Identity Name="Studio.Shooter" Publisher="CN=Studio" Version="1.0.0.0"/>
+  <Properties><DisplayName>ms-resource:AppName</DisplayName></Properties>
+  <Applications>
+    <Application Id="Game" Executable="shooter.exe" EntryPoint="Windows.FullTrustApplication"/>
+    <Application Id="Tool" Executable="tool.exe"/>
+  </Applications>
+</Package>"#;
+
+    const APPX_DLC: &str = r#"<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3">
+  <Properties><DisplayName>Shooter - Maps</DisplayName></Properties>
+  <Dependencies><uap3:MainPackageDependency Name="Studio.Shooter"/></Dependencies>
+</Package>"#;
+
+    fn package(name: &str) -> PackageFacts {
+        PackageFacts {
+            family: format!("{name}_8wekyb3d8bbwe"),
+            name: name.into(),
+            location: format!(r"C:\XboxGames\{name}\Content"),
+            store_signed: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reads_the_first_application_and_the_main_package_dependency() {
+        let game = parse_appx_manifest(APPX_GAME);
+        assert_eq!(game.app_id.as_deref(), Some("Game"));
+        assert_eq!(game.executable.as_deref(), Some("shooter.exe"));
+        assert_eq!(game.display.as_deref(), Some("ms-resource:AppName"));
+        assert!(!game.main_dependency);
+
+        let dlc = parse_appx_manifest(APPX_DLC);
+        assert!(dlc.main_dependency && dlc.app_id.is_none());
+        assert_eq!(dlc.display.as_deref(), Some("Shooter - Maps"));
+        assert_eq!(parse_appx_manifest("<Game/>"), ManifestApp::default());
+        assert_eq!(parse_appx_manifest("not xml"), ManifestApp::default());
+    }
+
+    #[test]
+    fn a_package_windows_cannot_use_is_not_installed() {
+        assert!(PackageHealth::default().usable());
+        for broken in [
+            PackageHealth { partially_staged: true, ..Default::default() },
+            PackageHealth { not_available: true, ..Default::default() },
+            PackageHealth { offline: true, ..Default::default() },
+            PackageHealth { needs_remediation: true, ..Default::default() },
+        ] {
+            assert!(!broken.usable(), "{broken:?}");
+            let pkg = PackageFacts { health: broken, game_config: true, manifest: parse_appx_manifest(APPX_GAME), ..package("Studio.Shooter") };
+            let found = discovery_from(&[pkg.clone()], Vec::new(), Vec::new());
+            assert!(found.packages.is_empty() && found.apps.is_empty());
+            assert!(!wants_entries(&pkg, &HashSet::from(["studio.shooter".to_owned()])));
+        }
+    }
+
+    #[test]
+    fn maps_packages_like_the_powershell_query() {
+        let game = PackageFacts { game_config: true, manifest: parse_appx_manifest(APPX_GAME), display: Some("Shooter".into()), ..package("Studio.Shooter") };
+        let dlc = PackageFacts { game_config: true, manifest: parse_appx_manifest(APPX_DLC), ..package("Studio.ShooterMaps") };
+        let optional = PackageFacts { game_config: true, optional: true, ..package("Studio.ShooterPack") };
+        let uwp = PackageFacts { manifest: ManifestApp { app_id: Some("App".into()), executable: Some("Forza.EXE".into()), ..Default::default() }, ..package("Studio.Forza") };
+        let sideloaded = PackageFacts { store_signed: false, ..uwp.clone() };
+        let script_app = PackageFacts { manifest: ManifestApp { executable: Some("app.js".into()), ..Default::default() }, ..package("Studio.Web") };
+        let framework = PackageFacts { framework: true, game_config: true, ..package("Microsoft.VCLibs") };
+        let resource = PackageFacts { resource: true, game_config: true, ..package("Studio.Shooter.it") };
+        let no_location = PackageFacts { location: String::new(), game_config: true, ..package("Studio.Gone") };
+        let starts = vec![
+            StartApp { name: "Shooter".into(), aumid: "Studio.Shooter_8wekyb3d8bbwe!Game".into() },
+            StartApp { name: "Not a package app".into(), aumid: "Microsoft.Windows.Explorer".into() },
+        ];
+        let found = discovery_from(&[game, dlc, optional, uwp, sideloaded, script_app, framework, resource, no_location], starts, vec![PathBuf::from(r"D:\")]);
+
+        let games: Vec<_> = found.packages.iter().map(|p| (p.family.as_str(), p.app_id.as_deref(), p.display.as_deref(), p.optional)).collect();
+        assert_eq!(games, [
+            ("Studio.Shooter_8wekyb3d8bbwe", Some("Game"), Some("Shooter"), false),
+            ("Studio.ShooterMaps_8wekyb3d8bbwe", None, Some("Shooter - Maps"), true),
+            ("Studio.ShooterPack_8wekyb3d8bbwe", None, None, true),
+        ]);
+        let apps: Vec<_> = found.apps.iter().map(|a| (a.family.as_str(), a.app_id.as_str(), a.executable.as_str())).collect();
+        assert_eq!(apps, [("Studio.Forza_8wekyb3d8bbwe", "App", "Forza.EXE")]);
+        assert_eq!(found.starts.len(), 1);
+        assert_eq!(found.drives, [PathBuf::from(r"D:\")]);
+    }
+
+    #[test]
+    fn app_entries_are_read_only_where_the_scan_uses_them() {
+        let flat = HashSet::from(["studio.flat".to_owned()]);
+        assert!(wants_entries(&PackageFacts { game_config: true, ..package("Studio.Shooter") }, &flat));
+        assert!(wants_entries(&package("Studio.Flat"), &flat));
+        assert!(!wants_entries(&package("Studio.Notes"), &flat));
+        assert!(!wants_entries(&PackageFacts { optional: true, game_config: true, ..package("Studio.Pack") }, &flat));
+    }
+
+    #[test]
+    fn a_staged_game_keeps_its_id_once_it_is_ready() {
+        let dir = std::env::temp_dir().join(format!("aster-xbox-scan-{}", std::process::id()));
+        let content = dir.join("Shooter").join("Content");
+        std::fs::create_dir_all(&content).unwrap();
+        std::fs::write(content.join("MicrosoftGame.config"), GAME).unwrap();
+        std::fs::write(content.join("shooter.exe"), b"MZ").unwrap();
+        let ready = PackageFacts {
+            location: content.to_string_lossy().into_owned(),
+            game_config: true,
+            manifest: parse_appx_manifest(APPX_GAME),
+            ..package("Studio.Shooter")
+        };
+        let staged = PackageFacts { health: PackageHealth { partially_staged: true, ..Default::default() }, ..ready.clone() };
+        let flat = |found: XboxDiscovery| XboxDiscovery { flat: Some(Vec::new()), ..found };
+
+        assert!(scan_xbox_discovered(flat(discovery_from(&[staged], Vec::new(), Vec::new()))).games.is_empty());
+        let scan = scan_xbox_discovered(flat(discovery_from(&[ready], Vec::new(), Vec::new())));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(scan.games.len(), 1);
+        let game = &scan.games[0];
+        assert_eq!((game.id.as_str(), game.name.as_str()), ("xbox:Studio.Shooter_8wekyb3d8bbwe", "Shooter"));
+        assert!(matches!(&game.launch, Launch::Uri { uri } if uri == r"shell:AppsFolder\Studio.Shooter_8wekyb3d8bbwe!Game"));
     }
 
     #[test]

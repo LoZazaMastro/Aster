@@ -184,13 +184,13 @@ html[data-mouse-idle] :is(.cc-fullscreen, .cc-fullscreen *, .app.is-ambient, .ap
 }
 /* Physical motion clears the idle flags. Keep the actual splash cursor-free through its exit,
    without affecting the launcher dialogs, dashboard or layout preview. */
-html:has(#root > .app > .launch-fade):not(:has(.launch-fade > .steam-dialog-shade)), html:has(#root > .app > .launch-fade):not(:has(.launch-fade > .steam-dialog-shade)) body,
+html[data-shows~="launch-fade"][data-shows~="launch-fade"]:not(#shown):not([data-shows~="launch-fade-steam-dialog-shade"][data-shows~="launch-fade-steam-dialog-shade"]), html[data-shows~="launch-fade"][data-shows~="launch-fade"]:not(#shown):not([data-shows~="launch-fade-steam-dialog-shade"][data-shows~="launch-fade-steam-dialog-shade"]) body,
 html :is(.app > .launch-fade:not(:has(> .steam-dialog-shade)), [data-hide-launch-pointer]),
 html :is(.app > .launch-fade:not(:has(> .steam-dialog-shade)), [data-hide-launch-pointer]) * {
   cursor: none !important;
 }
 /* A click wave can already be in progress when the player presses Play. */
-#root:has(> .app > .launch-fade, > [data-hide-launch-pointer]) ~ .aster-pointer-ripple {
+#root:is([data-shows~="top-app-launch-fade"][data-shows~="top-app-launch-fade"], [data-shows~="top-data-hide-launch-pointer"]) ~ .aster-pointer-ripple {
   visibility: hidden;
 }
 img { display: block; }
@@ -292,7 +292,7 @@ img { display: block; }
     radial-gradient(ellipse 40% 24% at 96% 0%, rgb(0 0 0 / .58) 0%, rgb(0 0 0 / .37) 37%, rgb(0 0 0 / .11) 72%, transparent 100%);
 }
 .app.has-page > .aster-scene > .topbar .topbar-clock,
-.app.has-page:not(:has(.cc-fullscreen, .search, .game-menu-overlay, .game-workspace, .ach, .aster-inline-keyboard, .keyflow, .prompt, .aster-modal, .window-dashboard)) > .hintbar .hint {
+.app.has-page:not(:is([data-shows~="cc-fullscreen"], [data-shows~="search"], [data-shows~="game-menu-overlay"], [data-shows~="game-workspace"], [data-shows~="ach"], [data-shows~="aster-inline-keyboard"], [data-shows~="keyflow"], [data-shows~="prompt"], [data-shows~="aster-modal"], [data-shows~="window-dashboard"])) > .hintbar .hint {
   text-shadow: 0 .08em .2em var(--ui-scrim), 0 0 .65em var(--ui-scrim);
 }
 /* The date clips its own text to an ellipsis. Shade the visible glyphs after that clip. */
@@ -948,6 +948,8 @@ button.stat-achievements:is(:hover, :focus-visible, .is-focused) .stat-label { c
 .app-tile-letter { font-size: 3.4rem; font-weight: 650; color: rgba(255, 255, 255, 0.9); }
 /* A chosen square cover fills the whole tile, as the square covers on Home do. */
 .app-tile-cover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* Opening: the cover dims under Aster's spinner (dark in both themes, as it sits on artwork). */
+.app-tile-starting { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(11 11 12 / .55); color: #f4f4f1; pointer-events: none; animation: fadeIn .16s both; }
 /* An open app: the point of light under its tile. */
 .app-tile-open { position: absolute; left: 50%; bottom: 0.7rem; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--ui-accent); box-shadow: 0 0 0 0.15rem rgb(11 11 12 / .5); transform: translateX(-50%); }
 /* Asking for the second press, then saying it's on its way out. */
@@ -982,7 +984,7 @@ button.stat-achievements:is(:hover, :focus-visible, .is-focused) .stat-label { c
 .home.has-square-shelf .library-card { --cover-aspect: 1; }
 /* Emulation, original boxes of several consoles: rows as wide as the library, one height per row
    (libraryRows.ts justifyRows); each box placed where its row puts it. */
-.grid.library-windowed-grid.is-justified { display: block; position: relative; block-size: var(--library-window-height, auto); }
+.grid.library-windowed-grid.is-justified { display: block; position: relative; }
 .library-justified-cell { position: absolute; }
 .grid .cover { transition: transform var(--ui-dur-move) var(--ui-ease-pop); }
 .grid .cover.is-focused { transform: scale(1.06); z-index: 2; }
@@ -1028,7 +1030,7 @@ button.stat-achievements:is(:hover, :focus-visible, .is-focused) .stat-label { c
 
 .details { position: absolute; inset: 0; z-index: 20; }
 .details[data-fullscreen-overlay] { z-index: 26; }
-.app:has(.details[data-fullscreen-overlay]) .aster-scene > .topbar { visibility: hidden; }
+.app[data-shows~="details-data-fullscreen-overlay"][data-shows~="details-data-fullscreen-overlay"] .aster-scene > .topbar { visibility: hidden; }
 /* The page scrolls when it has more to say than fits; the fade keeps it clear of the top bar. */
 .details-page { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 9rem var(--pad-x) 0; perspective: 110rem; overflow: hidden auto; scrollbar-width: none; mask-image: linear-gradient(transparent 5.5rem, #000 8rem); }
 .details-page::-webkit-scrollbar { display: none; }
@@ -1102,6 +1104,9 @@ button.stat-achievements:is(:hover, :focus-visible, .is-focused) .stat-label { c
   opacity: 1;
 }
 .details-option.is-focused > .btn-label > span { margin-inline-start: .68rem; }
+/* The icon keeps clear space inside its 24-unit box on the left: the name leaves the same on the right,
+   as the HowLongToBeat button does for its own icon. */
+.details-option.is-focused > .btn-label:not(.playtime-label) > span { padding-inline-end: calc(max(14px, 1.45rem) * 3 / 24); }
 html[data-fast-navigation] .details-actions :is(.details-command, .btn-label, .btn-label > span) { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .details-actions .details-command, .details-option .btn-label, .details-option .btn-label > span { transition: none; }
@@ -1264,6 +1269,22 @@ html[data-fast-navigation] .details-actions :is(.details-command, .btn-label, .b
 .viewer .viewer-youtube iframe { width: 100%; height: 100%; border: 0; opacity: 0; pointer-events: none; transition: opacity var(--ui-dur-move) var(--ui-ease-out); }
 .viewer .viewer-youtube[data-shown] iframe { opacity: 1; }
 .viewer[data-idle] :is(.viewer-count, .viewer-paused) { visibility: hidden; }
+/* Andrea, 19 Dec: a video or picture left alone hides every hint, Navigation menu and Control Center included.
+   The whole bar fades, and comes back at the first input, at the viewer's own pace. */
+.app > .hintbar[data-viewer] {
+  animation: none;
+  transition: opacity var(--ui-dur-move) var(--ui-ease-out), visibility var(--ui-dur-move);
+}
+.app > .hintbar[data-viewer="idle"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  /* The two groups opt back into pointer input on the full-width bar. */
+  --hint-pointer: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app > .hintbar[data-viewer] { transition: none !important; }
+}
 .viewer-paused { grid-area: 1 / 1; z-index: 1; width: 6rem; height: 6rem; border-radius: 50%; display: grid; place-items: center; background: rgb(11 11 12 / .7); backdrop-filter: blur(12px); }
 .viewer-paused svg { width: 2.6rem; height: 2.6rem; fill: #fff; }
 .viewer-count { position: absolute; bottom: 2.6rem; left: 0; right: 0; text-align: center; font-weight: 550; color: var(--ink-3); font-variant-numeric: tabular-nums; }
@@ -1294,7 +1315,7 @@ html[data-fast-navigation] .details-actions :is(.details-command, .btn-label, .b
 .setting-sub { margin-top: 0.3rem; font-size: 1.12rem; color: var(--ink-3); line-height: 1.4; }
 .setting-value { font-size: 1.02rem; font-weight: 550; color: var(--ink-2); white-space: nowrap; }
 /* .switch is drawn by the Aster UI toggle (src/design/aster-ui.css). The Gaming Mode setup step
-   keeps its previous switch until Fable redesigns it. */
+   keeps its previous switch. */
 .setup-gaming-option .switch { width: 3.5rem; height: 2rem; background: rgba(255, 255, 255, 0.18); box-shadow: none; }
 .setup-gaming-option .switch > span { top: 0.22rem; left: 0.22rem; margin-top: 0; width: 1.56rem; height: 1.56rem; background: #fff; box-shadow: 0 0.2rem 0.5rem rgba(0, 0, 0, 0.3); transition: transform 0.45s var(--bounce); }
 .setup-gaming-option .switch > span::after { display: none; }
@@ -1312,6 +1333,9 @@ html[data-fast-navigation] .details-actions :is(.details-command, .btn-label, .b
 .pkg-box svg { width: 1.1rem; height: 1.1rem; fill: none; stroke: var(--ui-on-ink); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
 .pkg.is-focused .pkg-box svg { stroke: var(--ui-ink-1); }
 .pkg-name { flex: 1; min-width: 0; font-size: 1.2rem; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A Steam DLC's header art: Steam's 460×215 shape, the same frame on every row. */
+.pkg-art { flex: none; width: 7.4rem; aspect-ratio: 460 / 215; margin: -0.35rem 0 -0.35rem -0.65rem; border-radius: var(--ui-radius-xs); corner-shape: var(--ui-corner); overflow: hidden; background: color-mix(in srgb, currentColor 10%, transparent); }
+.pkg-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .pkg-note { flex: none; font-size: 1rem; opacity: 0.65; font-variant-numeric: tabular-nums; }
 .pkg.is-owned .pkg-note { opacity: 1; font-weight: 600; }
 .pkg-actions { display: flex; gap: 0.8rem; margin-top: 0.6rem; }
@@ -1321,8 +1345,8 @@ html[data-fast-navigation] .details-actions :is(.details-command, .btn-label, .b
 .prompt-card { width: 54rem; display: flex; flex-direction: column; gap: 1.1rem; animation: rise var(--ui-dur-screen) var(--ui-ease-out) both; }
 .aster-text-prompt { z-index: 58; animation: none; }
 .aster-text-prompt .prompt-card { animation: none; width: min(54rem, calc(100vw - 36px)); }
-.app:has(.aster-text-prompt) > .hintbar { display: flex; }
-.app:has(.aster-text-prompt) .cc-control-band .hintbar { visibility: hidden; }
+.app[data-shows~="aster-text-prompt"] > .hintbar { display: flex; }
+.app[data-shows~="aster-text-prompt"] .cc-control-band .hintbar { visibility: hidden; }
 .prompt-input { padding: 1.1rem 1.4rem; border-radius: var(--ui-radius-md); corner-shape: var(--ui-corner); border: 1px solid var(--ui-line-strong); background: var(--ui-surface-1); outline: none; color: var(--ui-ink-1); font: inherit; font-size: 1.5rem; font-weight: 550; caret-color: var(--ui-accent); }
 .prompt-input:focus { border-color: transparent; box-shadow: var(--ui-focus); }
 .prompt-hint { font-size: 1rem; color: var(--ink-3); }
@@ -1761,7 +1785,12 @@ html[data-pointer-navigation] :is(.setup-lang, .setup-action):not(:disabled):not
 .launch-fade { position: absolute; inset: 0; z-index: 45; }
 .launch { position: absolute; inset: 0; z-index: 45; display: grid; place-items: center; overflow: hidden; background: #000; }
 .launch-fade > .launch { z-index: 0; }
+.launch-fade[data-released] { background: var(--ui-canvas); }
 .launch.phase-started :is(.launch-art, .launch-center, .launch-status) { animation: fadeOut .5s var(--ease) forwards; }
+/* Item 74: the Control Center fades in over the finestra d'avvio. Keep only its backdrop under the panel, so the
+   launch title never shows through. filter, not opacity: Motion writes an inline opacity on .launch-center. */
+.launch > :not(.launch-art) { transition: filter var(--ui-dur-base) var(--ui-ease-out); }
+.launch[data-covered] > :not(.launch-art) { filter: opacity(0); }
 .launch.phase-timeout, .launch.phase-error { animation: fadeOut 0.6s 3.7s ease both; }
 @keyframes fadeOut { to { opacity: 0; } }
 .launch::after { content: ""; position: absolute; inset: 0; background: linear-gradient(0deg, #0009, transparent 23%); pointer-events: none; }
@@ -1845,7 +1874,7 @@ html[data-pointer-navigation] :is(.setup-lang, .setup-action):not(:disabled):not
 
 .setup-backup-entry { margin-top: 1.6rem; }
 .setup-backup-entry .setup-action { font-size: .9rem; color: var(--ink-2); }
-body:has(.setup-backup-panel) .folder-picker-dialog { z-index: 53; }
+body[data-shows~="setup-backup-panel"] .folder-picker-dialog { z-index: 53; }
 .artwork-loading {
   position: absolute;
   z-index: 1;
@@ -1889,7 +1918,7 @@ html[data-pointer-navigation] button:has(.cancel-glyph):not(:disabled):hover {
 /* Setup over Home in the light theme (or the light preview of the Appearance step): Home's rule
    that dresses the hint bar for artwork (aster.css, «drawn on its artwork») would leave the hints
    white on paper. Setup's stage is flat paper, so the bar takes the paper's inks back. */
-.app.has-setup:is(.aster-light:not(:has(.setup.setup-preview-dark)), :has(.setup.setup-preview-light)) > .hintbar {
+.app.has-setup:is(.aster-light:not([data-shows~="setup-setup-preview-dark"][data-shows~="setup-setup-preview-dark"]), [data-shows~="setup-setup-preview-light"][data-shows~="setup-setup-preview-light"]) > .hintbar {
   --ui-canvas: #edece8;
   --ui-ink-1: #0b0b0c; --ui-ink-2: rgb(11 11 12 / .72); --ui-ink-3: rgb(11 11 12 / .56); --ui-ink-disabled: rgb(11 11 12 / .30);
   --ui-line: rgb(11 11 12 / .10); --ui-line-strong: rgb(11 11 12 / .18); --ui-on-ink: #f4f4f1;

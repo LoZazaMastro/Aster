@@ -10,6 +10,11 @@ const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
 const HIT_TTL: Duration = Duration::from_secs(30 * 60);
 const MISS_TTL: Duration = Duration::from_secs(5 * 60);
+// Answers also stay on disk between starts (as launchme does), misses included, so a library of
+// hundreds of games doesn't ask SteamGridDB again for each one every time Aster opens. The file
+// name is the request's hash: no key or token is ever written.
+const DISK_HIT_TTL: u64 = 7 * 24 * 60 * 60;
+const DISK_MISS_TTL: u64 = 24 * 60 * 60;
 
 type Key = [u8; 32];
 type Body = Result<Arc<[u8]>, StatusCode>;
@@ -92,8 +97,60 @@ fn cached(key: &Key) -> Option<Result<Value, Error>> {
 
 fn store(key: Option<Key>, body: Body, ttl: Duration) {
     if let Some(key) = key {
-        CACHE.lock().unwrap_or_else(|error| error.into_inner()).put(key, body, Instant::now() + ttl);
+        CACHE.lock().unwrap_or_else(|error| error.into_inner()).put(key, body.clone(), Instant::now() + ttl);
+        let disk = if ttl == HIT_TTL { DISK_HIT_TTL } else { DISK_MISS_TTL };
+        tokio::task::spawn_blocking(move || disk_put(&key, &body, disk));
     }
+}
+
+fn disk_path(key: &Key) -> Option<std::path::PathBuf> {
+    if cfg!(test) { return None; }
+    let name: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Aster").join("Cache").join("steamgriddb")
+        .join(format!("{name}.json")))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
+
+// One line «expires status», then the body. A damaged or expired file is a miss.
+fn disk_get(key: &Key) -> Option<Body> {
+    let path = disk_path(key)?;
+    let bytes = std::fs::read(&path).ok()?;
+    let split = bytes.iter().position(|&byte| byte == b'\n')?;
+    let head = std::str::from_utf8(&bytes[..split]).ok()?;
+    let (expires, status) = head.split_once(' ')?;
+    if expires.parse::<u64>().ok()? <= now_secs() {
+        let _ = std::fs::remove_file(path);
+        return None;
+    }
+    let status = StatusCode::from_u16(status.parse().ok()?).ok()?;
+    Some(if status.is_success() { Ok(bytes[split + 1..].into()) } else { Err(status) })
+}
+
+fn disk_put(key: &Key, body: &Body, ttl: u64) {
+    let Some(path) = disk_path(key) else { return };
+    let Some(folder) = path.parent() else { return };
+    if std::fs::create_dir_all(folder).is_err() { return; }
+    let (status, payload): (u16, &[u8]) = match body { Ok(bytes) => (200, bytes), Err(status) => (status.as_u16(), &[]) };
+    let mut contents = format!("{} {status}\n", now_secs() + ttl).into_bytes();
+    contents.extend_from_slice(payload);
+    let partial = path.with_extension("part");
+    if std::fs::write(&partial, contents).is_ok() && std::fs::rename(&partial, &path).is_err() {
+        let _ = std::fs::remove_file(partial);
+    }
+}
+
+async fn from_disk(key: &Key) -> Option<Result<Value, Error>> {
+    let owned = *key;
+    let body = tokio::task::spawn_blocking(move || disk_get(&owned)).await.ok()??;
+    let ttl = if body.as_ref().is_ok_and(|bytes| !bytes.starts_with(br#"{"data":[]"#)) { HIT_TTL } else { MISS_TTL };
+    CACHE.lock().unwrap_or_else(|error| error.into_inner()).put(*key, body.clone(), Instant::now() + ttl);
+    Some(match body {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::InvalidJson),
+        Err(status) => Err(Error::Status(status)),
+    })
 }
 
 pub(super) async fn read(request: RequestBuilder) -> Result<Value, Error> {
@@ -102,6 +159,7 @@ pub(super) async fn read(request: RequestBuilder) -> Result<Value, Error> {
         if let Some(hit) = cached(key) { return hit; }
         let pending = IN_FLIGHT[usize::from(key[0]) % IN_FLIGHT.len()].lock().await;
         if let Some(hit) = cached(key) { return hit; }
+        if let Some(hit) = from_disk(key).await { return hit; }
         Some(pending)
     } else { None };
 

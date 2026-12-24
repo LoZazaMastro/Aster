@@ -1,3 +1,4 @@
+import { byEmulatorLabel, emulatorProfileLabel } from "../emulatorLabel";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { api, isTauri } from "../api";
@@ -13,11 +14,12 @@ import { errorText, locale, t } from "../i18n";
 import { Layer, useInput } from "../input";
 import { toast, useStore } from "../store";
 import { AsterIcon } from "./AsterIcon";
+import { ActionConfirmation } from "./ActionConfirmation";
 import { DEFAULT_EMULATION_GRAPHICS } from "./EmulationGraphicsControls";
 import { FolderPicker } from "./FolderPicker";
 import { GuidedEmulationSetup } from "./GuidedEmulationSetup";
 import { EmulatorMark } from "./EmulatorMark";
-import { EmulatorBiosRequirements, unboundXboxDiskFolder } from "./EmulatorBiosRequirements";
+import { EmulatorBiosRequirements } from "./EmulatorBiosRequirements";
 import { useScreenEntry } from "../motion";
 import { PanelList, type PanelRow, PanelRowAction } from "./PanelList";
 import { HintGlyphButton } from "./Hints";
@@ -61,6 +63,15 @@ export const emulatorMaintenanceLabels = {
   versionUnknown: "Installed version could not be verified", updated: "Emulator updated", restartRequired: "Restart required",
   manualUpdate: "Update from the official source",
 } satisfies Record<EmulatorMaintenance["status"], string>;
+
+export function CoreUpdateConfirmation({ update, close, confirm }: {
+  update: EmulatorMaintenance; close: () => void; confirm: () => void;
+}) {
+  if (update.method !== "melondsds" || update.status !== "updateAvailable" || !update.latestVersion) return null;
+  return <ActionConfirmation title={t("Update available")}
+    description={`Nintendo DS [melonDS DS] · ${update.installedVersion} → ${update.latestVersion}`}
+    confirmLabel={t("Update now")} priority={Layer.modal + 4} showCancel close={close} confirm={confirm} />;
+}
 type Prompt = { title: string; initial: string; hint: string; select: (value: string) => void };
 const perPage = 32;
 const emptyProfiles: SavedEmulatorProfile[] = [];
@@ -143,6 +154,7 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
   const [importedCount, setImportedCount] = useState<number>();
   const [installing, setInstalling] = useState(false);
   const [maintenance, setMaintenance] = useState<EmulatorMaintenance>();
+  const [confirmCore, setConfirmCore] = useState<string>();
   const [bios, setBios] = useState<EmulatorBiosStatus>();
   const [biosChecking, setBiosChecking] = useState(false);
   const [biosAttempt, setBiosAttempt] = useState(0);
@@ -199,7 +211,7 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
   const biosFolder = draft ? draftBios : savedBios;
   const platform = (draft ?? profile)?.platform;
   const core = selectedPreset?.id === "retroarch" ? retroArchCorePath((draft ?? profile)?.arguments) : undefined;
-  const launchArguments = selectedPreset?.id === "xemu" || selectedPreset?.id === "retroarch" ? (draft ?? profile)?.arguments : undefined;
+  const launchArguments = selectedPreset?.id === "retroarch" ? (draft ?? profile)?.arguments : undefined;
   const biosSource = emulationBiosSource(biosFolders, offeredRoots, (draft ?? profile)?.folder ?? emulationScope);
   // Andrea, 10 Dec (E82): «Edit profile» from Settings is one page, no steps: executable, options, BIOS.
   // It saves by itself on the way out; the ROM folders belong to the library, not to an emulator.
@@ -236,7 +248,10 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
     committing.current = true;
     setWorking("maintenance"); setIssue("");
     try {
-      setMaintenance(await (apply ? updateEmulator : checkEmulatorUpdate)(selectedPreset.id, selectedExecutable || undefined));
+      const version = maintenance?.method === "melondsds" ? maintenance.latestVersion : undefined;
+      setMaintenance(await (apply
+        ? updateEmulator(selectedPreset.id, selectedExecutable || undefined, version)
+        : checkEmulatorUpdate(selectedPreset.id, selectedExecutable || undefined)));
     } catch (error) { setIssue(errorText(error)); }
     finally { committing.current = false; setWorking(null); }
   };
@@ -502,8 +517,12 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
   const versions = maintenance && [maintenance.installedVersion, maintenance.latestVersion !== maintenance.installedVersion ? maintenance.latestVersion : null]
     .filter(Boolean).join(" → ");
   const maintenanceRows: PanelRow[] = isTauri && selectedPreset && selectedPreset.id !== "custom" ? [
-    { id: "check-update", label: t("Check for emulator updates"), detail: versions || undefined,
-      value: maintenance ? t(emulatorMaintenanceLabels[maintenance.status]) : undefined, run: () => void checkUpdates() },
+    { id: "check-update", label: t("Check for emulator updates"),
+      detail: maintenance?.method === "melondsds" ? `melonDS DS · ${versions}` : versions || undefined,
+      value: maintenance?.method === "melondsds" && maintenance.status === "updated" ? t("Up to date")
+        : maintenance ? t(emulatorMaintenanceLabels[maintenance.status]) : undefined, run: () => void checkUpdates() },
+    ...(maintenance?.method === "melondsds" && maintenance.status === "updateAvailable" && selectedExecutable
+      ? [{ id: "update", label: `${t("Update")} melonDS DS`, run: () => setConfirmCore(selectedExecutable) }] : []),
     ...(maintenance?.method === "winget" && maintenance.status === "updateAvailable"
       ? [{ id: "update", label: t("Update emulator"), run: () => void checkUpdates(true) }] : []),
     ...(maintenance?.method === "official" && maintenance.officialUrl && ["manualUpdate", "updateAvailable", "versionUnknown"].includes(maintenance.status)
@@ -530,8 +549,8 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
       { id: "root", label: t("Choose a ROM folder"), disabled: !isTauri, run: () => setBrowse("emulationRoot") },
       { id: "detect", label: t("Find emulators and ROM folders"), disabled: !isTauri, run: () => void detect() },
       { id: "new", label: t("Choose a console"), run: () => { setOnboardingFolder(undefined); chooseConsole("profiles"); } },
-      ...profiles.map((entry) => ({
-        id: entry.id, label: t("Import games with {name}", { name: entry.name }),
+      ...[...profiles].sort(byEmulatorLabel).map((entry) => ({
+        id: entry.id, label: t("Import games with {name}", { name: emulatorProfileLabel(entry) }),
         run: () => { setId(entry.id); if (entry.folder) void scan(entry.folder, entry); else open("profile"); },
       })),
       { id: "finish", label: t("Set up later"), run: onContinue },
@@ -543,7 +562,8 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
       { id: "detect", label: t("Detect installed emulators"), disabled: !isTauri, run: () => void detect() },
       ...(isTauri ? [{ id: "root", label: t("Choose an emulation folder"), detail: emulationRoot,
         run: () => setBrowse("emulationRoot") }] : []),
-      ...profiles.map((entry) => ({ id: entry.id, label: entry.name, detail: emulatorPresets.find((preset) => preset.id === entry.preset)?.name,
+      ...[...profiles].sort(byEmulatorLabel).map((entry) => ({ id: entry.id, label: emulatorProfileLabel(entry),
+        detail: entry.preset === "retroarch" ? undefined : emulatorPresets.find((preset) => preset.id === entry.preset)?.name,
         run: () => { setId(entry.id); setMaintenance(undefined); open("profile"); } })),
     ];
     initial = id || "new";
@@ -628,7 +648,7 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
           updateDraft(withDetectedExecutable(draft, emulator));
         } })),
         ...(!onboarding && !executableSelected && selectedPreset && isTauri && canInstallEmulator(selectedPreset.id) ? [{ id: "install",
-          label: t(installing ? "Installing emulator…" : canInstallPortableEmulator(selectedPreset.id) ? "Install {name}" : "Install with Windows Package Manager", { name: selectedPreset.name }), disabled: installing,
+          label: t(installing ? "Installing emulator…" : "Install {name}", { name: selectedPreset.name }), disabled: installing,
           run: () => void installPreset() }] : []),
         ...(!executableSelected && selectedPreset?.download ? [{ id: "download", label: t("Official download"), run: () => official(selectedPreset.download!) }] : []),
         ...(draft.preset === "retroarch" ? [{ id: "core", label: t("RetroArch core"), detail: retroArchCorePath(draft.arguments), run: () => setBrowse("core") }] : []),
@@ -669,7 +689,7 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
       ];
     }
   } else if (screen === "profile" && profile && onboarding) {
-    title = t("Import games with {name}", { name: profile.name });
+    title = t("Import games with {name}", { name: emulatorProfileLabel(profile) });
     rows = [
       { id: "import", label: t(profile.folder ? "Review ROMs" : "Choose a ROM folder"), detail: profile.folder,
         run: () => { if (profile.folder) void scan(profile.folder); else setBrowse("roms"); }, disabled: !isTauri },
@@ -677,7 +697,7 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
       { id: "finish", label: t("Continue setup"), run: onContinue },
     ];
   } else if (screen === "profile" && profile) {
-    title = profile.name;
+    title = emulatorProfileLabel(profile);
     if (typeof entry === "object" && entry.focusGraphics && onGraphics) initial = "graphics";
     // Andrea, 10 Dec (E64): «va tutto ridisegnato in questi menu». Every row with its icon, no path under
     // any of them: the folder, the executable and the versions are on the right, for the row in focus.
@@ -697,7 +717,7 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
     title = t("Remove profile");
     rows = [
       { id: "keep", label: t("Keep profile"), run: back },
-      { id: "remove", label: t("Remove {name}", { name: profile.name }), run: () => void remove() },
+      { id: "remove", label: t("Remove {name}", { name: emulatorProfileLabel(profile) }), run: () => void remove() },
     ];
   } else if (screen === "review") {
     title = t("Review ROMs");
@@ -747,7 +767,7 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
     browse === "emulationRoot" && !onboarding ? "Choose an emulation folder" : "Choose a ROM folder";
   const pickerPath = browse === "executable" ? folderOf(draft?.executable ?? "") : browse === "core" ?
     (core && emuPath(core, "dll") ? folderOf(core) : folderOf(draft?.executable ?? "")) : browse === "biosFile" ?
-    unboundXboxDiskFolder(bios) ?? bios?.sourceFolder : browse === "biosSource" ? bios?.sourceFolder :
+    bios?.sourceFolder : browse === "biosSource" ? bios?.sourceFolder :
     browse === "emulationRoot" ? preferredRoot : browse === "draftRoms" ? draft?.folder :
     (screen === "review" && folder) || profile?.folder;
 
@@ -780,7 +800,8 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
             syncFocus={initial === "graphics" || screen === "discover" || (screen === "presets" && !onboarding)} themedScroll
             // Andrea, 10 Dec (E63): the emulator's own icon beside its name, not the console's logo.
             titleContent={heading} embedded={card} settingsRows={card} canonical={card}
-            context={onboarding || card ? undefined : item => <SettingsContext item={{ id: emulatorHelpId(screen, item.id), label: item.label }}
+            context={onboarding || card ? undefined : item => <SettingsContext item={{ id: emulatorHelpId(screen, item.id), label: item.label,
+              description: undefined }}
               illustration={screen === "presets" ? <EmulatorMark preset={item.id} /> : undefined}
               choice={screen === "profile" ? profileDetail(item.id) : undefined} />}
             active={!browse && !prompt} onClose={back} backLabel={onboarding && screen === "complete" ? "Continue setup" : "Back"}>
@@ -812,6 +833,8 @@ export function EmulatorProfiles({ onClose, onContinue = onClose, onboarding = f
       </AnimatePresence>
     </div>;
   const pickers = <>
+    {confirmCore && confirmCore === selectedExecutable && maintenance && <CoreUpdateConfirmation update={maintenance}
+      close={() => setConfirmCore(undefined)} confirm={() => { setConfirmCore(undefined); void checkUpdates(true); }} />}
     {browse && <FolderPicker cancelDirect={!!entry} mode={pickerMode} title={t(pickerTitle)} initial={pickerPath || null}
       onDone={(path) => {
         setBrowse(null);

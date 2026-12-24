@@ -93,12 +93,13 @@ export function isRemoteArt(path: string) {
 export const isScalableArt = (path: string) => isLocalArt(path) || isRemoteArt(path);
 
 /** The address of `path` scaled to `edge`; the original (asset protocol or web address) otherwise. */
-export function thumbSrc(path: string, edge: number) {
+export function thumbSrc(path: string, edge: number, storePortrait = false) {
   const convert = internals()?.convertFileSrc;
   if (!convert || !edge) return toSrc(path);
-  if (isRemoteArt(path)) return `${convert("", "aster-thumb").replace(/\/?$/, "/")}remote?url=${encodeURIComponent(path)}&max=${roundUp(edge)}`;
+  const size = storePortrait ? "900&portrait=1" : roundUp(edge);
+  if (isRemoteArt(path)) return `${convert("", "aster-thumb").replace(/\/?$/, "/")}remote?url=${encodeURIComponent(path)}&max=${size}`;
   if (!isLocalArt(path)) return toSrc(path);
-  return `${convert(path, "aster-thumb")}?max=${roundUp(edge)}`;
+  return `${convert(path, "aster-thumb")}?max=${size}`;
 }
 
 export function isThumbSrc(src: string) {

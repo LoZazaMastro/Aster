@@ -83,6 +83,6 @@ xbox — xmb/monochrome/png/Microsoft - Xbox.png
 xbox360 — xmb/monochrome/png/Microsoft - Xbox 360.png
 arcade — xmb/monochrome/png/MAME.png
 
-Historical reference — Dan Patrick’s Platform Clear Logos on the LaunchBox community forums.
+Extended horizontal console marks — Dan Patrick’s Platform Clear Logos on the LaunchBox community forums.
 https://forums.launchbox-app.com/files/file/3402-v2-platform-logos-professionally-redrawn-official-versions-new-bigbox-defaults/
-The LaunchBox archive was consulted as a reference. Aster’s files above are sourced separately.
+The Arcade mark uses “Arcade (Gotham - Ultra Italic)-18.svg” from the Dark - Black & White set. The NES, Game Boy Advance, Mega Drive and Arcade headings use the same marks as the library tabs.

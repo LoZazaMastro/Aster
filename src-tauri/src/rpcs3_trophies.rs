@@ -273,9 +273,116 @@ pub fn get(game: &Game, folder: &str) -> Result<Vec<Achievement>, String> {
         }
         let conf = scoped_read(&trophy, "TROPCONF.SFM")?;
         let progress = scoped_read(&trophy, "TROPUSR.DAT")?;
-        trophies.extend(parse(&conf, &progress, &id)?);
+        let mut set = parse(&conf, &progress, &id)?;
+        // Pictures never decide whether the list is shown: without them each row keeps the plain trophy.
+        attach_icons(&mut set, &trophy, &id, &mut || game_archive(game, &id), &icon_cache());
+        trophies.extend(set);
     }
     if trophies.is_empty() { Err(NO_PROGRESS.into()) } else { Ok(trophies) }
+}
+
+const MAX_ICON: usize = 4 * 1024 * 1024;
+const MAX_ARCHIVE: u32 = 96 * 1024 * 1024;
+const TRP_MAGIC: u32 = 0xDCA2_4D00;
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// Aster's own copies of the trophy pictures, one folder per set. The page may show files from here
+/// (lib.rs adds it to the asset scope), never from the emulator's profile itself.
+pub(crate) fn icon_cache() -> PathBuf {
+    crate::paths::get().cache().join("trophy-icons")
+}
+
+/// Whether a notice's picture is one of those copies.
+pub(crate) fn is_cached_icon(path: &str) -> bool {
+    let path = Path::new(path);
+    path.is_absolute() && !path.components().any(|part| matches!(part, std::path::Component::ParentDir))
+        && path.starts_with(icon_cache())
+}
+
+/// The game's own TROPHY.TRP for this set, from its folder or its disc image.
+fn game_archive(game: &Game, id: &str) -> Option<Vec<u8>> {
+    let source = boot_source(game)?;
+    if source.is_file() {
+        return crate::rom_signatures::ps3_iso_trophy_archive(&source, id, MAX_ARCHIVE);
+    }
+    let file = source.join("TROPDIR").join(id).join("TROPHY.TRP");
+    let mut bytes = Vec::new();
+    File::open(file).ok()?.take(u64::from(MAX_ARCHIVE) + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= MAX_ARCHIVE as usize).then_some(bytes)
+}
+
+/// The files packed in a TROPHY.TRP, by name. The layout is the one RPCS3's TRP loader reads
+/// (Loader/TRP.h): a 64-byte header, then one 64-byte entry per file with its name, offset and size.
+fn trp_files(data: &[u8]) -> Option<Vec<(String, &[u8])>> {
+    if be32(data, 0)? != TRP_MAGIC { return None; }
+    let count = be32(data, 16)? as usize;
+    let element = be32(data, 20)? as usize;
+    if count == 0 || count > 4096 || element < 0x40 { return None; }
+    let mut files = Vec::with_capacity(count);
+    for index in 0..count {
+        let start = index.checked_mul(element)?.checked_add(0x40)?;
+        let entry = data.get(start..start.checked_add(0x40)?)?;
+        let name = &entry[..32];
+        let name = &name[..name.iter().position(|&byte| byte == 0).unwrap_or(32)];
+        let name = std::str::from_utf8(name).ok()?.to_owned();
+        let offset = usize::try_from(be64(entry, 32)?).ok()?;
+        let size = usize::try_from(be64(entry, 40)?).ok()?;
+        files.push((name, data.get(offset..offset.checked_add(size)?)?));
+    }
+    Some(files)
+}
+
+fn write_icon(target: &Path, bytes: &[u8]) -> bool {
+    if !bytes.starts_with(PNG) || bytes.len() > MAX_ICON { return false; }
+    let Some(folder) = target.parent() else { return false };
+    if std::fs::create_dir_all(folder).is_err() { return false; }
+    static SERIAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = target.with_extension(format!("{}-{serial}.tmp", std::process::id()));
+    if std::fs::write(&temp, bytes).is_ok() && std::fs::rename(&temp, target).is_ok() { return true; }
+    let _ = std::fs::remove_file(&temp);
+    false
+}
+
+/// Each trophy's picture, as RPCS3's own trophy manager finds it: TROPnnn.PNG in the set's folder,
+/// which RPCS3 fills from the game's TROPHY.TRP the first time the game registers its trophies. A
+/// picture missing there is taken from the game's TROPHY.TRP itself. Hidden trophies still locked
+/// get none, so the list never shows what they are.
+fn attach_icons(trophies: &mut [Achievement], set: &Path, id: &str,
+    archive: &mut dyn FnMut() -> Option<Vec<u8>>, cache: &Path) {
+    use std::sync::{Mutex, OnceLock};
+    // A set whose archive was read once and still lacks a picture is not read again every few seconds.
+    static TRIED: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let tried = TRIED.get_or_init(Default::default);
+    let folder = cache.join(id);
+    let mut packed: Option<Option<Vec<u8>>> = None;
+    for trophy in trophies.iter_mut() {
+        if trophy.secret && !trophy.unlocked { continue; }
+        let Some(number) = trophy.provider_id.as_deref().and_then(|id| id.parse::<u32>().ok()) else { continue };
+        let name = format!("TROP{number:03}.PNG");
+        let target = folder.join(&name);
+        let copied = std::fs::metadata(&target).ok().filter(|meta| meta.is_file() && meta.len() > 0).map(|meta| meta.len());
+        let original = set.join(&name).canonicalize().ok()
+            .filter(|file| file.parent() == Some(set) && file.is_file());
+        let ready = match original {
+            // A patched set can change a picture: the copy follows the original's size.
+            Some(file) => match std::fs::metadata(&file) {
+                Ok(meta) if copied == Some(meta.len()) => true,
+                Ok(_) => read_limited(&file).is_ok_and(|bytes| write_icon(&target, &bytes)) || copied.is_some(),
+                Err(_) => copied.is_some(),
+            },
+            None if copied.is_some() => true,
+            None => {
+                if packed.is_none() && tried.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_owned()) {
+                    packed = Some(archive());
+                }
+                packed.as_ref().and_then(Option::as_deref).and_then(trp_files)
+                    .and_then(|files| files.into_iter().find(|(file, _)| file.eq_ignore_ascii_case(&name)))
+                    .is_some_and(|(_, bytes)| write_icon(&target, bytes))
+            }
+        };
+        if ready { trophy.icon = Some(target.to_string_lossy().into_owned()); }
+    }
 }
 
 #[cfg(test)]
@@ -336,5 +443,53 @@ mod tests {
         assert!(parse(xml, &data, "NPWR12345_00").is_err());
         assert!(valid_npwr("NPWR12345_00"));
         assert!(!valid_npwr("../NPWR12345_00"));
+    }
+
+    fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut data = vec![0; 0x40 + files.len() * 0x40];
+        data[..4].copy_from_slice(&TRP_MAGIC.to_be_bytes());
+        data[16..20].copy_from_slice(&(files.len() as u32).to_be_bytes());
+        data[20..24].copy_from_slice(&0x40u32.to_be_bytes());
+        for (index, (name, body)) in files.iter().enumerate() {
+            let entry = 0x40 + index * 0x40;
+            let offset = data.len() as u64;
+            data[entry..entry + name.len()].copy_from_slice(name.as_bytes());
+            data[entry + 32..entry + 40].copy_from_slice(&offset.to_be_bytes());
+            data[entry + 40..entry + 48].copy_from_slice(&(body.len() as u64).to_be_bytes());
+            data.extend_from_slice(body);
+        }
+        data
+    }
+
+    #[test]
+    fn trophy_pictures_come_from_the_set_folder_then_the_game_archive() {
+        let row = |id: &str, unlocked, secret| Achievement { provider_id: Some(id.into()), name: id.into(),
+            description: String::new(), icon: None, unlocked, unlocked_at: None, rarity: None, gamerscore: None,
+            progress: None, secret };
+        let picture = |tag: u8| [PNG, &[tag; 8][..]].concat();
+        let root = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("aster-rpcs3-icons-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let set = root.join("NPWR12345_00");
+        fs::create_dir_all(&set).unwrap();
+        let set = set.canonicalize().unwrap();
+        fs::write(set.join("TROP000.PNG"), picture(1)).unwrap();
+        let packed = archive(&[("TROPCONF.SFM", &b"<x/>"[..]), ("TROP001.PNG", &picture(2)[..]), ("TROP002.PNG", &picture(3)[..])]);
+        assert_eq!(trp_files(&packed).unwrap().len(), 3);
+        assert!(trp_files(&packed[..packed.len() - 1]).is_none());
+        let mut list = vec![row("0", true, false), row("1", false, false), row("2", false, true), row("9", true, false)];
+        let cache = root.join("cache");
+        let mut reads = 0;
+        attach_icons(&mut list, &set, "NPWR12345_00", &mut || { reads += 1; Some(packed.clone()) }, &cache);
+        assert_eq!(reads, 1);
+        let icon = |list: &[Achievement], index: usize| list[index].icon.as_deref().map(|path| fs::read(path).unwrap());
+        assert_eq!(icon(&list, 0), Some(picture(1)));
+        assert_eq!(icon(&list, 1), Some(picture(2)));
+        assert_eq!(list[2].icon, None, "a hidden trophy stays hidden");
+        assert_eq!(list[3].icon, None);
+        // The copy follows a changed original.
+        fs::write(set.join("TROP000.PNG"), [picture(4), vec![0; 4]].concat()).unwrap();
+        attach_icons(&mut list, &set, "NPWR12345_00", &mut || panic!("read again"), &cache);
+        assert_eq!(icon(&list, 0), Some([picture(4), vec![0; 4]].concat()));
+        fs::remove_dir_all(root).unwrap();
     }
 }

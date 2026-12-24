@@ -29,12 +29,12 @@
   border-radius: max(8px, .8rem);
   background: #08090e;
 }
-.aster-light:has(.gaming-splash[role="dialog"]):not(:has(.cc-fullscreen)) > .hintbar {
+.aster-light[data-shows~="gaming-splash-role-dialog"][data-shows~="gaming-splash-role-dialog"]:not([data-shows~="cc-fullscreen"]) > .hintbar {
   --hint-ink: #f3f6ff;
   --hint-outline: #abb8d1;
 }
-.aster-light:has(.gaming-splash[role="dialog"]):not(:has(.cc-fullscreen)) > .hintbar .glyph.face.b { color: #ffa8b1; }
-.aster-light:has(.gaming-splash[role="dialog"]):not(:has(.cc-fullscreen)) > .hintbar .glyph.key.b { --key-face: #ffa8b1; --key-ink: #0b0b0c; }
+.aster-light[data-shows~="gaming-splash-role-dialog"][data-shows~="gaming-splash-role-dialog"]:not([data-shows~="cc-fullscreen"]) > .hintbar .glyph.face.b { color: #ffa8b1; }
+.aster-light[data-shows~="gaming-splash-role-dialog"][data-shows~="gaming-splash-role-dialog"]:not([data-shows~="cc-fullscreen"]) > .hintbar .glyph.key.b { --key-face: #ffa8b1; --key-ink: #0b0b0c; }
 
 .gaming-logo-gallery h1 {
   margin: 0;

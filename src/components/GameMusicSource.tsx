@@ -9,9 +9,10 @@ import { AsterLoader } from "./AsterLoader";
 import { AsterSearching } from "./AsterSearching";
 import { sliderSound } from "../sound";
 import { useEffect, useRef, useState } from "react";
-import { onThemeDownloadProgress, searchYouTubeAudio, type ThemeDownloadProgress, type YouTubeResult } from "../asterApi";
+import { onThemeDownloadProgress, searchYouTubeAudio, warmYouTubeAudio, type ThemeDownloadProgress, type YouTubeResult } from "../asterApi";
 import { usePageHidden } from "../hooks";
-import { youtubeVideoId } from "../gameMedia";
+import { rememberStream, youtubeVideoId } from "../gameMedia";
+import { failureCode } from "../failureCodes";
 import { errorText, locale, t } from "../i18n";
 import { Layer, useInput } from "../input";
 import { useStore } from "../store";
@@ -249,7 +250,7 @@ export function GameMusicSource({ game, title, active, visible = active, trackTi
         sound.success();
       }
     } catch (error) {
-      if (controller.current?.signal.aborted || soundbiteCancelled || soundbite && String(error) === "Download cancelled.") {
+      if (controller.current?.signal.aborted || soundbiteCancelled || soundbite && failureCode(String(error)) === "theme.download_cancelled") {
         if (mounted.current) { setDownload(null); setSaving(false); }
         savingRef.current = false;
         return;
@@ -299,6 +300,28 @@ export function GameMusicSource({ game, title, active, visible = active, trackTi
   }
 
   const pageActive = active && visible && !saving && !busy && !editing && !fallback;
+  // The proof page and the extractor's first steps start when the panel opens, not on the first Play.
+  useEffect(() => {
+    if (!soundbite && active) void warmYouTubeAudio();
+  }, [active]);
+  // The row the focus rests on has its address found ahead of time, one row at a time so a quick
+  // scroll down the list never queues work ahead of the Play the user presses.
+  const prefetch = useRef<{ busy: boolean; wanted?: string }>({ busy: false });
+  const focusedResult = soundbite ? undefined : results?.find(({ id }) => resultActions.some(action => targetId(id, action) === focus))?.id;
+  useEffect(() => {
+    const state = prefetch.current;
+    state.wanted = undefined;
+    if (!focusedResult || !pageActive) return;
+    const run = () => {
+      if (state.busy || !state.wanted || !mounted.current) return;
+      const id = state.wanted;
+      state.wanted = undefined;
+      state.busy = true;
+      void rememberStream(id).catch(() => undefined).finally(() => { state.busy = false; run(); });
+    };
+    const timer = window.setTimeout(() => { state.wanted = focusedResult; run(); }, 400);
+    return () => window.clearTimeout(timer);
+  }, [focusedResult, pageActive]);
   const focusAvailable = focus === "search" || focus === "track" || controls.some(({ id }) => id === focus) || results?.some(({ id }) => resultActions.some(action => targetId(id, action) === focus));
   const targets = () => Array.from(workspace.current?.querySelectorAll<HTMLElement>("[data-game-music-target]:not(:disabled)") ?? []);
   const moveTo = (target: HTMLElement) => {
@@ -429,16 +452,18 @@ export function GameMusicSource({ game, title, active, visible = active, trackTi
               <div className="game-music-actions">{resultActions.map(action => {
                 const id = targetId(result.id, action);
                 const playing = soundbite ? soundbite.previewId === result.id : preview.id === result.id && previewing;
+                const waiting = action === "preview" && !soundbite && preview.id === result.id && preview.phase === "loading";
                 const label = t(action === "preview" ? playing ? (soundbite ? "Stop preview" : "Pause preview") : "Preview"
                   : action === "stream" ? "Assign streaming" : "Download audio");
                 return <button type="button" key={action} className={`game-music-action${pageActive && focus === id ? " is-focused" : ""}`}
                   {...bind(id)} data-track-action={action} data-track-index={index} aria-label={label}
-                  aria-pressed={action === "preview" ? playing : undefined} onFocus={() => { resultColumn.current = action; setFocus(id); setAdjusting(false); }}
+                  aria-pressed={action === "preview" ? playing : undefined} aria-busy={waiting || undefined} onFocus={() => { resultColumn.current = action; setFocus(id); setAdjusting(false); }}
                   onClick={(event) => {
                     if (action === "preview") { onOpenResult?.(); setSaveError(""); (soundbite?.preview ?? preview.toggle)(result.id); }
                     else void choose(result, action, event.currentTarget);
                   }}>
-                  <AsterIcon name={action === "preview" ? playing ? "pause" : "play" : action === "stream" ? "youtube" : "download"} />
+                  {waiting ? <AsterLoader decorative delay={150} size="max(16px, 1.45rem)" />
+                    : <AsterIcon name={action === "preview" ? playing ? "pause" : "play" : action === "stream" ? "youtube" : "download"} />}
                   <span role="tooltip">{label}</span>
                 </button>;
               })}</div>

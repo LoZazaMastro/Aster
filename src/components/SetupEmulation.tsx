@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
+import { useActivityTransfers } from "../activityTransfers";
 import { createPortal } from "react-dom";
 import { patchAster } from "../aster";
 import { emulationAssociationMetadata, prepareReviewArtwork, type GameAssociation } from "../asterApi";
 import { api } from "../api";
-import { createEmulationLibrary, emulationBiosSource, emulationCatalog, emulationPathKey as pathKey, inspectEmulationRom, startEmulationCatalogScan, uniqueEmulationRoots,
+import { configuredEmulationRoots, createEmulationLibrary, emulationBiosSource, emulationCatalog, emulationPathKey as pathKey, inspectEmulationRom, startEmulationCatalogScan, uniqueEmulationRoots,
   type EmulationConsole, type EmulationGraphicsPreferences, type EmulationRom, type EmulationScanProgress } from "../emulationCatalog";
-import { biosFolderSweep, discoverEmulators, downloadTexturePacks, emulationTextureLibrary, emulatorPresets, folderOf, onBiosFolder,
+import { biosFolderSweep, discoverEmulators, downloadTexturePacks, emulatedGameSettings, emulationTextureLibrary, emulatorPresets, folderOf, onBiosFolder,
   openBiosFolder, persistEmulatorProfiles, type BiosFolderReport, type DiscoveredRomPlatform, type LibraryTexturePack } from "../emulator";
 import { useGridColumns, useScrollFocus, useWindow } from "../hooks";
 import { errorText, locale, t } from "../i18n";
@@ -37,7 +38,9 @@ import { TextPrompt } from "./TextPrompt";
 import "./setup-emulation.css";
 
 /** "offer": a console found at startup with no emulator yet (Andrea, E20): only that console, from its folder. */
-type SettingsEntry = "library" | "platform" | "search" | "offer";
+type SettingsEntry = "addConsoles" | "library" | "platform" | "search" | "offer";
+const setupTitle = (entry?: SettingsEntry) => t(entry === "addConsoles" ? "Add new consoles"
+  : entry === "platform" || entry === "offer" ? "Add an emulation platform" : "Set up your emulation library");
 type Props = { onBack: () => void; onNext: () => void; settingsEntry?: SettingsEntry; searchFolder?: string; onGuideChange?: (scene: string | null) => void };
 type SearchPage = "intro" | "placeFiles" | "platformFolder";
 type Page = SearchPage | "platform" | "prepare" | "romConsole" | "scanning" | "consoles" | "details" | "properties" | "consoleSetup" | "biosCheck" | "bios" | "graphics" | "enhancements";
@@ -56,9 +59,12 @@ export function EmulationLibrarySetup({ entry, onClose, onBack = onClose, search
   entry: SettingsEntry; onClose: () => void; onBack?: () => void; searchFolder?: string;
 }) {
   const animateEntry = usePanelEntry();
+  // The first setup saves emulators on its way: the flow stays the one that was opened until it closes.
+  const [opened] = useState(entry);
+  entry = opened;
   const shell = document.querySelector(".app");
   const content = <div className={"setup setup-emulation-settings" + (animateEntry ? " aster-screen-enter" : "")} role="dialog" aria-modal="true" data-settings-dialog-surface
-    aria-label={t(entry === "platform" ? "Add an emulation platform" : "Set up your emulation library")}>
+    aria-label={setupTitle(entry)}>
     <div className="setup-step is-emulation"><SetupEmulation settingsEntry={entry} searchFolder={searchFolder} onBack={onBack} onNext={onClose} /></div>
   </div>;
   return shell ? createPortal(content, shell) : content;
@@ -74,23 +80,38 @@ const artworkLabels = {
 const artworkSlots = { square: "square_cover", portrait: "cover", landscape: "hero", logo: "logo" } as const;
 type ReviewArtworkKind = keyof typeof artworkSlots;
 
-function ReviewArtwork({ kind, sources, custom, focus, selected, loading, onOpen }: {
+function arcadeCoverLabel(game: EmulationRom) {
+  if (game.platform !== "arcade" && game.platform !== "fbneo") return undefined;
+  switch (game.metadata?.arcadeCoverKind) {
+    case "box": return "Original cover";
+    case "flyer": return "Arcade flyer";
+    case "reconstruction": return "Reconstructed cover";
+    case "fanart": return "Fan cover";
+    default: return "Artwork cover";
+  }
+}
+
+function ReviewArtwork({ kind, sources, custom, arcadeLabel, focus, selected, loading, onOpen }: {
+  arcadeLabel?: string;
   kind: ReviewArtworkKind; sources: string[]; custom?: string; focus: Focus; selected: boolean; loading?: boolean; onOpen: () => void;
 }) {
   const artwork = custom ? [custom] : sources;
+  const label = kind === "portrait" && arcadeLabel
+    ? custom || sources.length !== 1 ? "Artwork cover" : arcadeLabel
+    : artworkLabels[kind];
   const imageKey = artwork.join("|");
   const [dimensions, setDimensions] = useState<{ key: string; ratio: number }>();
   const ratio = kind === "portrait" && dimensions?.key === imageKey ? dimensions.ratio : undefined;
   return <figure className="setup-emulation-artwork" data-review-artwork={kind}>
     <button type="button" className={`setup-emulation-artwork-preview${selected ? " is-focused" : ""}`} {...focus}
       style={ratio ? { aspectRatio: ratio, width: `min(100%, calc(var(--review-cover-edge) * ${Math.min(1.65, ratio)}))` } : undefined}
-      aria-label={t(artworkLabels[kind])} onClick={onOpen}>
+      aria-label={t(label)} onClick={onOpen}>
       <Img srcs={artwork} className={"is-" + kind} hero={kind === "landscape" ? true : undefined}
         requireShape={kind === "landscape" && !custom ? "landscape" : undefined}
         onLoad={kind === "portrait" ? (_, { width, height }) => setDimensions({ key: imageKey, ratio: width / height }) : undefined}
         fallback={loading ? <AsterLoader decorative /> : <span>{t("Review artwork unavailable")}</span>} />
     </button>
-    <figcaption>{t(artworkLabels[kind])}</figcaption>
+    <figcaption>{t(label)}</figcaption>
   </figure>;
 }
 
@@ -264,8 +285,13 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
   const [games, setGames] = useState<EmulationRom[]>([]);
   const [scanError, setScanError] = useState("");
   // Settings can open the review directly after the player approves a search in a known folder.
-  const searchWithoutIntro = !!offer || (settingsEntry === "search" && !!searchFolder);
+  const addingConsoles = settingsEntry === "addConsoles";
+  const searchWithoutIntro = addingConsoles || !!offer || (settingsEntry === "search" && !!searchFolder);
   const [search, setSearch] = useState<SearchRequest | null>(() => {
+    if (addingConsoles) {
+      const roots = configuredEmulationRoots(saved, useStore.getState().settings?.aster?.emulatorProfiles);
+      return roots.length ? { roots } : null;
+    }
     if (offer) return { roots: [offer.folder], platform: offer.platform };
     return settingsEntry === "search" && searchFolder ? { roots: [searchFolder] } : null;
   });
@@ -342,6 +368,9 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
   const [enhancementsFocus, setEnhancementsFocus] = useState("textures");
   const [picking, setPicking] = useState<"folder" | "create" | null>(null);
   const [saving, setSaving] = useState(false);
+  const savingNow = useRef(false);
+  const saveErrorShown = useRef(false);
+  const emulatorDownload = useActivityTransfers(state => Object.entries(state.jobs).find(([id]) => id.startsWith("emulator:"))?.[1].progress);
   const leaving = useRef(false);
 
   const currentScan = useRef<ReturnType<typeof startEmulationCatalogScan> | null>(null);
@@ -356,6 +385,23 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
   const consoleScroll = useRef(0);
   const detailScroll = useRef(0);
   const roots = preferences.roots ?? [];
+
+  // A ROM can outlive its emulator profile. Recover only a recognizable library layout.
+  useEffect(() => {
+    if (!present || !addingConsoles || search || page !== "scanning") return;
+    let active = true;
+    const game = useStore.getState().games.find(game => game.emulationPlatform && game.sourceId.startsWith("emu-"));
+    const recover = async () => {
+      const rom = game && await emulatedGameSettings(game.id).catch(() => undefined);
+      if (!active || leaving.current) return;
+      const folder = rom?.romPath && folderOf(rom.romPath);
+      if (folder && /[\\/]roms(?:[\\/]|$)/i.test(folder)) {
+        setSearch({ roots: configuredEmulationRoots(undefined, [{ folder }]) });
+      } else setPicking("folder");
+    };
+    void recover();
+    return () => { active = false; };
+  }, [addingConsoles, page, present, search]);
 
   useEffect(() => {
     let active = true;
@@ -400,7 +446,7 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
           result.emulatorIssues?.length ? t("Some emulator downloads could not finish.") : ""].filter(Boolean);
         // A search that found games shows them even when a folder could not be read:
         // what went wrong is told above the list and «Retry» stays available.
-        if (errors.length && (result.cancelled || !result.games.length)) {
+        if (errors.length && (result.cancelled || (!addingConsoles && !result.games.length))) {
           setScanError(errors.join(" "));
           return;
         }
@@ -438,7 +484,11 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
         setListFocus("continue");
         setPage("consoles");
       } catch (error) {
-        if (isCurrent()) setScanError(errorText(error) || t("Could not finish the emulation scan"));
+        // The update of the library at startup reads the same folders: wait for it instead of showing an error.
+        if (isCurrent() && /already running/i.test(String(error)) && search) {
+          const again = search;
+          window.setTimeout(() => { if (isCurrent()) setSearch({ ...again }); }, 1000);
+        } else if (isCurrent()) setScanError(errorText(error) || t("Could not finish the emulation scan"));
       } finally {
         if (currentScan.current === ownScan) currentScan.current = null;
         if (runningSetupScan === ownScan) runningSetupScan = null;
@@ -586,11 +636,12 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
     setGraphicsFocus("preset:" + preferences.graphics);
     setPage("graphics");
   };
-  const completeSystemFiles = () => addingPlatform ? exit(onNext) : graphics();
+  const completeSystemFiles = () => addingPlatform || addingConsoles ? exit(onNext) : graphics();
   const skipSystemFiles = () => { biosGeneration.current++; completeSystemFiles(); };
   const backFromSystemFiles = () => {
     biosGeneration.current++;
-    setPage(addingPlatform ? "platform" : "consoles");
+    // The offer of one console never showed the list of platforms.
+    setPage(addingPlatform && !offer ? "platform" : "consoles");
   };
   const settingsSystemFiles = !!settingsEntry && (page === "bios" || page === "biosCheck");
   const cancellableScan = page === "scanning" && !scanError;
@@ -624,7 +675,9 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
     }
   };
   const finish = async (complete: () => unknown = () => exit(onNext)) => {
-    if (saving || leaving.current) return;
+    if (saving || savingNow.current || leaving.current) return;
+    savingNow.current = true;
+    saveErrorShown.current = false;
     setSaveError("");
     setSaving(true);
     const previous = useStore.getState().settings?.aster?.emulation;
@@ -657,9 +710,9 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
       if (current?.aster?.emulation === next) {
         useStore.setState({ settings: { ...current, aster: { ...current.aster, emulation: previous } } });
       }
-      setSaveError(errorText(error));
+      saveErrorShown.current = true; setSaveError(errorText(error));
     } finally {
-      if (!leaving.current) setSaving(false);
+      savingNow.current = false; if (!leaving.current) setSaving(false);
     }
   };
 
@@ -741,6 +794,7 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
     }
     if (!batches.size) {
       if (incomplete) setRomError(t("This game is missing one or more files"));
+      else if (addingConsoles) exit(onNext);
       else if (!addingPlatform) graphics();
       return;
     }
@@ -796,7 +850,8 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
       // A save that failed (its error is shown on the list) used to leave an endless loading page.
       if (!started && request === romGeneration.current && !leaving.current) {
         setPage(setupFrom.current);
-        setRomError(t("Could not prepare the selected games for import."));
+        // The save's own error is already on the page: a second one beside it said nothing more.
+        if (!saveErrorShown.current) setRomError(t("Could not prepare the selected games for import."));
       }
     } catch (error) {
       if (request === romGeneration.current && !leaving.current) {
@@ -957,8 +1012,8 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
   });
 
   useLayoutEffect(() => {
-    if (page === "consoles" && listViewport.current) listViewport.current.scrollTop = consoleScroll.current;
-    if (page === "details" && gameViewport.current) gameViewport.current.scrollTop = detailScroll.current;
+    if (page === "consoles" && listViewport.current) listViewport.current.scrollTo({ top: consoleScroll.current, behavior: "instant" });
+    if (page === "details" && gameViewport.current) gameViewport.current.scrollTo({ top: detailScroll.current, behavior: "instant" });
   }, [page]);
   useLayoutEffect(() => {
     if (!present || picking || guideShown || audioOpen || renaming || artworkKind || associating) return;
@@ -974,7 +1029,10 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
 
   const loadFolder = (path: string | null) => {
     setPicking(null);
-    if (!path) return;
+    if (!path) {
+      if (addingConsoles && page === "scanning") exit(onBack);
+      return;
+    }
     startSearch({ roots: [path], platform: addingPlatform ? platformId : undefined });
   };
 
@@ -1029,7 +1087,8 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
       return skipSystemFiles();
     }
     if (action === "y" && page === "consoleSetup") return "silent";
-    if (action === "y" && !settingsEntry) return repeat ? "silent" : exit(onNext);
+    // On the pages where games are renamed, matched or left out, Skip would throw that work away with one press.
+    if (action === "y" && !settingsEntry && page !== "details" && page !== "properties" && page !== "romConsole") return repeat ? "silent" : exit(onNext);
     if (action === "menu" && page === "details" && !repeat) {
       const game = groupGames[activeIndex];
       return game ? showProperties(game) : "edge";
@@ -1077,7 +1136,8 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
 
   // While the emulators are downloaded and set up B waits for them, so it isn't offered.
   const hints: Hint[] = page === "consoleSetup" && guide ? [] : [["b", cancellableScan ? "Cancel" : "Back"]];
-  if ((!settingsEntry && page !== "scanning" && page !== "consoleSetup") || page === "bios" || page === "biosCheck") hints.push(["y", "Skip"]);
+  if ((!settingsEntry && page !== "scanning" && page !== "consoleSetup" && page !== "details" && page !== "properties" && page !== "romConsole")
+    || page === "bios" || page === "biosCheck") hints.push(["y", "Skip"]);
   if (active?.run) hints.push(["a", "Select"]);
   if (page === "scanning" && scanError) hints.push(["a", "Retry"]);
   if (page === "consoles" && active?.review) hints.push(["x", "Review console"]);
@@ -1115,14 +1175,14 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
       onAttention={() => setPage(setupFrom.current)}
       biosSourceFolder={emulationBiosSource(guide.biosFolders ?? [], [...roots, ...(guide.emulationRoots ?? [])], guidedPlatforms[0]?.folder)}
       persist={persistEmulatorProfiles} onClose={() => { setGuide(undefined); setGuidedPlatforms(undefined); }}
-      onChooseAnotherConsole={addingPlatform ? () => { setGuide(undefined); setGuidedPlatforms(undefined); setPage("platform"); } : undefined}
+      onChooseAnotherConsole={addingPlatform && !offer ? () => { setGuide(undefined); setGuidedPlatforms(undefined); setPage("platform"); } : undefined}
       onFinish={(ids) => { void prepareSystemFiles(ids); }} />}
     <div className="setup-emulation-pages" hidden={!!(picking || guideShown)} inert={renaming || !!artworkKind || associating}>
     <AnimatePresence initial={false}>
       <motion.div key={page === "biosCheck" || page === "scanning" || page === "consoleSetup" ? "emulation-loading" : page} className="setup-emulation-content" data-emulation-screen={page} hidden={!!(picking || guideShown)}
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: screenEntryDuration, ease }}>
       {settingsSystemFiles ? <SettingsSystemFiles
-        title={t(addingPlatform ? "Add an emulation platform" : "Set up your emulation library")}
+        title={setupTitle(settingsEntry)}
         report={biosReport} issue={biosError} checking={page === "biosCheck"} active={present}
         onOpenFolder={() => { void openBiosFolder().catch((error) => setBiosError(errorText(error))); }}
         onRetry={() => { void prepareSystemFiles(biosProfiles); }} onContinue={skipSystemFiles} onBack={backFromSystemFiles} />
@@ -1212,7 +1272,8 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
           <h1 className="setup-title">{t(page === "biosCheck" ? "Preparing BIOS and firmware" : "Your games through emulation")}</h1>
           {page === "scanning" && scanError ? <div className="batch-dialog-bar" aria-hidden="true" />
             : <AsterProgress label={page === "biosCheck" ? t("Preparing BIOS and firmware") : page === "consoleSetup" ? setupStep : scanLabel}
-              value={page === "scanning" ? searchDone : undefined} total={page === "scanning" && searchDone !== undefined ? 1 : undefined} />}
+              value={page === "scanning" ? searchDone : page === "consoleSetup" ? emulatorDownload?.done : undefined}
+              total={page === "scanning" && searchDone !== undefined ? 1 : page === "consoleSetup" ? emulatorDownload?.total : undefined} />}
           {page === "scanning" && <p className="setup-emulation-scan-status" role="status">{scanError || scanLabel}</p>}
           {page === "consoleSetup" && <p className="setup-emulation-scan-status" role="status">{setupStep}</p>}
           {page === "scanning" && scanError && <SetupAction focused onClick={retrySearch}>{t("Retry")}</SetupAction>}
@@ -1252,7 +1313,7 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
         <header className="setup-head setup-emulation-heading"><h1 className="setup-title">
           {hasEmulationConsoleWordmark(group) ? <EmulationConsoleMark consoleId={group} /> : consoleTitle(group)}
         </h1></header>
-        {romError && <p className="setup-emulation-issue" role="alert">{romError}</p>}
+        {(romError || saveError) && <p className="setup-emulation-issue" role="alert">{romError || saveError}</p>}
         <SetupScroll viewportRef={gameViewport} frameClassName="setup-emulation-scroll" label={consoleTitle(group)}>
           <ReviewGames games={groupGames} columns={reviewColumns} selected={activeIndex} group={group} coverShape={coverShape}
             excluded={excluded} grid={gameGrid} focus={focus} gameName={gameName} reviewArtwork={preferences.reviewArtwork}
@@ -1288,6 +1349,7 @@ export function SetupEmulation({ onBack, onNext, settingsEntry, searchFolder, on
           </div>
           <div className="setup-emulation-property-art" role="group" aria-label={t("Artwork")}>
             {(Object.keys(artworkSlots) as ReviewArtworkKind[]).map((kind) => <ReviewArtwork key={kind} kind={kind}
+              arcadeLabel={arcadeCoverLabel(properties)}
               sources={reviewSources[kind]} custom={reviewedArtwork(kind)} focus={focus("artwork:" + kind)}
               selected={active?.id === "artwork:" + kind} loading={loadingAssociation === pathKey(properties.path)} onOpen={() => { setPropertiesFocus("artwork:" + kind); setArtworkKind(kind); }} />)}
           </div>

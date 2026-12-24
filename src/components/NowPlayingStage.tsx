@@ -1,3 +1,4 @@
+import { setNowPlayingPadLight } from "../padLight";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { language, t } from "../i18n";
@@ -5,6 +6,7 @@ import { Layer, useInput, type Action } from "../input";
 import { ScopedHintBar, type Hint } from "./Hints";
 import { stageText } from "../locales/now-playing-stage";
 import { useStore } from "../store";
+import { useSurfaceSuspended } from "../surface";
 import { accentForImage } from "../util";
 import { useInterfaceAccent } from "../artworkAccent";
 import { cachedForecast, fetchWeatherForecast, weatherCacheKey, weatherConditionName, weatherCoordinates, WEATHER_REFRESH_MS } from "../weatherLocations";
@@ -106,6 +108,12 @@ export function NowPlayingStage({
   const timeFormat = useStore((state) => state.settings?.aster?.timeFormat);
   const accent = useInterfaceAccent();
   const tint = artTint?.cover === cover && artTint?.color ? artTint.color : accent;
+  useEffect(() => {
+    if (active) setNowPlayingPadLight(tint);
+  }, [active, tint]);
+  useEffect(() => {
+    if (active) return () => setNowPlayingPadLight(null);
+  }, [active]);
   const showLyrics = options.effect === "lyrics";
   const mediaVisible = !showLyrics && (options.layout === "standard" || options.layout === "noClock");
   const statusCentered = options.layout === "clockOnly";
@@ -213,7 +221,10 @@ export function NowPlayingStage({
       default: return "silent";
     }
   };
-  useInput(handle, priority, active);
+  // Under the Control Center the page stays as it is and takes no input; behind a game it stops drawing.
+  const covered = useSurfaceSuspended();
+  const behindGame = useStore((state) => !!state.gameVeil);
+  useInput(handle, priority, active && !covered);
   // X and Y change what the page shows; over the lyrics X shows or hides the clock and Y does nothing.
   const hints: Hint[] = [
     [["lb", "rb"], "Change effect"], [["lt", "rt"], "Change track"], ["a", "Select"],
@@ -256,7 +267,7 @@ export function NowPlayingStage({
   return <motion.section className="np-stage" role="dialog" aria-modal="true" aria-label={stageText("Now playing")} style={style}
     data-effect={options.effect} data-layout={options.layout} data-cover={options.cover} data-artwork={artwork}
     initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fade}>
-    <NowPlayingVisuals mode={options.effect} cover={cover} tint={tint} playing={playing && active} camera={camera} readLevels={readLevels} />
+    <NowPlayingVisuals mode={options.effect} cover={cover} tint={tint} playing={playing && active && !behindGame} camera={camera} readLevels={readLevels} />
     <AnimatePresence initial={false}>
       {showLyrics && <motion.div className="np-lyrics-layer" key="lyrics"
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fade}>

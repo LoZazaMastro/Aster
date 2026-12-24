@@ -11,22 +11,57 @@ pub(crate) fn sony_hidapi(guid: [u8; 16]) -> bool {
         && matches!(u16::from_le_bytes([guid[8], guid[9]]), 0x0268 | 0x05c4 | 0x09cc | 0x0ba0 | 0x0ce6 | 0x0df2 | 0x0e5f)
 }
 
-pub(crate) fn sony_guid(needs_gyro: bool) -> Option<String> {
-    sony_guids(needs_gyro).next()
+/// Andrea, 23 Dec: «un modo che ha Aster di comunicare che sia più future proof per gli emulatori». An emulator
+/// that names pads by SDL's identifier follows the SDL it is built with: SDL 2 calls a Bluetooth pad by the USB
+/// bus and reads a HIDAPI D-pad as four buttons, SDL 3 keeps the Bluetooth name and reads a hat. Eden changed
+/// from one to the other in an update and stopped finding the pad. No emulator is assumed to be on either any
+/// more: the answer is read from the program installed now, at every launch. SDL 3 is its own library beside
+/// the program, or inside it, where this setting's name exists only in SDL 3.
+pub(crate) fn uses_sdl3(folder: &Path, program: &str) -> bool {
+    if folder.join("SDL3.dll").is_file() { return true; }
+    if folder.join("SDL2.dll").is_file() { return false; }
+    program_has(&folder.join(program), "SDL_JOYSTICK_ENHANCED_REPORTS").unwrap_or(false)
+}
+
+/// Whether the installed program carries this word: the names an emulator gives its settings and its pad
+/// buttons are inside it, so what Aster writes follows the copy that is installed now. None when the
+/// program cannot be read; whoever asks keeps what is known to work.
+pub(crate) fn program_has(program: &Path, word: &'static str) -> Option<bool> {
+    use std::sync::Mutex;
+    type Known = std::collections::HashMap<(std::path::PathBuf, &'static str), (u64, std::time::SystemTime, bool)>;
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let (size, written) = fs::metadata(program).ok().and_then(|data| Some((data.len(), data.modified().ok()?)))?;
+    let mut known = KNOWN.lock().unwrap_or_else(|error| error.into_inner());
+    let known = known.get_or_insert_with(Default::default);
+    let key = (program.to_owned(), word);
+    if let Some((_, _, answer)) = known.get(&key).filter(|(bytes, at, _)| *bytes == size && *at == written) { return Some(*answer); }
+    let bytes = fs::read(program).ok()?;
+    let answer = bytes.windows(word.len()).any(|part| part == word.as_bytes());
+    known.insert(key, (size, written, answer));
+    Some(answer)
+}
+
+/// The pad's identifier as an emulator built with that SDL writes it.
+fn sdl_guid(guid: [u8; 16], sdl3: bool) -> String {
+    if sdl3 { guid.iter().map(|byte| format!("{byte:02x}")).collect() } else { sdl2_guid(guid) }
+}
+
+pub(crate) fn sony_guid(needs_gyro: bool, sdl3: bool) -> Option<String> {
+    sony_guids(needs_gyro, sdl3).next()
 }
 
 /// The pad Azahar's buttons go to: the first one connected. A Sony pad is named by its SDL 2 GUID (the one its
 /// motion uses too); any other pad as «0», which Azahar's SDL engine reads as «every pad it sees», with port 0
 /// the first of them, so an Xbox or 8BitDo pad works whatever driver Azahar's SDL 2 opens it with.
-pub(crate) fn azahar_pad_guid() -> Option<String> {
+pub(crate) fn azahar_pad_guid(sdl3: bool) -> Option<String> {
     crate::guide::connected_pad_guids().into_iter().next()
-        .map(|guid| if sony_hidapi(guid) { sdl2_guid(guid) } else { "0".into() })
+        .map(|guid| if sony_hidapi(guid) { sdl_guid(guid, sdl3) } else { "0".into() })
 }
 
-fn sony_guids(needs_gyro: bool) -> impl Iterator<Item = String> {
+fn sony_guids(needs_gyro: bool, sdl3: bool) -> impl Iterator<Item = String> {
     crate::guide::connected_pad_guids().into_iter()
         .filter(move |guid| sony_hidapi(*guid) && (!needs_gyro || guid[8..10] != [0x68, 0x02]))
-        .map(sdl2_guid)
+        .map(move |guid| sdl_guid(guid, sdl3))
 }
 
 fn sdl2_guid(mut guid: [u8; 16]) -> String {
@@ -54,8 +89,8 @@ fn cemu_profile_for(player: usize, pad: &CemuPad) -> String {
     let mapping = |index: usize| { let id = index + 1; if shift && id >= 11 { id + 1 } else { id } };
     let mut profile = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<emulated_controller>\n<type>{kind}</type>\n");
     let buttons: &[u8] = match pad {
-        CemuPad::Sdl(guid) => {
-            let _ = write!(profile, "<controller><api>SDLController</api><uuid>0_{guid}</uuid>\n<motion>true</motion><mappings>\n");
+        CemuPad::Sdl(uuid) => {
+            let _ = write!(profile, "<controller><api>SDLController</api><uuid>{uuid}</uuid>\n<motion>true</motion><mappings>\n");
             &WII_U_BUTTONS
         }
         CemuPad::XInput(slot) => {
@@ -73,16 +108,17 @@ fn cemu_profile_for(player: usize, pad: &CemuPad) -> String {
 }
 
 #[cfg(test)]
-fn cemu_profile(guid: &str) -> String { cemu_profile_for(0, &CemuPad::Sdl(guid.to_owned())) }
+fn cemu_profile(guid: &str) -> String { cemu_profile_for(0, &CemuPad::Sdl(format!("0_{guid}"))) }
 
 /// The pad of a profile Aster wrote and nobody changed since; None for anything else.
 fn cemu_managed_pad(player: usize, profile: &str) -> Option<CemuPad> {
     let field = |tag: &str| profile.split_once(&format!("<{tag}>"))
         .and_then(|(_, rest)| rest.split_once(&format!("</{tag}>"))).map(|(value, _)| value);
     let pad = match field("api")? {
-        "SDLController" => field("uuid")?.strip_prefix("0_")
-            .filter(|guid| guid.len() == 32 && guid.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .map(|guid| CemuPad::Sdl(guid.to_owned()))?,
+        "SDLController" => field("uuid").filter(|uuid| uuid.split_once('_').is_some_and(|(index, guid)| {
+            matches!(index.len(), 1 | 2) && index.bytes().all(|byte| byte.is_ascii_digit())
+                && guid.len() == 32 && guid.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })).map(|uuid| CemuPad::Sdl(uuid.to_owned()))?,
         "XInput" => CemuPad::XInput(field("uuid")?.parse().ok().filter(|slot| *slot < 4)?),
         _ => return None,
     };
@@ -91,22 +127,39 @@ fn cemu_managed_pad(player: usize, profile: &str) -> Option<CemuPad> {
 
 #[cfg(test)]
 fn cemu_managed_guid(profile: &str) -> Option<String> {
-    match cemu_managed_pad(0, profile)? { CemuPad::Sdl(guid) => Some(guid), CemuPad::XInput(_) => None }
+    match cemu_managed_pad(0, profile)? {
+        CemuPad::Sdl(uuid) => uuid.split_once('_').map(|(_, guid)| guid.to_owned()),
+        CemuPad::XInput(_) => None,
+    }
 }
 
 /// The connected pads Cemu can be told about, in connection order (Andrea, 17 Dec: the first pad connected is
 /// player 1, the next player 2, and the others move up when one goes). Each pad by the way that suits it.
-fn cemu_pads() -> Vec<CemuPad> {
-    crate::guide::connected_pads().into_iter().filter_map(|pad| {
-        if let Some(guid) = pad.guid.filter(|guid| sony_hidapi(*guid) && guid[8..10] != [0x68, 0x02]) {
-            return Some(CemuPad::Sdl(sdl2_guid(guid)));
+fn cemu_pads(sdl3: bool) -> Vec<CemuPad> {
+    cemu_pads_for(crate::guide::connected_pads().into_iter().map(|pad| (pad.guid, pad.xinput_slot)), sdl3)
+}
+
+/// Andrea, 23 Dec: «Sistemali tutti». A pad that is neither Sony's nor on XInput (a Switch Pro Controller)
+/// had no way in and was left out. Read through HIDAPI like a Sony pad, Cemu's SDL names it by the same
+/// rule, so it goes the same way. Cemu tells two pads of one model apart by a count before the name, from 0:
+/// both were written as the first, and the second player moved the first player's pad.
+fn cemu_pads_for(pads: impl Iterator<Item = (Option<[u8; 16]>, Option<u32>)>, sdl3: bool) -> Vec<CemuPad> {
+    let mut same = std::collections::HashMap::<String, usize>::new();
+    pads.filter_map(|(guid, slot)| {
+        let sony = guid.filter(|guid| sony_hidapi(*guid) && guid[8..10] != [0x68, 0x02]);
+        if sony.is_none() {
+            if let Some(slot) = slot.filter(|slot| *slot < 4) { return Some(CemuPad::XInput(slot)); }
         }
-        pad.xinput_slot.filter(|slot| *slot < 4).map(CemuPad::XInput)
+        let guid = sony.or_else(|| guid.filter(|guid| guid[14] == b'h' && guid[4..6] != [0x4c, 0x05]))?;
+        let guid = sdl_guid(guid, sdl3);
+        let count = same.entry(guid.clone()).or_default();
+        *count += 1;
+        Some(CemuPad::Sdl(format!("{}_{guid}", *count - 1)))
     }).take(4).collect()
 }
 
-pub(super) fn prepare_cemu(portable: &Path) -> Result<bool, &'static str> {
-    let pads = cemu_pads();
+pub(super) fn prepare_cemu(portable: &Path, sdl3: bool) -> Result<bool, &'static str> {
+    let pads = cemu_pads(sdl3);
     let folder = portable.join("controllerProfiles");
     if pads.is_empty() && fs::symlink_metadata(&folder).is_err() { return Ok(false); }
     if fs::symlink_metadata(&folder).is_err_and(|error| error.kind() == ErrorKind::NotFound) {
@@ -191,5 +244,41 @@ mod tests {
         let guid = [5, 0, 0xe1, 0x9e, 0x4c, 5, 0, 0, 0xe6, 0x0c, 0, 0, 0, 0, b'h', 0];
         assert!(sony_hidapi(guid));
         assert_eq!(sdl2_guid(guid), "0300e19e4c050000e60c000000006800");
+        assert_eq!(sdl_guid(guid, false), sdl2_guid(guid));
+        // An emulator built with SDL 3 keeps the pad's Bluetooth name.
+        assert_eq!(sdl_guid(guid, true), "0500e19e4c050000e60c000000006800");
+    }
+
+    #[test]
+    fn every_pad_cemu_can_read_gets_a_place_and_twins_are_told_apart() {
+        let sense = [5, 0, 0xe1, 0x9e, 0x4c, 5, 0, 0, 0xe6, 0x0c, 0, 0, 0, 0, b'h', 0];
+        let switch = [3, 0, 0x11, 0x22, 0x7e, 5, 0, 0, 0x09, 0x20, 0, 0, 0, 0, b'h', 0];
+        let other = [3, 0, 0, 0, 0x5e, 4, 0, 0, 0x12, 0x0b, 0, 0, 0, 0, b'r', 0];
+        let pads = cemu_pads_for([(Some(sense), None), (Some(other), Some(1)), (Some(sense), None), (Some(switch), None), (Some(other), None)].into_iter(), false);
+        assert_eq!(pads, vec![
+            CemuPad::Sdl("0_0300e19e4c050000e60c000000006800".into()), CemuPad::XInput(1),
+            CemuPad::Sdl("1_0300e19e4c050000e60c000000006800".into()), CemuPad::Sdl("0_030011227e0500000920000000006800".into()),
+        ]);
+        // The second twin's profile is still one Aster wrote, and can be replaced.
+        let CemuPad::Sdl(twin) = &pads[2] else { panic!() };
+        assert_eq!(cemu_managed_pad(1, &cemu_profile_for(1, &pads[2])), Some(CemuPad::Sdl(twin.clone())));
+    }
+
+    #[test]
+    fn the_sdl_an_emulator_carries_is_read_from_its_folder_and_program() {
+        let dir = std::env::temp_dir().join(format!("aster-sdl-probe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!uses_sdl3(&dir, "emu.exe"));
+        fs::write(dir.join("emu.exe"), b"..SDL_JOYSTICK_HIDAPI_PS5_RUMBLE..").unwrap();
+        assert!(!uses_sdl3(&dir, "emu.exe"));
+        fs::write(dir.join("new.exe"), b"..SDL_JOYSTICK_ENHANCED_REPORTS..").unwrap();
+        assert!(uses_sdl3(&dir, "new.exe"));
+        // Its own library beside the program settles it without reading the program.
+        fs::write(dir.join("SDL2.dll"), b"x").unwrap();
+        assert!(!uses_sdl3(&dir, "new.exe"));
+        fs::write(dir.join("SDL3.dll"), b"x").unwrap();
+        assert!(uses_sdl3(&dir, "emu.exe"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

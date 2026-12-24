@@ -227,7 +227,7 @@ const BUILD_WORDS: &[&str] = &["win64", "win32", "x64", "x86", "64bit", "32bit",
     "windows", "setup", "binaries", "bin", "exe", "debug", "test", "demo", "trial"];
 const EXTENSIONS: &[&str] = &["exe", "lnk", "url", "bat", "cmd", "iso", "nsp", "xci", "nsz", "xcz", "cue", "bin", "chd", "rvz", "wbfs",
     "gcm", "cso", "pbp", "nds", "3ds", "cia", "gba", "gbc", "gb", "sfc", "smc", "nes", "n64", "z64", "v64", "elf", "zip", "7z",
-    "wua", "wud", "rpx", "md", "gen", "sms", "pkg", "xex", "gdi", "ccd", "img", "m3u", "dol", "ciso", "vpk", "app"];
+    "wua", "wud", "wux", "rpx", "md", "gen", "sms", "pkg", "xex", "gdi", "ccd", "img", "m3u", "dol", "ciso", "vpk", "app"];
 /// Names that say nothing of the game.
 const GENERIC_NAMES: &[&str] = &["game", "games", "launcher", "start", "play", "run", "setup", "bin", "binaries", "main", "app",
     "application", "client", "unitycrashhandler64", "unitycrashhandler32", "crashreporter", "uninstall", "unins000", "config", "settings"];
@@ -337,7 +337,7 @@ pub fn title_candidates(identity: &Identity) -> Vec<String> {
 
 /// What the cached page was built from: when this changes, the page is built again.
 pub fn fingerprint(candidates: &[String], association: Option<&GameAssociation>, language: &str) -> String {
-    let version = if association.is_some() { "v2" } else { "v1" };
+    let version = if association.is_some() { "v2" } else { "v3" };
     let key = association.map(association_key).unwrap_or_default();
     format!("{version}|{language}|{key}|{}", candidates.join("|"))
 }
@@ -346,14 +346,32 @@ pub fn association_key(entry: &GameAssociation) -> String {
     format!("{}:{}:{}", entry.source.name(), entry.id, entry.key.as_deref().unwrap_or_default())
 }
 
-/// Exact title match against a catalog's hits, editions and marks aside.
+/// Exact title match against a catalog's hits, editions and marks aside. Without one, the only hit that
+/// adds a subtitle to a numbered title («Crash Bandicoot 4» → «Crash Bandicoot 4: It's About Time»).
 fn exact<'a, T>(hits: &'a [T], wanted: &str, title: impl Fn(&T) -> &str) -> Option<&'a T> {
-    let wanted = crate::metadata_sources::same_title(&crate::art_match::search_title(wanted));
-    hits.iter().find(|hit| {
+    let bare = |hit: &T| {
         let name = title(hit);
-        let name = name.trim_end_matches(')').rsplit_once(" (").map_or(name, |(name, _)| name);
-        crate::metadata_sources::same_title(&crate::art_match::search_title(name)) == wanted
-    })
+        name.trim_end_matches(')').rsplit_once(" (").map_or(name, |(name, _)| name).to_owned()
+    };
+    let key = |name: &str| crate::metadata_sources::same_title(&crate::art_match::search_title(name));
+    let same = key(wanted);
+    if let Some(hit) = hits.iter().find(|hit| key(&bare(hit)) == same) { return Some(hit); }
+    let mut subtitled = hits.iter().filter(|hit|
+        crate::art_match::detail_score(wanted, None, &bare(hit), None) == crate::art_match::SUBTITLED);
+    let hit = subtitled.next()?;
+    let one = key(&bare(hit));
+    subtitled.all(|other| key(&bare(other)) == one).then_some(hit)
+}
+
+#[test]
+fn a_numbered_local_game_takes_the_only_subtitled_catalog_entry() {
+    fn pick<'a>(wanted: &str, hits: &'a [&'a str]) -> Option<&'a str> { exact(hits, wanted, |hit| *hit).copied() }
+    assert_eq!(pick("Crash Bandicoot 4", &["Crash Bandicoot", "Crash Bandicoot 4: It's About Time (PC)"]),
+        Some("Crash Bandicoot 4: It's About Time (PC)"));
+    // The game's own entry always comes first, and two different subtitles are never guessed between.
+    assert_eq!(pick("Borderlands 3", &["Borderlands 3: Director's Cut", "Borderlands 3"]), Some("Borderlands 3"));
+    assert_eq!(pick("Borderlands 3", &["Borderlands 3: Director's Cut", "Borderlands 3: Bounty of Blood"]), None);
+    assert_eq!(pick("Call of Duty", &["Call of Duty: Black Ops"]), None);
 }
 
 pub struct Request {

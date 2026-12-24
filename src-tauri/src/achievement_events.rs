@@ -128,6 +128,11 @@ fn ea_event_id(offer: &str, player: &str, set: &str, id: &str) -> String {
     achievement_event_id(b"aster-ea-achievement", [offer, player, set, id])
 }
 
+fn steam_event_id(player: u64, appid: &str, internal_name: &str) -> String {
+    let account = crate::steam_local_stats::Watch::account_number(player);
+    achievement_event_id(b"aster-steam-achievement", [account.to_string().as_str(), appid, internal_name])
+}
+
 fn achievement_event_id<'a>(kind: &[u8], parts: impl IntoIterator<Item = &'a str>) -> String {
     let mut identity = Sha256::new();
     identity.update(kind);
@@ -181,11 +186,21 @@ struct Progress {
 }
 
 impl Progress {
-    fn steam(&mut self, account: u64, list: Vec<Achievement>) -> Vec<Achievement> {
+    fn steam(&mut self, account: u64, list: Vec<Achievement>, started_at: i64, checked_at: i64) -> Vec<Achievement> {
         if self.steam_account != Some(account) {
             *self = Self { steam_account: Some(account), ..Self::default() };
         }
-        self.observe(list, |_| false, false)
+        // Legacy snapshots have no timestamps. Only a locked-to-unlocked transition
+        // is evidence there. Never replay a dated historical unlock after a sync.
+        let list = list.into_iter().filter(|item| {
+            if !item.unlocked { return true; }
+            if let Some(time) = item.unlocked_at {
+                if time < started_at { self.known.insert(key(item)); }
+                return (started_at..=checked_at).contains(&time);
+            }
+            true
+        }).collect();
+        self.observe(list, |item| item.unlocked_at.is_some(), false)
     }
 
     fn dated(&mut self, list: Vec<Achievement>, started_at: i64, checked_at: i64) -> Vec<Achievement> {
@@ -270,12 +285,14 @@ pub fn watch(app: &AppHandle, id: &str, started_at: i64) {
 }
 
 fn steam_client_account(login: &mut crate::steam_local_stats::LoginCache, started_at: i64) -> Option<u64> {
-    login.account(started_at, || crate::library::steam::current_user().map(|(id, _)| id))
+    crate::steam_local_stats::active_user().map(u64::from).or_else(||
+        login.account(started_at, || crate::library::steam::current_user().map(|(id, _)| id)))
 }
 
 fn steam_identity(accounts: &crate::store::Accounts, client: Option<u64>) -> crate::steam_local_stats::Identity {
     crate::steam_local_stats::Identity {
-        client, linked: accounts.steam_account_id, linked_signed_in: accounts.steam_signed_in,
+        client: client.filter(|id| *id != 0), linked: accounts.steam_account_id,
+        linked_signed_in: accounts.steam_signed_in && client != Some(0),
     }
 }
 
@@ -300,9 +317,8 @@ async fn observe(app: &AppHandle, game: Game, mut started_at: i64) {
         let login = crate::steam_local_stats::LoginCache::new(root.join("config").join("loginusers.vdf"));
         Some((watch, login))
     }).flatten();
-    let mut web_steam_session = None;
+    let mut steam_seen = HashSet::new();
     let mut steam_fallback_at = Instant::now() + LOCAL_POLL * 3;
-    let mut local_session = None;
     let mut progress_owner = None;
     crate::log::info(&format!("achievements: watching {} ({}, {})", game.id, provider,
         if local.as_ref().is_some_and(|(watch, _)| watch.is_some()) { "this PC's Steam records when signed in" } else { "the store's site" }));
@@ -311,7 +327,7 @@ async fn observe(app: &AppHandle, game: Game, mut started_at: i64) {
         if let Some(current) = running_since(&state, &game.id) {
             if started_at != current {
                 progress = Progress::default();
-                local_session = None;
+                steam_seen.clear();
                 steam_fallback_at = Instant::now() + LOCAL_POLL * 3;
                 retro_seen.clear();
                 ea_progress.started(current);
@@ -348,17 +364,15 @@ async fn observe(app: &AppHandle, game: Game, mut started_at: i64) {
         });
         if let (Some((language, identity)), Some((Some(watch), _))) = (steam, local.as_mut()) {
             let account = identity.local_account();
-            // Keep a confirmed web subscription for the same account and session. The local and
-            // web readers can see the same unlock at different times with different metadata.
-            if let Some(account) = account.filter(|account| web_steam_session != Some((started_at, crate::steam_local_stats::Watch::account_number(*account)))) {
-                watch.set_account(Some(account));
+            watch.set_account(account);
+            // Steam often downloads its first local schema after the web baseline.
+            if let Some(account) = account {
                 let found = watch.changed(language, started_at);
                 if !found.is_empty() { crate::log::info(&format!("achievements: {} unlocked in {}", found.len(), game.id)); }
-                let number = crate::steam_local_stats::Watch::account_number(account);
                 for (item, time) in found {
-                    local_session = Some((started_at, number));
-                    let event = achievement_event_id(b"aster-steam-local",
-                        [number.to_string().as_str(), game.source_id.as_str(), item.slot.0.as_str(), item.slot.1.as_str()]);
+                    let name = item.internal_name.unwrap_or_else(|| format!("slot:{}:{}", item.slot.0, item.slot.1));
+                    let event = steam_event_id(account, &game.source_id, &name);
+                    if !steam_seen.insert(event.clone()) { continue; }
                     let _ = app.emit("game-achievement-unlocked", Unlocked {
                         game_id: &game.id,
                         event_id: Some(&event),
@@ -370,8 +384,7 @@ async fn observe(app: &AppHandle, game: Game, mut started_at: i64) {
                         unlocked_at: Some(time),
                     });
                 }
-                if local_session == Some((started_at, number))
-                    || !identity.can_read_web() || Instant::now() < steam_fallback_at || watch.readable() {
+                if !identity.can_read_web() || Instant::now() < steam_fallback_at || watch.readable() {
                     tokio::time::sleep(LOCAL_POLL).await;
                     continue;
                 }
@@ -400,11 +413,10 @@ async fn observe(app: &AppHandle, game: Game, mut started_at: i64) {
                                     .is_some_and(|(before, watch)| watch.changed_during_request(before)) {
                                     continue;
                                 }
-                                web_steam_session = Some((started_at, crate::steam_local_stats::Watch::account_number(account)));
-                                progress.steam(account, list).into_iter().map(|item| {
-                                    let event = achievement_event_id(b"aster-steam-web",
-                                        [account.to_string().as_str(), game.source_id.as_str(), key(&item).as_str()]);
-                                    (item, Some(event))
+                                progress.steam(account, list, started_at, now()).into_iter().filter_map(|item| {
+                                    let name = item.provider_id.as_deref().unwrap_or(&item.name);
+                                    let event = steam_event_id(account, &game.source_id, name);
+                                    steam_seen.insert(event.clone()).then_some((item, Some(event)))
                                 }).collect()
                             } else {
                                 Vec::new()
@@ -495,11 +507,12 @@ async fn observe(app: &AppHandle, game: Game, mut started_at: i64) {
                 provider,
                 achievement_name: &item.name,
                 description: &item.description,
-                icon: item.icon.as_deref().filter(|url| url.starts_with("https://")),
+                // Web pictures, or the trophy pictures Aster keeps for emulated games (rpcs3_trophies.rs).
+                icon: item.icon.as_deref().filter(|url| url.starts_with("https://") || crate::rpcs3_trophies::is_cached_icon(url)),
                 unlocked_at: item.unlocked_at,
             });
         }
-        let interval = if local_before_web.is_some() { LOCAL_POLL } else if provider == "retroachievements" { RETRO_POLL } else if game.source == "custom" { EMULATOR_POLL } else { POLL };
+        let interval = if local_before_web.is_some() || steam.is_some_and(|(_, user)| !user.can_read_web()) { LOCAL_POLL } else if provider == "retroachievements" { RETRO_POLL } else if game.source == "custom" { EMULATOR_POLL } else { POLL };
         match (feed.as_ref(), galaxy_feed.as_mut()) {
             // An event on the feed means a change now: the list is read again once Xbox Live has it.
             (Some(feed), _) => tokio::select! {
@@ -525,14 +538,37 @@ mod tests {
     }
 
     #[test]
+    fn steam_never_uses_a_lenders_progress_or_replays_the_same_web_and_local_notice() {
+        let accounts = crate::store::Accounts { steam_signed_in: true, steam_account_id: Some(7), ..Default::default() };
+        assert!(!steam_identity(&accounts, Some(8)).can_read_web());
+        let signed_out = steam_identity(&accounts, Some(0));
+        assert_eq!(signed_out.local_account(), None);
+        assert!(!signed_out.can_read_web());
+        let local = steam_event_id(8, "42", "Ach_22");
+        assert_eq!(local, steam_event_id(76_561_197_960_265_736, "42", "Ach_22"));
+        assert_ne!(local, steam_event_id(7, "42", "Ach_22"));
+        assert_ne!(local, steam_event_id(8, "42", "Ach_23"));
+    }
+
+    #[test]
+    fn steam_late_first_reply_recovers_current_unlocks_only() {
+        let mut progress = Progress::default();
+        let rows = vec![achievement("History", true, Some(9)), achievement("Now", true, Some(10)),
+            achievement("Ahead", true, Some(13))];
+        assert_eq!(progress.steam(7, rows.clone(), 10, 12), [rows[1].clone()]);
+        assert_eq!(progress.steam(7, rows.clone(), 10, 13), [rows[2].clone()]);
+        assert!(progress.steam(7, rows, 10, 14).is_empty());
+    }
+
+    #[test]
     fn steam_baselines_new_accounts_and_preserves_seen_unlocks_after_an_incomplete_response() {
         let mut progress = Progress::default();
-        assert!(progress.steam(1, vec![achievement("Old", true, None), achievement("Next", false, None)]).is_empty());
-        assert!(progress.steam(1, vec![achievement("Old", false, None)]).is_empty());
+        assert!(progress.steam(1, vec![achievement("Old", true, None), achievement("Next", false, None)], 10, 12).is_empty());
+        assert!(progress.steam(1, vec![achievement("Old", false, None)], 10, 12).is_empty());
         let current = vec![achievement("Old", true, None), achievement("Next", true, None)];
-        assert_eq!(progress.steam(1, current.clone())[0].name, "Next");
-        assert!(progress.steam(1, current.clone()).is_empty());
-        assert!(progress.steam(2, current).is_empty());
+        assert_eq!(progress.steam(1, current.clone(), 10, 12)[0].name, "Next");
+        assert!(progress.steam(1, current.clone(), 10, 12).is_empty());
+        assert!(progress.steam(2, current, 10, 12).is_empty());
     }
 
     #[test]
@@ -562,6 +598,18 @@ mod tests {
         next.icon = Some("changed".into());
         next.unlocked_at = Some(14);
         assert!(progress.dated(vec![old, next], 10, 15).is_empty());
+    }
+
+    #[test]
+    fn a_dlc_unlock_with_the_base_games_title_is_announced_once() {
+        let row = |id: &str, unlocked| Achievement { provider_id: Some(id.into()), ..achievement("Victory", unlocked, None) };
+        let mut progress = Progress::default();
+        assert!(progress.steam(7, vec![row("WIN", true), row("DLC1_WIN", false)], 10, 12).is_empty());
+        let found = progress.steam(7, vec![row("WIN", true), row("DLC1_WIN", true)], 10, 13);
+        assert_eq!(found.iter().map(|item| item.provider_id.as_deref()).collect::<Vec<_>>(), [Some("DLC1_WIN")]);
+        assert!(progress.steam(7, vec![row("WIN", true), row("DLC1_WIN", true)], 10, 14).is_empty());
+        // Each one gets its own notice id, so the local and web readers can't merge them.
+        assert_ne!(steam_event_id(7, "42", "WIN"), steam_event_id(7, "42", "DLC1_WIN"));
     }
 
     #[test]

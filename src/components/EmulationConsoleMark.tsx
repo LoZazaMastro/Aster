@@ -29,6 +29,7 @@ const consoleNames = {
   xbox: "Microsoft Xbox",
   xbox360: "Microsoft Xbox 360",
   arcade: "Arcade",
+  fbneo: "Arcade (FinalBurn Neo)", dos: "MS-DOS", scummvm: "ScummVM", "sega-cd": "SEGA CD",
 } as const;
 
 /** Console ids in the alphabetical order of their names, as the console lists show them. */
@@ -42,14 +43,12 @@ export const emulationConsoleName = (consoleId: string): string =>
   Object.hasOwn(consoleNames, consoleId) ? consoleNames[consoleId as keyof typeof consoleNames] : consoleId;
 
 export function hasEmulationConsoleWordmark(consoleId: string | undefined) {
-  return !!consoleId && consoleId !== "arcade" && Object.hasOwn(consoleNames, consoleId);
+  return hasExtendedConsoleLogo(consoleId);
 }
 
-// Andrea, 10 Dec (E11): the Emulation library's collections show only each console's horizontal logo
-// (Dan Patrick's platform SVG set, chosen by hand, the widest legible version), no name beside it, in
-// the tab's own colour like the stores' marks. Width over height of each file's viewBox:
+// Width-to-height ratios of the horizontal library marks.
 const extendedAspect: Record<string, number> = {
-  "3ds": 8.194, dreamcast: 5.824, fds: 5.654, gb: 5.623, gba: 11.186, gbc: 8.308, gc: 4.763, "master-system": 3.085,
+  arcade: 6.307, "3ds": 8.194, dreamcast: 5.824, fds: 5.654, gb: 5.623, gba: 11.186, gbc: 8.308, gc: 4.763, "master-system": 3.085,
   "mega-drive": 5.512, n64: 4.552, nds: 6.993, nes: 6.976, ps1: 5.102, ps2: 5.68, ps3: 4.374, psp: 5.798, saturn: 8.086,
   snes: 7.125, switch: 4.56, vita: 5.423, wii: 2.091, wiiu: 3.325, xbox: 3.979, xbox360: 4.855,
 };
@@ -68,12 +67,13 @@ export function EmulationConsoleMark({ consoleId, variant = "wordmark", decorati
       aria-label={decorative ? undefined : t(name)} aria-hidden={decorative || undefined}
       style={{ "--mark-ratio": extendedAspect[consoleId], maskImage: url, WebkitMaskImage: url } as React.CSSProperties} />;
   }
-  if (!Object.hasOwn(consoleNames, consoleId) || (variant === "wordmark" && !hasEmulationConsoleWordmark(consoleId))) return null;
-  const wordmark = consoleId === "switch" ? "switch.png"
-    : consoleId === "dreamcast" ? "dreamcast-horizontal.svg" : `${consoleId}.svg`;
-  // The collections' icons are LaunchBox's own («Nostalgic Platform Icons», Andrea 9 Dec), 24 px pixel
-  // art enlarged four times without smoothing, so they stay sharp at any size.
-  const file = variant === "badge" ? `launchbox/${consoleId}.png` : `wide/${wordmark}`;
+  if (!hasEmulationConsoleWordmark(consoleId)) return null;
+  // The full-color originals for these systems lose their lettering when tinted.
+  const wordmark = consoleId === "switch" ? "wide/switch.png"
+    : consoleId === "dreamcast" ? "wide/dreamcast-horizontal.svg"
+    : ["nes", "gba", "mega-drive", "arcade"].includes(consoleId) ? `extended/${consoleId}.svg`
+    : `wide/${consoleId}.svg`;
+  const file = variant === "badge" ? `launchbox/${consoleId}.png` : wordmark;
   const name = consoleNames[consoleId as keyof typeof consoleNames];
   return <img className={`emulation-console-mark emulation-console-mark--${variant}`}
     data-console-mark={consoleId} src={`${import.meta.env.BASE_URL}emulation-console-marks/${file}`} alt={decorative ? "" : t(name)} draggable={false} />;

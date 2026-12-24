@@ -27,6 +27,24 @@ use windows::{
     },
 };
 
+/// Why the last window could not be read, for the log: what kind of thing was in it, never what it said.
+static WHY: std::sync::Mutex<&'static str> = std::sync::Mutex::new("");
+fn unsupported(why: &'static str) -> Failure {
+    *WHY.lock().unwrap_or_else(|error| error.into_inner()) = why;
+    Failure::Unsupported
+}
+pub(crate) fn why_unsupported() -> &'static str { *WHY.lock().unwrap_or_else(|error| error.into_inner()) }
+
+const EMPTY: [&str; 3] = ["it has no title", "it has no text", "it has no button"];
+/// The window may only need another moment: it is there, without what it is about to say.
+pub(crate) fn still_drawing(failure: Failure) -> bool {
+    match failure {
+        Failure::NoDialog | Failure::Busy | Failure::TimedOut | Failure::ProviderUnavailable => true,
+        Failure::Unsupported => EMPTY.contains(&why_unsupported()),
+        _ => false,
+    }
+}
+
 const MAX_ELEMENTS: usize = 120;
 const MAX_DEPTH: usize = 12;
 const MAX_CONTROLS: usize = 16;
@@ -249,7 +267,7 @@ fn label(element: &IUIAutomationElement) -> Result<String, Failure> {
     let raw = provider(unsafe { element.CurrentName() })?.to_string();
     let value = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if value.len() > MAX_TEXT {
-        return Err(Failure::Unsupported);
+        return Err(unsupported("a text is too long"));
     }
     Ok(value)
 }
@@ -286,7 +304,7 @@ fn dialog_root(
             return Err(Failure::NoDialog);
         }
         if !(1..=8).contains(&count) {
-            return Err(Failure::Unsupported);
+            return Err(unsupported("too many dialogs in the window"));
         }
         let mut visible = None;
         for index in 0..count {
@@ -295,7 +313,7 @@ fn dialog_root(
                 continue;
             }
             if visible.replace(item).is_some() {
-                return Err(Failure::Unsupported);
+                return Err(unsupported("two dialogs are visible"));
             }
         }
         visible.ok_or(Failure::NoDialog)
@@ -333,7 +351,7 @@ fn walk(
         }
         inspected += 1;
         if inspected > MAX_ELEMENTS || depth > MAX_DEPTH {
-            return Err(Failure::Unsupported);
+            return Err(unsupported("too many elements or too deep"));
         }
         let ty = provider(unsafe { element.CurrentControlType() })?;
         if ty == UIA_TitleBarControlTypeId {
@@ -342,14 +360,14 @@ fn walk(
         if ty == UIA_EditControlTypeId
             || provider(unsafe { element.CurrentIsPassword() })?.as_bool()
         {
-            return Err(Failure::Unsupported);
+            return Err(unsupported("it has a text field"));
         }
         if ty == UIA_DocumentControlTypeId
             || ty == UIA_HyperlinkControlTypeId
             || ty == UIA_ComboBoxControlTypeId
         {
             // This probe supports a complete text-and-choice dialog. Longer or richer UI stays native.
-            return Err(Failure::Unsupported);
+            return Err(unsupported("it has a document, a link or a list"));
         }
         if depth > 0 && provider(unsafe { element.CurrentIsOffscreen() })?.as_bool() {
             continue;
@@ -380,7 +398,7 @@ fn walk(
             })?;
             let state = provider(unsafe { toggle.CurrentToggleState() })?;
             if state == ToggleState_Indeterminate {
-                return Err(Failure::Unsupported);
+                return Err(unsupported("a box is neither ticked nor empty"));
             }
             Some((Kind::Checkbox, Some(state == ToggleState_On)))
         } else {
@@ -388,11 +406,13 @@ fn walk(
         };
         if let Some((kind, selected)) = action {
             if controls.len() == MAX_CONTROLS {
-                return Err(Failure::Unsupported);
+                return Err(unsupported("too many controls"));
             }
             let name = label(&element)?;
+            // A button with no name is the window's own «X»: there is nothing to offer for it.
+            if name.is_empty() && kind == Kind::Button { continue; }
             if name.is_empty() || controls.iter().any(|row: &Control| row.name == name) {
-                return Err(Failure::Unsupported);
+                return Err(unsupported("two controls have the same name"));
             }
             bytes += name.len();
             controls.push(Control {
@@ -405,12 +425,12 @@ fn walk(
             elements.push(element.clone());
         }
         if bytes > MAX_TEXT {
-            return Err(Failure::Unsupported);
+            return Err(unsupported("too much text"));
         }
         let mut child = adjacent(unsafe { walker.GetFirstChildElement(&element) })?;
         while let Some(next) = child.take() {
             if queue.len() + inspected >= MAX_ELEMENTS {
-                return Err(Failure::Unsupported);
+                return Err(unsupported("too many elements"));
             }
             child = adjacent(unsafe { walker.GetNextSiblingElement(&next) })?;
             queue.push_back((next, depth + 1));
@@ -418,13 +438,10 @@ fn walk(
     }
     // Some providers repeat each actionable label in its own text child.
     text.retain(|line| !controls.iter().any(|control| control.name == *line));
-    if title.is_empty()
-        || text.is_empty()
-        || !controls
-            .iter()
-            .any(|control| control.kind == Kind::Button && control.enabled)
-    {
-        return Err(Failure::Unsupported);
+    if title.is_empty() { return Err(unsupported(EMPTY[0])); }
+    if text.is_empty() { return Err(unsupported(EMPTY[1])); }
+    if !controls.iter().any(|control| control.kind == Kind::Button && control.enabled) {
+        return Err(unsupported(EMPTY[2]));
     }
     Ok(Bound {
         native,

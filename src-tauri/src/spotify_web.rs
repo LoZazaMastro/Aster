@@ -41,7 +41,8 @@ pub fn account_window(app: &AppHandle, label: &'static str, url: Url) -> Result<
 }
 
 pub fn close_windows(app: &AppHandle) {
-    for label in [OAUTH, WEB_CATALOG, WEB_COLLECTION, WEB_SEARCH, WEB_LIBRARY] {
+    player_sounds(false);
+    for label in [OAUTH, WEB_CATALOG, WEB_COLLECTION, WEB_SEARCH, WEB_LIBRARY, WEB_PLAYER] {
         if let Some(window) = app.get_webview_window(label) { let _ = window.destroy(); }
     }
 }
@@ -56,7 +57,8 @@ pub async fn spotify_web_status(app: AppHandle, caller: Webview) -> Result<bool,
 #[tauri::command]
 pub async fn spotify_web_disconnect(app: AppHandle, caller: Webview) -> Result<(), String> {
     if caller.label() != "main" { return Err("Invalid Spotify caller".into()); }
-    for label in [OAUTH, WEB_CATALOG, WEB_COLLECTION, WEB_SEARCH, WEB_LIBRARY] {
+    player_sounds(false);
+    for label in [OAUTH, WEB_CATALOG, WEB_COLLECTION, WEB_SEARCH, WEB_LIBRARY, WEB_PLAYER] {
         if let Some(view) = app.get_webview_window(label) { let _ = view.close(); }
     }
     {
@@ -149,11 +151,78 @@ fn caught_up(fresh: &[&str], known: &[String], total: Option<u64>) -> bool {
     (read.len() + rest) as u64 == total
 }
 
+/// What a reading was asked for, as the log may say it. The words of a search and the id of an
+/// album, an artist or a playlist (a private playlist's id is private) are never written: only
+/// how long they are. The lists of the Library have fixed names, which say nothing of the user.
+fn logged(kind: &str, id: &str) -> String {
+    match kind {
+        "home" => "kind=home".to_owned(),
+        "library" if matches!(id, "" | "all" | "tracks" | "albums" | "artists" | "playlists") =>
+            format!("kind=library list={}", if id.is_empty() { "all" } else { id }),
+        "album" | "artist" | "playlist" | "track" | "search" | "library" => format!("kind={kind} chars={}", id.chars().count()),
+        // The kind comes from the caller too: an unknown one is not repeated.
+        _ => "kind=other".to_owned(),
+    }
+}
+
+/// How long the page's header must have been showing before the page is left early: its title
+/// comes a moment before the rest of it (the owner or artist, the description).
+const DETAIL_SETTLE: Duration = Duration::from_millis(400);
+
+/// Whether the hidden page can be left before it has been scrolled to its end. Only when
+/// Spotify itself has given the track list (`list_read`), so the page's rows would be thrown
+/// away, and the page has shown its header for a moment (`detail_shown`: for how long). An
+/// artist's page is always read to its end: its albums come only from the page.
+fn page_no_longer_needed(kind: &str, list_read: bool, detail_shown: Option<Duration>) -> bool {
+    list_read && matches!(kind, "playlist" | "album") && detail_shown.is_some_and(|shown| shown >= DETAIL_SETTLE)
+}
+
 fn track_uris(catalog: &serde_json::Value) -> Vec<&str> {
     catalog["tracks"].as_array().into_iter().flatten().filter_map(|track| track["uri"].as_str()).collect()
 }
 
+/// The page of Spotify's web player that plays for an account Spotify refuses to Aster's own
+/// player. It is never shown: no window of Spotify may appear, for any reason.
+pub(crate) const WEB_PLAYER: &str = "spotify-web-player";
+static PLAYER_SOUNDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the sound of Spotify comes from the hidden page: Windows then lists it as a WebView2
+/// media session, which is Aster's own music and not another program's.
+pub(crate) fn player_active() -> bool { PLAYER_SOUNDS.load(std::sync::atomic::Ordering::Relaxed) }
+pub(crate) fn player_sounds(on: bool) { PLAYER_SOUNDS.store(on, std::sync::atomic::Ordering::Relaxed); }
+
+/// The hidden page of the player: the one already open, or a new one. `true` when it was made now.
+pub(crate) fn player_window(app: &AppHandle) -> Result<(tauri::WebviewWindow, bool), String> {
+    if app.get_window("main").is_none() { return Err("Aster closed".into()); }
+    if let Some(window) = app.get_webview_window(WEB_PLAYER) { return Ok((window, false)); }
+    let window = hidden_web(app, WEB_PLAYER, Url::parse(SITE).map_err(|_| WEB_ERROR)?, false)?;
+    // Far outside every screen and deaf to the mouse: even shown by mistake it could not be seen.
+    let _ = window.set_position(tauri::PhysicalPosition::new(-32000, -32000));
+    let _ = window.set_ignore_cursor_events(true);
+    Ok((window, true))
+}
+
+/// Puts the page of the player away again if anything made it visible. `true` when it had to.
+pub(crate) fn keep_player_unseen(window: &tauri::WebviewWindow) -> bool {
+    if !window.is_visible().unwrap_or(false) { return false; }
+    let _ = window.hide();
+    true
+}
+
+pub(crate) fn close_player(app: &AppHandle) {
+    player_sounds(false);
+    if let Some(window) = app.get_webview_window(WEB_PLAYER) { let _ = window.destroy(); }
+}
+
+pub(crate) async fn player_value(window: &tauri::WebviewWindow, script: &str) -> Option<serde_json::Value> {
+    web_value(window, script).await
+}
+
 fn private_web(app: &AppHandle, label: &'static str, url: Url) -> Result<tauri::WebviewWindow, String> {
+    hidden_web(app, label, url, true)
+}
+
+fn hidden_web(app: &AppHandle, label: &'static str, url: Url, muted: bool) -> Result<tauri::WebviewWindow, String> {
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title("Spotify").inner_size(1360.0,1080.0).data_directory(profile(app)).visible(false).focused(false).skip_taskbar(true)
         .devtools(false).on_navigation(is_provider).on_new_window(|_, _| NewWindowResponse::Deny);
@@ -163,13 +232,15 @@ fn private_web(app: &AppHandle, label: &'static str, url: Url) -> Result<tauri::
     {
         use windows::core::Interface;
         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
-        let _ = window.with_webview(|view| unsafe {
+        let _ = window.with_webview(move |view| unsafe {
             let _ = view.controller().SetIsVisible(true);
             if let Ok(audio) = view.controller().CoreWebView2().and_then(|core| core.cast::<ICoreWebView2_8>()) {
-                let _ = audio.SetIsMuted(true);
+                let _ = audio.SetIsMuted(muted);
             }
         });
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = muted;
     #[cfg(target_os = "windows")]
     if let Ok(hwnd) = window.hwnd() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -194,6 +265,8 @@ async fn web_value(window: &tauri::WebviewWindow, script: &str) -> Option<serde_
 
 #[path="spotify_visual_identity.rs"]
 mod visual_identity;
+#[path="spotify_tracklist.rs"]
+mod tracklist;
 
 type IdentityArt = (Option<String>, Option<String>);
 type IdentityLookup = Arc<tokio::sync::OnceCell<Option<IdentityArt>>>;
@@ -297,21 +370,39 @@ async fn complete_card_art(catalog: &mut serde_json::Value) {
 }
 
 #[tauri::command]
-pub async fn spotify_web_catalog(app: AppHandle, caller: Webview, kind: String, id: String, known: Option<Vec<String>>) -> Result<serde_json::Value,String> {
+pub async fn spotify_web_catalog(
+    app: AppHandle,
+    caller: Webview,
+    kind: String,
+    id: String,
+    known: Option<Vec<String>>,
+    reading_id: String,
+) -> Result<serde_json::Value, String> {
     if caller.label()!="main" || !profile(&app).join("aster-linked").is_file() {return Err(WEB_ERROR.into());}
     let url=web_target(&kind,&id)?;
     let (label,gate) = match kind.as_str() {
         "library" => (WEB_LIBRARY,&LIBRARY_GATE), "search" => (WEB_SEARCH,&SEARCH_GATE),
         "home" => (WEB_CATALOG,&CATALOG_GATE), _ => (WEB_COLLECTION,&COLLECTION_GATE),
     };
+    let target=logged(&kind,&id);
     let queued=Instant::now();
     let _gate=gate.lock().await;
     let waited=queued.elapsed();
     if !free_label(&app,label).await {
-        crate::log::warn(&format!("spotify web catalog kind={kind} id={id}: the previous hidden page did not close"));
+        crate::log::warn(&format!("spotify web catalog {target}: the previous hidden page did not close"));
         return Err(WEB_ERROR.into());
     }
-    let view=private_web(&app,label,url).inspect_err(|_| crate::log::warn(&format!("spotify web catalog kind={kind} id={id}: hidden page not created")))?;
+    let view=private_web(&app,label,url).inspect_err(|_| crate::log::warn(&format!("spotify web catalog {target}: hidden page not created")))?;
+    // The track list itself comes from Spotify while the page is read: the page keeps only a
+    // screenful of a long list drawn, so its rows are used only when Spotify cannot be asked.
+    let has_list=matches!(kind.as_str(),"playlist"|"album"|"artist");
+    let mut whole_list=has_list.then(|| {
+        let (app,kind,id)=(app.clone(),kind.clone(),id.clone());
+        tauri::async_runtime::spawn(async move { tracklist::read(&app,&kind,&id).await })
+    });
+    // Spotify's answer, once it has come (it usually comes well before the page is read).
+    let mut list_answer: Option<Result<tracklist::Tracklist,crate::failure::Code>>=None;
+    let mut detail_since=None;
     // The saved tracks Aster keeps from a previous reading: the reading stops once it reaches them.
     let known=known.filter(|_| kind=="library" && id=="tracks").unwrap_or_default();
     let mut reached_known=false;
@@ -331,6 +422,13 @@ pub async fn spotify_web_catalog(app: AppHandle, caller: Webview, kind: String, 
     let mut last_progress=started;
     let mut sent=0usize;
     let answer=loop {
+        // Looked at between two steps of the page, without waiting for it.
+        if let Some(task)=whole_list.as_mut() {
+            if let Some(done)=futures::FutureExt::now_or_never(task) {
+                list_answer=Some(done.unwrap_or(Err(crate::failure::Code::SpotifyTracksUnavailable)));
+                whole_list=None;
+            }
+        }
         if let Some(value)=web_value(&view,if long_list {&summary} else {&script}).await {
             // The web player shows its sign-in button: the session has ended. A page that is still
             // restoring the session can show it for a moment, so only a lasting one counts.
@@ -358,7 +456,7 @@ pub async fn spotify_web_catalog(app: AppHandle, caller: Webview, kind: String, 
                             use tauri::Emitter;
                             let mut partial=full.clone();
                             if let Some(object)=partial.as_object_mut() {object.remove("scanned"); object.remove("total");}
-                            let _=app.emit_to("main","spotify-web-catalog-progress",serde_json::json!({"kind":kind,"id":id,"catalog":partial}));
+                            let _=app.emit_to("main","spotify-web-catalog-progress",serde_json::json!({"readingId":reading_id,"kind":kind,"id":id,"catalog":partial}));
                             last_progress=tokio::time::Instant::now();
                             sent=count.0;
                             reached_known=caught_up(&track_uris(&full),&known,full["total"].as_u64());
@@ -369,6 +467,13 @@ pub async fn spotify_web_catalog(app: AppHandle, caller: Webview, kind: String, 
                 } else {
                     best=Some(value);
                 }
+            }
+            // Spotify has already given the track list: the page is not scrolled to its end for
+            // rows that would be thrown away. It is left as soon as it shows what is around the list.
+            if count.3 && detail_since.is_none() {detail_since=Some(tokio::time::Instant::now());}
+            let list_read=matches!(list_answer,Some(Ok(_)));
+            if page_no_longer_needed(&kind,list_read,detail_since.map(|since| since.elapsed())) {
+                break best.ok_or_else(|| WEB_ERROR.to_owned());
             }
             if scanned && started.elapsed()>=Duration::from_secs(if kind=="home" {5} else {0}) && stable_since.elapsed()>=Duration::from_millis(if kind=="home" {1250} else {400}) {
                 if long_list { if let Some(full)=web_value(&view,&script).await.filter(|full| full["summary"].is_null() && full["signedOut"].is_null()) {best=Some(full);} }
@@ -387,11 +492,64 @@ pub async fn spotify_web_catalog(app: AppHandle, caller: Webview, kind: String, 
     // Destroyed rather than closed: the next reading makes a page with the same label.
     let _=view.destroy();
     drop(_gate);
+    let page_tracks=answer.as_ref().ok().and_then(|catalog| catalog["tracks"].as_array()).map_or(0,Vec::len);
+    let mut answer=answer;
+    let mut list_source="page";
+    let mut list_short=false;
+    if let Some(task)=whole_list {
+        // The page was read first: Spotify's answer is waited for.
+        list_answer=Some(match tokio::time::timeout(Duration::from_secs(120),task).await {
+            Ok(Ok(result)) => result,
+            _ => Err(crate::failure::Code::SpotifyTracksUnavailable),
+        });
+    }
+    if has_list {
+        match list_answer {
+            Some(Ok(list)) => {
+                list_source="spotify";
+                list_short=!list.count.complete();
+                if list_short {
+                    crate::log::warn(&format!("[{}] spotify track list {target}: {} of {} entries read",
+                        crate::failure::Code::SpotifyTracksIncomplete,list.count.accounted,list.count.listed));
+                }
+                let listed=list.count.listed;
+                let tracks=serde_json::Value::Array(list.tracks);
+                match &mut answer {
+                    Ok(catalog) => {
+                        catalog["tracks"]=tracks;
+                        if let Some(detail)=catalog["detail"].as_object_mut() { detail.insert("trackCount".into(),listed.into()); }
+                    }
+                    // The page could not be read but Spotify gave the list: shown without the page's extras.
+                    Err(error) if error!=SIGNED_OUT => {
+                        answer=Ok(serde_json::json!({"tracks":tracks,"albums":[],"artists":[],"playlists":[]}));
+                    }
+                    Err(_) => {}
+                }
+            }
+            Some(Err(code)) => crate::log::warn(&format!("[{code}] spotify track list {target}: read from the page instead")),
+            None => {}
+        }
+        // Rows from the page only, counted as Spotify's own answer is: the list is whole when
+        // every entry the page announces is accounted for (a song added twice and a podcast
+        // episode are entries without a row of their own). A list that announces no number is
+        // never taken as whole.
+        if list_source=="page" {
+            if let Ok(catalog)=&mut answer {
+                let announced=catalog["total"].as_u64();
+                let accounted=catalog["accounted"].as_u64().map_or(page_tracks,|entries| entries as usize);
+                list_short=match announced {
+                    Some(total) => !tracklist::Count{listed:total as usize,accounted}.complete(),
+                    None => kind!="artist",
+                };
+                if let (Some(total),Some(detail))=(announced,catalog["detail"].as_object_mut()) { detail.insert("trackCount".into(),total.into()); }
+            }
+        }
+    }
     let rows=answer.as_ref().ok().map_or(0,|catalog| ["tracks","albums","artists","playlists"].iter()
         .filter_map(|key| catalog[*key].as_array()).map(Vec::len).sum::<usize>());
     let announced=answer.as_ref().ok().and_then(|catalog| catalog["total"].as_u64());
     let count=|key: &str| answer.as_ref().ok().and_then(|catalog| catalog[key].as_array()).map_or(0,Vec::len);
-    crate::log::info(&format!("spotify web catalog kind={kind} id={id} rows={rows} (tracks={} albums={} artists={} playlists={}) total={} known={} reached_known={reached_known} timed_out={timed_out} queued_ms={} read_ms={} outcome={}",
+    crate::log::info(&format!("spotify web catalog {target} rows={rows} (tracks={} albums={} artists={} playlists={}) total={} list={list_source} known={} reached_known={reached_known} timed_out={timed_out} queued_ms={} read_ms={} outcome={}",
         count("tracks"), count("albums"), count("artists"), count("playlists"),
         announced.map_or("-".into(),|total| total.to_string()), known.len(), waited.as_millis(), started.elapsed().as_millis(),
         if answer.is_ok() {"ok"} else {"error"}));
@@ -406,7 +564,8 @@ pub async fn spotify_web_catalog(app: AppHandle, caller: Webview, kind: String, 
     if let Some(object)=catalog.as_object_mut() {
         object.remove("scanned");
         object.remove("total");
-        if long_list && (timed_out || short) {object.insert("incomplete".into(),serde_json::Value::Bool(true));}
+        object.remove("accounted");
+        if (long_list && (timed_out || short)) || list_short {object.insert("incomplete".into(),serde_json::Value::Bool(true));}
         // The rows after those read are the ones Aster already keeps, unchanged.
         if reached_known {object.insert("continuesKnown".into(),serde_json::Value::Bool(true));}
     }
@@ -446,7 +605,47 @@ pub async fn spotify_web_catalog(app: AppHandle, caller: Webview, kind: String, 
 
 #[cfg(test)]
 mod reading_tests {
-    use super::caught_up;
+    use std::time::Duration;
+
+    use super::{caught_up, logged, page_no_longer_needed, DETAIL_SETTLE};
+
+    #[test]
+    fn the_log_never_gets_a_search_or_an_id() {
+        let search = "a very private search";
+        let line = logged("search", search);
+        assert_eq!(line, "kind=search chars=21");
+        assert!(!line.contains("private"));
+        let id = "37i9dQZF1DXcBWIGoYBM5M";
+        for kind in ["playlist", "album", "artist", "track"] {
+            let line = logged(kind, id);
+            assert_eq!(line, format!("kind={kind} chars=22"));
+            assert!(!line.contains(id));
+        }
+        // Letters outside ASCII count once each, not by their bytes.
+        assert_eq!(logged("search", "città"), "kind=search chars=5");
+        assert_eq!(logged("home", ""), "kind=home");
+        assert_eq!(logged("library", "tracks"), "kind=library list=tracks");
+        assert_eq!(logged("library", ""), "kind=library list=all");
+        // Nothing the caller wrote is repeated, not even an unknown kind or Library list.
+        assert_eq!(logged("library", "my secret"), "kind=library chars=9");
+        assert_eq!(logged("my secret", "x"), "kind=other");
+    }
+
+    #[test]
+    fn the_page_is_left_early_only_when_spotify_gave_the_list() {
+        let shown = Some(DETAIL_SETTLE);
+        assert!(page_no_longer_needed("playlist", true, shown));
+        assert!(page_no_longer_needed("album", true, shown));
+        // No answer from Spotify (or a failed one): the page's rows are the list.
+        assert!(!page_no_longer_needed("playlist", false, shown));
+        // The header is not there yet, or has only just appeared.
+        assert!(!page_no_longer_needed("playlist", true, None));
+        assert!(!page_no_longer_needed("playlist", true, Some(Duration::from_millis(100))));
+        // An artist's albums, and every other page, come from the page itself.
+        for kind in ["artist", "home", "library", "search"] {
+            assert!(!page_no_longer_needed(kind, true, shown), "{kind}");
+        }
+    }
 
     fn list(from: usize, to: usize) -> Vec<String> { (from..to).map(|n| format!("spotify:track:{n}")).collect() }
     fn read(rows: &[String]) -> Vec<&str> { rows.iter().map(String::as_str).collect() }

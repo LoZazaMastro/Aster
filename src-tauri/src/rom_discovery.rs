@@ -55,6 +55,7 @@ struct WalkReport {
     unreadable: bool,
     unwatched: usize,
     skipped_folders: usize,
+    add_on_folders: usize,
     skipped_entries: usize,
 }
 
@@ -80,11 +81,18 @@ pub(super) fn skipped_folder(path: &Path, console: Option<&Console>) -> bool {
             let main = exefs.join("main");
             plain_path(&exefs) && plain_path(&main) && main.is_file()
         });
-    extracted_switch || name.starts_with('.')
+    extracted_switch || name.starts_with('.') || add_on_folder(path)
         || (name == "storage" && path.parent().is_some_and(|parent| emudeck_root(parent) == Some(parent)))
         || matches!(name.as_str(), "bios" | "firmware" | "tools" | "emulators" | "saves" | "savestates" | "switch2"
             | "screenshots" | "images" | "artwork" | "cache" | "textures" | "node_modules"
             | "system volume information" | "$recycle.bin")
+}
+
+/// A folder kept beside a game for its updates and extra content. Those packages have the game's own
+/// extension and title, so each one was listed as one more copy of the game.
+pub(super) fn add_on_folder(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    matches!(name.as_str(), "update" | "updates" | "dlc" | "dlcs" | "patch" | "patches")
 }
 
 pub(super) fn switch2_path(path: &Path) -> bool {
@@ -143,7 +151,7 @@ fn walk(
     mut visit: impl FnMut(Visit<'_>, Option<&NamedFolder>, &mut ScanCounts) -> bool,
 ) -> WalkReport {
     let mut report = WalkReport::default();
-    if switch2_path(root) { return report; }
+    if switch2_path(root) || crate::vita3k_launch::in_patch_tree(root) { return report; }
     let Some(root) = rom_search_root(root) else { return report };
     if !legacy {
         crate::log::emulation("INFO", "import", "scan", format_args!("scanning root={root:?}"));
@@ -157,7 +165,11 @@ fn walk(
             .filter(|console| !legacy || profile_preset(console).is_some())
             .map(|console| (console, dir.clone()))
             .or(inherited);
-        if visit(Visit::Directory(&dir), named.as_ref(), &mut report.counts) {
+        // Installed games are atomic. Never classify their data files (including
+        // those of incomplete applications) as independent ROMs.
+        if crate::vita3k_launch::patch_root(&dir) { continue; }
+        if visit(Visit::Directory(&dir), named.as_ref(), &mut report.counts)
+            || crate::vita3k_launch::installed_layout(&dir) {
             if match_limit.is_some_and(|limit| report.counts.found >= limit) {
                 report.truncated = true;
                 break;
@@ -208,6 +220,7 @@ fn walk(
                     }
                 } else {
                     report.skipped_folders += 1;
+                    if add_on_folder(&path) { report.add_on_folders += 1; }
                 }
             } else if metadata.len() > 0
                 // A card or folder that passed through a Mac carries a "._name" twin of every file:
@@ -274,7 +287,8 @@ fn legacy_supports_shared(console: &Console, extension: &str) -> bool {
 
 fn legacy_file_format(platform: &str, ext: &str) -> bool {
     match platform {
-        "wiiu" => matches!(ext, "wua" | "rpx"),
+        // Disc images need Cemu's keys.txt; with it Cemu starts them like any other game.
+        "wiiu" => matches!(ext, "wua" | "rpx" | "wud" | "wux"),
         "3ds" => matches!(ext, "cci" | "3ds" | "cxi" | "3dsx" | "zcci" | "zcxi" | "z3dsx"),
         "wii" if ext == "wad" => false,
         // Loose .nca files are the pieces of an installed title, not games: only packaged games are listed.
@@ -301,7 +315,8 @@ pub(super) fn scan(root: &Path, mesen_only: bool) -> (Vec<RomPlatform>, bool) {
             Visit::Directory(path) => {
                 if ps3_data_folder(path) { return true; }
                 if let Some(rom) = ps3_game(path, root) { (path, "ps3", "rpcs3", rom) }
-                else if let Some(game) = vita_folder_title(path, named) {
+                else if crate::vita3k_launch::has_metadata(path) {
+                    let Some(game) = crate::vita3k_launch::extracted(path) else { return true; };
                     (path.parent().unwrap_or(root), "vita", "vita3k",
                         Rom { path: display_path(&path.join("eboot.bin")), name: game.name })
                 } else { return false; }
@@ -317,13 +332,15 @@ pub(super) fn scan(root: &Path, mesen_only: bool) -> (Vec<RomPlatform>, bool) {
                 } else {
                     let ext = extension(path);
                     if ext == "vpk" && crate::vita3k_launch::title(path).is_none() { return false; }
-                    let archive = (ext == "zip").then(|| cartridge_archive(path, named.map(|(console, _)| *console))).flatten();
+                    let archive = cartridge_archive(path, &ext, named.map(|(console, _)| *console));
                     let console = archive.as_ref().and_then(|archive| console_by_id(archive.platform))
                         .or_else(|| CONSOLES.iter().filter(|console| profile_preset(console).is_some())
                         .find(|console| console.unique_extensions.contains(&ext.as_str()))
                         .or_else(|| named.map(|(console, _)| *console).filter(|console| legacy_supports_shared(console, &ext))));
                     let Some(console) = console else { return false };
-                    if !legacy_file_format(console.id, &ext) { return false; }
+                    if !legacy_file_format(console.id, &ext) || arcade_system_set(path, &ext, console.id) {
+                        return false;
+                    }
                     let Some(preset) = profile_preset(console) else { return false };
                     let preset = if console.id == "snes" && mesen_only && matches!(ext.as_str(), "sfc" | "smc") {
                         "mesen"
@@ -430,6 +447,38 @@ impl RomCandidate {
         self.platform.or_else(|| self.candidates.iter().copied().find(|candidate| Some(*candidate) == assignment))
     }
 
+    // The single-console picker explicitly assigns this folder, not its subfolders.
+    // File signatures and existing per-game choices remain authoritative.
+    pub(crate) fn select_for_folder(&mut self, console: &'static Console, root: &Path) {
+        if self.evidence == Evidence::Signature || self.platform == Some(console.id) { return; }
+        let path = Path::new(&self.path);
+        let Some(parent) = path.parent() else { return };
+        let ext = extension(path);
+        if !console.shared_extensions.contains(&ext.as_str()) || arcade_system_set(path, &ext, console.id)
+            || !inside_rom_folder(parent, root) || !inside_rom_folder(root, parent) {
+            return;
+        }
+        self.platform = Some(console.id);
+        self.emulator = Some(console.default_emulator);
+        self.evidence = Evidence::Folder;
+        self.candidates.clear();
+        self.serial = game_code(path, &ext, console.id);
+    }
+
+    /// Whether the code read from the game has already named it.
+    pub(crate) fn named_by_code(&self) -> bool { self.native_name.is_some() }
+
+    /// Names the game by the dump it was recognized as, from its fingerprint. The file's own title stays the
+    /// second name looked for in the catalog.
+    pub(crate) fn recognize(&mut self, dump: &str) {
+        let (title, region, _) = clean_title(dump);
+        if title.is_empty() { return; }
+        let title = crate::emulation_metadata::title_article_first(&title).into_owned();
+        if self.region.is_none() { self.region = region; }
+        self.name = title.clone();
+        self.native_name = Some(title);
+    }
+
     pub(crate) fn set_metadata(&mut self, metadata: ReviewMetadata) {
         self.name = metadata.title.clone();
         self.metadata = Some(metadata);
@@ -493,10 +542,21 @@ fn supports(console: &Console, ext: &str) -> bool {
     console.unique_extensions.contains(&ext) || console.shared_extensions.contains(&ext)
 }
 
-fn cartridge_archive(path: &Path, named: Option<&Console>) -> Option<crate::rom_signatures::ZipCartridge> {
+fn cartridge_archive(path: &Path, ext: &str, named: Option<&Console>) -> Option<crate::rom_signatures::ZipCartridge> {
     // Arcade software lists and Vita installation packages have their own ZIP conventions.
-    if named.is_some_and(|console| matches!(console.id, "arcade" | "vita")) { return None; }
-    zip_cartridge(path)
+    if named.is_some_and(|console| matches!(console.id, "arcade" | "fbneo" | "dos" | "vita")) { return None; }
+    match ext {
+        "zip" => zip_cartridge(path),
+        // Only GBA from 7z: the RetroArch core that plays zipped GBA games opens 7z the same
+        // way, while zipped SNES games go to a standalone Snes9x that is not known to read 7z.
+        "7z" => crate::rom_signatures::sevenz_cartridge(path).filter(|archive| archive.platform == "gba"),
+        _ => None,
+    }
+}
+
+/// A cartridge identified inside an archive, which only the GBA path launches as an archive.
+fn gba_cartridge_archive(ext: &str, game: &RomCandidate) -> bool {
+    matches!(ext, "zip" | "7z") && game.platform == Some("gba") && game.evidence == Evidence::Signature
 }
 
 /// The name to start from. A file named for what it is and not for the game (`disc.gdi`,
@@ -523,13 +583,28 @@ fn shelf_title(path: &Path, ext: &str) -> String {
     }
 }
 
+#[path = "arcade_system_sets.rs"]
+mod arcade_sets;
+
+// Arcade archives are addressed by their full set ID. Do not normalize
+// regional suffixes or punctuation, or infer a system from an archive name.
+pub(super) fn arcade_system_set(path: &Path, ext: &str, platform: &str) -> bool {
+    if !matches!(ext, "zip" | "7z") { return false; }
+    let sets = match platform {
+        "arcade" => arcade_sets::MAME,
+        "fbneo" => arcade_sets::FBNEO,
+        _ => return false,
+    };
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { return false; };
+    let id = stem.to_ascii_lowercase();
+    sets.binary_search(&id.as_str()).is_ok()
+}
+
 fn classify_file(path: &Path, ext: &str, named: Option<&Console>, signature: Option<&str>) -> Option<RomCandidate> {
-    if ext == "zip" {
-        if let Some(archive) = cartridge_archive(path, named) {
-            let mut game = RomCandidate::new(display_path(path), archive.name, console_by_id(archive.platform), Evidence::Signature, Vec::new());
-            game.serial = archive.serial;
-            return Some(game);
-        }
+    if let Some(archive) = cartridge_archive(path, ext, named) {
+        let mut game = RomCandidate::new(display_path(path), archive.name, console_by_id(archive.platform), Evidence::Signature, Vec::new());
+        game.serial = archive.serial;
+        return Some(game);
     }
     let mut possible = CONSOLES.iter().filter(|console| supports(console, ext)).peekable();
     possible.peek()?;
@@ -549,7 +624,13 @@ fn classify_file(path: &Path, ext: &str, named: Option<&Console>, signature: Opt
             },
         }
     };
-    let candidates = if platform.is_none() { possible.map(|console| console.id).collect() } else { Vec::new() };
+    if evidence != Evidence::Signature && platform.is_some_and(|c| arcade_system_set(path, ext, c.id)) {
+        return None;
+    }
+    let candidates = if platform.is_none() {
+        possible.filter(|c| !arcade_system_set(path, ext, c.id)).map(|c| c.id).collect()
+    } else { Vec::new() };
+    if platform.is_none() && candidates.is_empty() { return None; }
     let mut game = RomCandidate::new(display_path(path), shelf_title(path, ext), platform, evidence, candidates);
     if ext == "iso" && signature == Some("ps3") {
         if let Some(bytes) = ps3_iso_sfo(path) {
@@ -583,6 +664,9 @@ impl RomFileInspection {
         self.platform.as_ref()?;
         self.console
     }
+
+    /// The market the dump names, for the box of its own region.
+    pub(crate) fn region(&self) -> Option<&str> { self.game.region() }
 }
 
 pub(super) fn selected_rom_path(raw: &str) -> Result<PathBuf, String> {
@@ -641,7 +725,7 @@ pub(super) fn selected_ps3(path: &Path) -> Option<Rom> {
 
 pub(crate) fn inspect_file(raw: &str, chosen: Option<&str>) -> Result<RomFileInspection, String> {
     let path = selected_rom_path(raw)?;
-    if switch2_path(&path) || rom_search_root(&path).is_none() {
+    if switch2_path(&path) || crate::vita3k_launch::in_patch_tree(&path) || rom_search_root(&path).is_none() {
         return Err("The selected file is not a supported ROM".into());
     }
     let parent = path.parent().ok_or("Choose a local ROM file")?;
@@ -660,6 +744,8 @@ pub(crate) fn inspect_file(raw: &str, chosen: Option<&str>) -> Result<RomFileIns
         return Err("The selected file is not a supported ROM".into());
     } else if let Some(game) = ps3 {
         RomCandidate::new(game.path, game.name, console_by_id("ps3"), Evidence::Signature, Vec::new())
+    } else if ext == "bin" && (crate::vita3k_launch::installed_layout(parent) || crate::vita3k_launch::has_metadata(parent)) {
+        return Err("The selected file is not a supported ROM".into());
     } else {
         classify_file(&path, &ext, named.map(|(console, _)| console), detect_platform(&path, &ext))
             .ok_or("The selected file is not a supported ROM")?
@@ -668,7 +754,8 @@ pub(crate) fn inspect_file(raw: &str, chosen: Option<&str>) -> Result<RomFileIns
     let selected = match chosen {
         Some(id) => {
             let console = console_by_id(id).ok_or("Choose a supported console")?;
-            if game.evidence == Evidence::Signature && game.platform != Some(console.id) {
+            if (game.evidence == Evidence::Signature && game.platform != Some(console.id))
+                || (game.evidence != Evidence::Signature && arcade_system_set(&path, &ext, console.id)) {
                 return Err("Choose a supported console".into());
             }
             Some(console)
@@ -676,10 +763,10 @@ pub(crate) fn inspect_file(raw: &str, chosen: Option<&str>) -> Result<RomFileIns
         None => game.platform.and_then(console_by_id),
     };
     let missing_parts = !selected_rom_parts_available(&path, parent);
-    let gba_archive = ext == "zip" && game.platform == Some("gba") && game.evidence == Evidence::Signature;
+    let gba_archive = gba_cartridge_archive(&ext, &game);
     let platform = selected.filter(|console| !missing_parts && legacy_file_format(console.id, &ext) &&
             if console.id == "ps3" { valid_ps3 }
-            else if console.id == "vita" { game.platform == Some("vita") && matches!(ext.as_str(), "vpk" | "bin") }
+            else if console.id == "vita" { game.platform == Some("vita") && game.evidence == Evidence::Signature }
             else { supports(console, &ext) || (console.id == "gba" && gba_archive) })
         .and_then(|console| profile_preset(console).map(|preset| {
             let fallback = if matches!(console.id, "ps3" | "vita") && ext == "bin" { parent.parent().unwrap_or(parent) } else { parent };
@@ -693,13 +780,6 @@ fn vita_candidate(path: &Path, title: crate::vita3k_launch::Title) -> RomCandida
     let mut candidate = RomCandidate::new(display_path(path), title.name, console_by_id("vita"), Evidence::Signature, Vec::new());
     candidate.serial = Some(title.id);
     candidate
-}
-
-fn vita_folder_title(path: &Path, named: Option<&NamedFolder>) -> Option<crate::vita3k_launch::Title> {
-    crate::vita3k_launch::installed(path).or_else(|| {
-        named.filter(|(console, _)| console.id == "vita")?;
-        crate::vita3k_launch::extracted(path)
-    })
 }
 
 fn trailing_title_tag(title: &str) -> Option<(&str, &str, &str)> {
@@ -727,7 +807,14 @@ fn plain_stem(raw: &str) -> String {
     loop {
         let lower = text.to_ascii_lowercase();
         let bracketed = |rest: &str| rest.trim_end().ends_with([')', ']']);
-        let cut = if lower.ends_with(".nkit") { 5 }
+        // «Game (Europe).xiso.iso», «Game (USA).nkit.rvz», «Game.bin.ecm», «Game.iso.zip»: whatever console
+        // it is for, an image's second extension is never part of the name a person reads.
+        const IMAGE_EXTENSIONS: [&str; 44] = ["nkit", "xiso", "iso", "bin", "cue", "chd", "cci", "gdi", "cdi", "cso", "zso", "rvz",
+            "wbfs", "wia", "gcz", "nsp", "xci", "nsz", "xcz", "3ds", "cia", "nds", "gba", "gbc", "sfc", "smc", "nes", "n64",
+            "z64", "v64", "img", "mdf", "mds", "pbp", "wua", "wux", "pkg", "vpk", "xex", "ecm", "zip", "7z", "rar", "dsk"];
+        let second = lower.rsplit_once('.').filter(|(name, ext)| !name.trim().is_empty() && IMAGE_EXTENSIONS.contains(ext))
+            .map(|(_, ext)| ext.len() + 1);
+        let cut = if let Some(cut) = second { cut }
             else if lower.ends_with(" decrypted") && bracketed(&text[..text.len() - 10]) { 10 }
             else { break };
         text.truncate(text.len() - cut);
@@ -736,7 +823,134 @@ fn plain_stem(raw: &str) -> String {
     text
 }
 
+fn is_playstation_serial(marker: &str) -> bool {
+    ["bles", "blus", "bces", "bcus", "bljm", "bljs", "bcjs", "bcas", "blas",
+        "npea", "npeb", "npua", "npub", "npja", "npjb", "npha", "nphb",
+        "slus", "sles", "scus", "sces", "slps", "slpm", "scps", "sced", "slka", "scka",
+        "ulus", "ules", "uljm", "uljs", "ucus", "uces", "ucjs", "ulks", "ucks", "ucas", "ulas",
+        "pcsa", "pcsb", "pcse", "pcsf", "pcsg", "pcsh"]
+        .iter().find_map(|prefix| marker.strip_prefix(prefix))
+        .is_some_and(|digits| {
+            let digits = digits.trim_start_matches(['-', ' ']);
+            digits.len() == 5 && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn system_prefix(text: &str) -> Option<&str> {
+    let (label, rest) = text.split_once(char::is_whitespace)?;
+    let label = label.to_ascii_lowercase();
+    let rest = rest.trim_start();
+    if is_playstation_serial(&label) { return Some(rest); }
+    let platform = matches!(label.as_str(),
+        "nes" | "fds" | "snes" | "sfc" | "n64" | "gc" | "ngc" | "gamecube" | "wii" | "wiiu"
+        | "gb" | "gbc" | "gba" | "nds" | "3ds" | "switch" | "psx" | "ps1" | "ps2" | "ps3"
+        | "psp" | "psvita" | "sms" | "genesis" | "md" | "saturn" | "dreamcast" | "dc"
+        | "xbox" | "xbox360" | "mame" | "arcade");
+    (platform && rest.starts_with(['-', '–', '—', ':'])).then_some(rest)
+}
+
+/// Collection tags and list numbers must not affect catalog matches or disc grouping.
+fn without_collection_prefix(mut text: &str) -> &str {
+    let separator = |c: char| c.is_whitespace() || matches!(c, '.' | '-' | '–' | '—' | '_' | ':' | ')');
+    loop {
+        let tail = if let Some(tag) = text.strip_prefix('[') {
+            tag.split_once(']').map(|(_, rest)| rest)
+        } else if let Some(tag) = text.strip_prefix('(') {
+            tag.split_once(')').and_then(|(label, rest)| {
+                let label = label.trim().trim_start_matches('#');
+                (label.parse::<u32>().is_ok() || matches!(label.to_ascii_lowercase().as_str(),
+                    "usa" | "japan" | "europe" | "world" | "pal" | "ntsc" | "u" | "e" | "j")).then_some(rest)
+            })
+        } else if let Some(rest) = system_prefix(text) {
+            Some(rest)
+        } else {
+            let numbered = text.strip_prefix('#').map(str::trim_start).unwrap_or(text);
+            let digits = numbered.bytes().take_while(u8::is_ascii_digit).count();
+            let (rank, rest) = numbered.split_at(digits);
+            // A bare number can be part of a title, as in "1080 Snowboarding".
+            let explicit = text.starts_with('#') || rest.starts_with(['.', ')'])
+                || (rest.starts_with('_') && (2..=3).contains(&digits) && rank != "007")
+                || (rank.starts_with('0') && digits > 1 && rank != "007");
+            let dash = rest.trim_start().starts_with(['-', '–', '—']) && (2..=3).contains(&digits) && rank != "007";
+            if digits == 0 || !(explicit || dash) || !rest.starts_with(separator)
+                || rest.strip_prefix('.').is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit())) {
+                break;
+            }
+            Some(rest)
+        };
+        let Some(next) = tail.map(|s| s.trim_start_matches(separator)) else { break; };
+        if next.is_empty() { break; }
+        text = next;
+    }
+    text
+}
+
+// Bilingual sets append the Japanese title, sometimes after the region or disc.
+// Only split a complete Latin name from a separate Japanese script run.
+fn latin_title(raw: &str) -> &str {
+    let japanese = |c: char| matches!(c, '\u{3041}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' |
+        '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ff9f}');
+    let Some(start) = raw.find(japanese) else { return raw };
+    let before = &raw[..start];
+    let separated = |c: char| c.is_whitespace() || "-–—~～|／/·:：_（(【[「『".contains(c);
+    if !before.ends_with(separated) || raw[start..].chars().filter(|c| japanese(*c)).take(2).count() < 2 {
+        return raw;
+    }
+    let latin = before.trim_end_matches(separated);
+    if latin.chars().filter(char::is_ascii_alphabetic).take(3).count() < 3 { return raw; }
+    // A bracketed subtitle in the middle of a name is not a second title.
+    if let Some((_, rest)) = raw[start..].split_once([')', '）', '】', ']', '」', '』']) {
+        let rest = rest.trim();
+        if !rest.is_empty() && !rest.starts_with(['(', '[', '（', '【']) { return raw; }
+    }
+    latin
+}
+
+fn ranked_title(raw: &str) -> (String, Option<String>, Option<u16>) {
+    let stem = without_collection_prefix(raw.trim());
+    let (mut name, region, disc_number) = title_with_collection_prefix(stem);
+    let title = without_collection_prefix(&name);
+    if title.len() != name.len() { name = title.to_owned(); }
+    (name, region, disc_number)
+}
+
+pub(super) fn corrected_import_title(raw: &str, saved: &str) -> Option<String> {
+    // Saved as the bare file name: nobody chose that name, so the cleaned one replaces it.
+    if saved == raw.trim() {
+        let title = clean_title(raw).0;
+        return (title != saved).then_some(title);
+    }
+    if title_with_collection_prefix(raw).0 != saved && ranked_title(raw).0 != saved { return None; }
+    let title = clean_title(raw).0;
+    (title != saved).then_some(title)
+}
+
 pub(super) fn clean_title(raw: &str) -> (String, Option<String>, Option<u16>) {
+    let (name, region, disc) = ranked_title(raw);
+    let primary = latin_title(&name);
+    if primary == name { return (name, region, disc); }
+    let (mut title, earlier_region, earlier_disc) = title_with_collection_prefix(primary);
+    let market = region.as_deref().or(earlier_region.as_deref());
+    // Han characters alone do not identify a Japanese translation.
+    let japanese_market = market.is_some_and(|tag| tag.split(',').any(|code|
+        matches!(code.trim().to_ascii_lowercase().as_str(), "japan" | "jp" | "jpn" | "jap" | "j" | "ntsc-j")));
+    let translation = &name[primary.len()..];
+    if !japanese_market && !translation.chars().any(|c| matches!(c,
+        '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fa}' | '\u{ff66}'..='\u{ff9d}')) {
+        return (name, region, disc);
+    }
+    // The title parser already set aside real subtitle and edition tags.
+    // Reattach any after the alternate title, stopping at the translation itself.
+    let mut end = name.as_str();
+    while let Some((prefix, _, _)) = trailing_title_tag(end) {
+        if prefix.len() <= primary.len() || latin_title(prefix) != primary { break; }
+        end = prefix;
+    }
+    title.push_str(&name[end.len()..]);
+    (title, region.or(earlier_region), disc.or(earlier_disc))
+}
+
+fn title_with_collection_prefix(raw: &str) -> (String, Option<String>, Option<u16>) {
     let stem = plain_stem(raw);
     let mut title = stem.as_str();
     let mut region = None;
@@ -781,16 +995,7 @@ pub(super) fn clean_title(raw: &str) -> (String, Option<String>, Option<u16>) {
                 version.starts_with(|c: char| c.is_ascii_digit())
                     && version.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'.' | b' '))
             });
-        let serial = ["bles", "blus", "bces", "bcus", "bljm", "bljs", "bcjs", "bcas", "blas",
-            "npea", "npeb", "npua", "npub", "npja", "npjb", "npha", "nphb",
-            "slus", "sles", "scus", "sces", "slps", "slpm", "scps", "sced", "slka", "scka",
-            "ulus", "ules", "uljm", "uljs", "ucus", "uces", "ucjs", "ulks", "ucks", "ucas", "ulas",
-            "pcsa", "pcsb", "pcse", "pcsf", "pcsg", "pcsh"]
-            .iter().find_map(|prefix| marker.strip_prefix(prefix))
-            .is_some_and(|digits| {
-                let digits = digits.trim_start_matches(['-', ' ']);
-                digits.len() == 5 && digits.bytes().all(|byte| byte.is_ascii_digit())
-            });
+        let serial = is_playstation_serial(&marker);
         // TOSEC names chain their tags without spaces: `Legend of Zelda, The (1986)(Nintendo)(US)`.
         // From the year on, what follows (publisher, country, flags) is about the dump, not the name.
         // Only where the chain starts at the year: `Game (1999) (Special Edition)(USA)` keeps both.
@@ -908,7 +1113,10 @@ pub(crate) fn scan_catalog_root(
                     let found = RomCandidate::new(game.path, game.name, console_by_id("ps3"), Evidence::Signature, Vec::new());
                     // The game code from PARAM.SFO, as an ISO gets it (with_sfo): the folder's own name is not it.
                     match read_text(&dir.join("PARAM.SFO"), 65_536) { Some(sfo) => found.with_sfo(&sfo), None => found }
-                } else if let Some(title) = vita_folder_title(dir, named) {
+                } else if crate::vita3k_launch::has_metadata(dir) {
+                    // A rejected update or DLC still owns its data files. Never feed them back
+                    // into the generic BIN classifier as games under the enclosing platform.
+                    let Some(title) = crate::vita3k_launch::extracted(dir) else { return true; };
                     vita_candidate(&dir.join("eboot.bin"), title)
                 } else { return false; }
             }
@@ -947,8 +1155,8 @@ pub(crate) fn scan_catalog_root(
     let mut found = std::collections::BTreeMap::<_, usize>::new();
     for game in &games { *found.entry(game.reviewed_platform(None).unwrap_or("unknown")).or_default() += 1; }
     crate::log::emulation(if report.unreadable || report.truncated { "WARN" } else { "INFO" }, "import", "scan",
-        format_args!("root={root:?} visited={} matched={found:?} rejected={rejected:?} excluded_folders={} reparse_entries={} empty_or_metadata={} truncated={} unreadable={} cancelled={}",
-            report.counts.visited, report.skipped_folders, report.skipped_entries, report.unwatched, report.truncated,
+        format_args!("root={root:?} visited={} matched={found:?} rejected={rejected:?} excluded_folders={} update_dlc_folders={} reparse_entries={} empty_or_metadata={} truncated={} unreadable={} cancelled={}",
+            report.counts.visited, report.skipped_folders, report.add_on_folders, report.skipped_entries, report.unwatched, report.truncated,
             report.unreadable, cancelled.load(Ordering::Acquire)));
     CatalogRoot { games, cache, visited: report.counts.visited, reused: report.counts.reused,
         truncated: report.truncated, unreadable: report.unreadable }
@@ -957,6 +1165,113 @@ pub(crate) fn scan_catalog_root(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arcade_system_sets_are_exact_and_scoped_to_the_emulator() {
+        for sets in [arcade_sets::MAME, arcade_sets::FBNEO] {
+            assert!(sets.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+        let is_set = |name: &str, id| {
+            let path = Path::new(name);
+            arcade_system_set(path, &extension(path), id)
+        };
+        for file in ["NEOGEO.ZIP", "skns.zip", "pgm.7z", "decocass.zip", "ym2608.zip"] {
+            assert!(is_set(file, "arcade") && is_set(file, "fbneo"));
+            assert!(!is_set(file, "dos"));
+        }
+        for file in ["cpzn1.zip", "taitofx1.zip", "qsound.zip", "qsound_hle.zip"] {
+            assert!(is_set(file, "arcade"), "{file}");
+        }
+        for file in ["neocdz.zip", "psx.7z", "system22.zip"] {
+            assert!(!is_set(file, "arcade") && is_set(file, "fbneo"));
+        }
+        for file in ["mslug3h.zip", "sf2.zip", "sf2ce.zip", "sf2j.zip", "kof98a.zip", "gridlee.zip",
+            "neogeocup.zip", "neogeo (Japan).zip", "pgm_2.zip", "pgm.zip.bak", "Neo-Geo.zip", "qsound.3.zip"] {
+            assert!(!is_set(file, "arcade") && !is_set(file, "fbneo"), "{file}");
+        }
+    }
+
+    #[test]
+    fn arcade_system_set_exclusion_keeps_signatures_and_other_platforms() {
+        let path = Path::new("roms/pgm.zip");
+        let arcade = console_by_id("arcade");
+        let fbneo = console_by_id("fbneo");
+        for named in [arcade, fbneo] {
+            assert!(classify_file(path, "zip", named, None).is_none());
+            let signed = classify_file(path, "zip", named, Some("gba")).unwrap();
+            assert_eq!(signed.platform, Some("gba"));
+        }
+        let dos = console_by_id("dos").unwrap();
+        assert_eq!(classify_file(path, "zip", Some(dos), None).unwrap().platform, Some("dos"));
+        assert!(classify_file(Path::new("roms/pgm.7z"), "7z", None, None).is_none());
+        let mut loose = classify_file(path, "zip", None, None).unwrap();
+        assert_eq!(loose.platform, None);
+        assert!(loose.candidates.contains(&"dos"));
+        assert!(!loose.candidates.contains(&"arcade") && !loose.candidates.contains(&"fbneo"));
+        loose.select_for_folder(fbneo.unwrap(), Path::new("roms"));
+        assert_eq!(loose.platform, None);
+        loose.select_for_folder(dos, Path::new("roms"));
+        assert_eq!(loose.platform, Some("dos"));
+    }
+
+    #[test]
+    fn emudeck_arcade_folders_keep_distinct_presets() {
+        for (folder, id, preset) in [("arcade", "arcade", "mame"), ("mame", "arcade", "mame"),
+            ("fbneo", "fbneo", "retroarch"), ("FinalBurn Neo", "fbneo", "retroarch")] {
+            let console = console_by_alias(folder).unwrap();
+            assert_eq!(console.id, id);
+            assert_eq!(profile_preset(console), Some(preset));
+        }
+        for folder in ["neogeo", "neogeocd", "Neo Geo Pocket", "cps1", "cps2", "cps3", "fba"] {
+            assert_ne!(console_by_alias(folder).map(|c| c.id), Some("fbneo"));
+        }
+    }
+
+    #[test]
+    fn chosen_folder_only_assigns_compatible_direct_children_without_signatures() {
+        let root = std::env::temp_dir().join("aster-folder-choice");
+        let target = console_by_id("fbneo").unwrap();
+        for (file, signature, expected) in [
+            ("1942.zip", None, Some("fbneo")),
+            ("nested/1942.zip", None, None),
+            ("Sonic.chd", None, None),
+            ("signed.zip", Some("gba"), Some("gba")),
+        ] {
+            let path = root.join(file);
+            let mut item = classify_file(&path, &extension(&path), None, signature).unwrap();
+            item.select_for_folder(target, &root);
+            assert_eq!(item.platform, expected, "{file}");
+        }
+    }
+
+    #[test]
+    fn shared_formats_use_the_folder_and_the_matching_core() {
+        let root = std::env::temp_dir().join(format!("aster-folder-cores-{}", std::process::id()));
+        for (folder, file, system, preset) in [
+            ("fbneo", "1942.zip", "fbneo", "retroarch"),
+            ("mame", "1942.zip", "arcade", "mame"),
+            ("pc", "Red Baron.zip", "dos", "retroarch"),
+            ("dos", "Dune.dosz", "dos", "retroarch"),
+            ("scummvm", "Monkey Island.scummvm", "scummvm", "retroarch"),
+            ("segacd", "Sonic.chd", "sega-cd", "retroarch"),
+            ("megacd", "Sonic.chd", "sega-cd", "retroarch"),
+        ] {
+            let dir = root.join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(file);
+            fs::write(&path, b"monkey\n").unwrap();
+            let (guided, truncated) = scan(&dir, false);
+            assert!(!truncated);
+            let direct = inspect_file(path.to_str().unwrap(), None).unwrap().platform.unwrap();
+            assert_eq!((direct.platform, direct.preset), (system, preset), "{folder}");
+            assert_eq!(guided.len(), 1, "{folder}");
+            assert_eq!(guided[0].paths, direct.paths);
+            if preset == "retroarch" {
+                assert!(direct.retroarch_core.is_some());
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn signed_ps3_iso_uses_the_same_profile_in_both_pick_paths() {
@@ -986,6 +1301,32 @@ mod tests {
         fs::remove_file(incomplete).unwrap();
         fs::remove_dir(&root).unwrap();
         fs::remove_dir(root.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn update_and_dlc_folders_are_not_more_copies_of_the_game() {
+        let root = std::env::temp_dir().join(format!("aster-switch-add-ons-{}", std::process::id()));
+        let game = root.join("switch").join("Astral Chain");
+        let add_ons = ["DLC", "Updates", "update", "dlcs", "Patch", "PATCHES"];
+        for folder in add_ons {
+            fs::create_dir_all(game.join(folder)).unwrap();
+            fs::write(game.join(folder).join("Astral Chain [0100000000000800][v65536].nsp"), b"fixture").unwrap();
+        }
+        // Only the exact names are left out: a game may well be called «Patch Quest».
+        let named = root.join("switch").join("Patch Quest");
+        fs::create_dir_all(&named).unwrap();
+        fs::write(named.join("Patch Quest.nsp"), b"fixture").unwrap();
+        fs::write(game.join("Astral Chain [0100000000000000][v0].nsp"), b"fixture").unwrap();
+        let (guided, _) = scan(&root, false);
+        let catalog = scan_catalog_root(&root, None, None, &AtomicBool::new(false), &mut |_, _| {});
+        fs::remove_dir_all(&root).unwrap();
+
+        for folder in add_ons { assert!(add_on_folder(&game.join(folder)), "{folder}"); }
+        assert!(!add_on_folder(&named) && !add_on_folder(&game));
+        let switch = guided.iter().find(|row| row.platform == "switch").unwrap();
+        assert_eq!(switch.count, 2);
+        assert_eq!(catalog.games.len(), 2);
+        assert!(catalog.games.iter().all(|game| !game.path().contains("[v65536]")));
     }
 
     #[test]
@@ -1198,6 +1539,82 @@ mod tests {
         // A year inside an ordinary name stays: only TOSEC chains its tags.
         assert_eq!(name("Game (1999)"), "Game (1999)");
         assert_eq!(name("Game (1999) (Special Edition)(USA)"), "Game (1999) (Special Edition)");
+    }
+
+    #[test]
+    fn collection_labels_are_not_part_of_the_game_title() {
+        for (raw, expected) in [
+            ("01. The Legend of Zelda - A Link to the Past (USA)", "The Legend of Zelda - A Link to the Past"),
+            ("100. Final Fight", "Final Fight"),
+            ("[SNES] (01) - Chrono Trigger (USA)", "Chrono Trigger"),
+            ("#4 – [Collection] Final Fantasy II", "Final Fantasy II"),
+            ("0005 - Super Mario World", "Super Mario World"),
+            ("06_Street_Fighter_II_Turbo", "Street Fighter II Turbo"),
+            ("(USA) 07. 007 - GoldenEye", "007 - GoldenEye"),
+            ("100_Final_Fight", "Final Fight"),
+            ("12_Super_Metroid", "Super Metroid"),
+            ("007_GoldenEye", "007 GoldenEye"),
+            ("1080_Snowboarding", "1080 Snowboarding"),
+            ("3_Ninjas_Kick_Back", "3 Ninjas Kick Back"),
+            ("SNES - Chrono Trigger", "Chrono Trigger"),
+            ("SLUS-12345 - Title", "Title"),
+            ("PS2 - [USA] SCES-12345 Title", "Title"),
+            ("03. 1942 (Japan)", "1942"),
+        ] {
+            let name = clean_title(raw).0;
+            assert_eq!(name, expected);
+            assert_eq!(clean_title(&name).0, name);
+        }
+        for literal in ["1942", "1080 Snowboarding", "007 GoldenEye", "3 Ninjas Kick Back", "64 in 1",
+                        "2.5 Remix", "007 - Agent Under Fire", "[Prototype]", "01."] {
+            assert_eq!(clean_title(literal).0, literal);
+        }
+        assert_eq!(clean_title("09. Game (USA) (Disc 2)"), ("Game".into(), Some("USA".into()), Some(2)));
+        assert_eq!(corrected_import_title("100_Final_Fight", "100 Final Fight").as_deref(), Some("Final Fight"));
+        assert_eq!(corrected_import_title("01. Game (USA)", "01. Game").as_deref(), Some("Game"));
+        assert_eq!(corrected_import_title("01. Game (USA)", "01. Personal name"), None);
+    }
+
+    #[test]
+    fn bilingual_titles_keep_the_region_and_do_not_rename_user_edits() {
+        for raw in ["02. Chrono Trigger - クロノ・トリガー (Japan)", "Chrono Trigger (クロノ・トリガー) (Japan)",
+                    "Chrono Trigger (Japan) ～ クロノ・トリガー", "Chrono Trigger（クロノ・トリガー） (Japan)",
+                    "Chrono Trigger クロノトリガー (Japan)", "Chrono_Trigger_クロノトリガー_(Japan)"] {
+            assert_eq!(clean_title(raw), ("Chrono Trigger".into(), Some("Japan".into()), None));
+        }
+        assert_eq!(clean_title("Final Fantasy VII - ファイナルファンタジーVII (Disc 2)").2, Some(2));
+        for raw in ["ドラゴンクエスト", "007 黄金銃を持つ男", "Jリーグ", "Chrono (クロノ) Remastered", "Gears 5", "Ōkami"] {
+            assert_eq!(clean_title(raw).0, raw);
+        }
+        let raw = "01. EarthBound (マザー2)";
+        assert_eq!(corrected_import_title(raw, "EarthBound (マザー2)").as_deref(), Some("EarthBound"));
+        assert!(corrected_import_title(raw, "My EarthBound").is_none());
+    }
+
+    #[test]
+    fn bilingual_edition_follows_the_alternate_title() {
+        for (raw, expected) in [
+            ("Chrono Trigger - クロノ・トリガー (Special Edition) (Japan)", "Chrono Trigger (Special Edition)"),
+            ("EarthBound (マザー2) (Director’s Cut) (Japan)", "EarthBound (Director’s Cut)"),
+            ("Devil May Cry 3 (デビル メイ クライ3) (Japan) (Special Edition)", "Devil May Cry 3 (Special Edition)"),
+            ("Game - ゲーム (Édition spéciale) (Bonus) (Japan)", "Game (Édition spéciale) (Bonus)"),
+            ("Game (Special Edition) - ゲーム (Japan)", "Game (Special Edition)"),
+            ("Game - 物語 (Japan)", "Game"),
+        ] {
+            assert_eq!(clean_title(raw), (expected.into(), Some("Japan".into()), None), "{raw}");
+        }
+        let raw = "Game - ゲーム (Disc 2) (Deluxe Edition)";
+        assert_eq!(clean_title(raw), ("Game (Deluxe Edition)".into(), None, Some(2)));
+        assert_eq!(corrected_import_title(raw, "My Game"), None);
+    }
+
+    #[test]
+    fn unrelated_scripts_and_literal_subtitles_keep_their_names() {
+        for raw in ["Game - 中文標題", "Game - 한국어", "Game - Версия", "Game - العربية",
+                    "Game (物語)", "Game (ゲーム) Remastered", "Game (Édition spéciale)"] {
+            assert_eq!(clean_title(raw).0, raw);
+        }
+        assert_eq!(clean_title("Game - 中文標題 (China)").0, "Game - 中文標題");
     }
 
     #[test]

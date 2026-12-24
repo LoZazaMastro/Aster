@@ -124,7 +124,7 @@ export function MusicPlayerSurface({ trackKey, title, artist, album, error, artw
   }, [playing, shuffle, repeat, trackKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const button = (id: MusicPlayerAction, label: string, pressed?: boolean, labeled = false) => <button type="button"
-    ref={id === "queue" ? queueRef : undefined} disabled={!!title && !actions[id]} aria-disabled={!actions[id] || undefined} className={`aster-small-button music-bp-transport-button raised-key${id === "play" ? " raised-key-primary" : ""}${selected === id ? " is-focused" : ""}${id === "play" && playing ? " is-playing" : ""}`}
+    ref={id === "queue" ? queueRef : undefined} disabled={(!!title || id === "stage") && !actions[id]} aria-disabled={!actions[id] || undefined} className={`aster-small-button music-bp-transport-button raised-key${id === "play" ? " raised-key-primary" : ""}${selected === id ? " is-focused" : ""}${id === "play" && playing ? " is-playing" : ""}`}
     data-music-control={id} aria-label={t(label)} title={t(label)} aria-pressed={pressed}
     {...focusProps(id)} onClick={actions[id]}>
     {pulse?.id === id && <span key={pulse.n} className="music-bp-press" aria-hidden="true" />}

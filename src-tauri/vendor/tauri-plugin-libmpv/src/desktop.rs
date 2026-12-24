@@ -455,6 +455,21 @@ impl<R: Runtime> Mpv<R> {
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_else(|| lib_name.to_string());
 
+            // The wrapper needs the Visual C++ runtime, which Windows does not come with. Windows' own copy
+            // is used when there is one, else the copies in Aster's folder: once loaded, they serve the wrapper.
+            #[cfg(target_os = "windows")]
+            for runtime in ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"] {
+                let system = unsafe { libloading::Library::new(runtime) };
+                let loaded = system.or_else(|error| {
+                    search_dirs.iter().map(|dir| dir.join(runtime)).find(|path| path.exists())
+                        .map_or(Err(error), |path| unsafe { libloading::Library::new(path) })
+                });
+                match loaded {
+                    Ok(library) => std::mem::forget(library),
+                    Err(error) => warn!("{} could not be loaded: {:?}", runtime, error),
+                }
+            }
+
             info!("Attempting to load libmpv-wrapper from: {}", valid_lib_path);
             let result = unsafe { LibmpvWrapper::new(&valid_lib_path) };
 

@@ -40,7 +40,14 @@
 .cc-dx-row + .cc-dx-row, .cc-dx-list > li + li > .cc-dx-row { box-shadow: 0 -1px 0 var(--ui-line); }
 .cc-dx-list > li:has(> .cc-dx-row.is-focused) + li > .cc-dx-row { box-shadow: none; }
 .cc-dx-list > li > .cc-dx-row.ui-row.is-focused { box-shadow: var(--ui-focus); }
+/* A second heading inside a list: the same type as the card's own, with room above it and no rule under it. */
+.cc-dx-subhead { padding: max(12px, 1.2rem) max(10px, .9rem) max(6px, .6rem); }
+.cc-dx-list > li:first-child > .cc-dx-subhead { padding-top: 0; }
+.cc-dx-list > li:has(> .cc-dx-subhead) > .cc-dx-row { box-shadow: none; }
+.cc-dx-list > li:has(> .cc-dx-subhead) > .cc-dx-row.ui-row.is-focused { box-shadow: var(--ui-focus); }
 .cc-dx-pin { flex: none; width: max(14px, 1.15rem); height: max(14px, 1.15rem); color: var(--ui-ink-3); }
+/* Discord's own icon for the game a friend plays or played. */
+.cc-dx-game-icon { flex: none; width: max(22px, 1.9rem); height: max(22px, 1.9rem); border-radius: var(--ui-radius-xs, 6px); object-fit: cover; }
 .cc-dx-stack { flex: none; display: flex; }
 .cc-dx-stack > .dc-avatar + .dc-avatar { margin-left: -.35rem; }
 .cc-dx-stack .dc-avatar-face { box-shadow: 0 0 0 max(2px, .16rem) var(--dc-panel); }

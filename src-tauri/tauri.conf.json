@@ -53,6 +53,7 @@
                                      "../CREDITS.md":  "CREDITS.md",
                                      "../LICENSE":  "LICENSE",
                                      "resources/PlayniteCatalog": "PlayniteCatalog",
+                                     "resources/ControllerDrivers": "ControllerDrivers",
                                      "resources/AMDPlayHub": "AMDPlayHub",
                                      "resources/AMD-ADLX-LICENSE.pdf": "AMD-ADLX-LICENSE.pdf",
                                      "resources/YouTubeRuntime": "YouTubeRuntime",

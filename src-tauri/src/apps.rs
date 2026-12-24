@@ -182,6 +182,21 @@ pub fn game_of(entry: &AppEntry, edge: Option<&str>) -> Game {
     let launch = match (entry.kind.as_str(), edge) {
         ("site", Some(edge)) => Launch::Exe { path: edge.to_string(), args: vec![format!("--app={}", entry.target)], cwd: None },
         ("site", None) => Launch::Uri { uri: entry.target.clone() },
+        // Some Win32 Start Menu entries expose a literal executable as their ID.
+        // Keep the original shortcut when available so its arguments and working
+        // directory survive. An absolute path is not a packaged AppsFolder ID.
+        ("desktop", _) if Path::new(&entry.target).is_absolute()
+            && Path::new(&entry.target).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) => {
+            if let Some(link) = entry.shortcut_path.as_ref().filter(|link| {
+                let path = Path::new(link);
+                path.is_absolute() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) && path.is_file()
+            }) {
+                Launch::Uri { uri: link.clone() }
+            } else {
+                Launch::Exe { path: entry.target.clone(), args: Vec::new(),
+                    cwd: Path::new(&entry.target).parent().map(|dir| dir.to_string_lossy().into_owned()) }
+            }
+        }
         ("file", _) if entry.target.to_lowercase().ends_with(".exe") => {
             Launch::Exe { path: entry.target.clone(), args: Vec::new(), cwd: entry.target.rsplit_once(['\\', '/']).map(|(dir, _)| dir.to_string()) }
         }
@@ -203,7 +218,11 @@ pub fn game_of(entry: &AppEntry, edge: Option<&str>) -> Game {
         "store" => game.install_dir = entry.location.clone(),
         "desktop" | "file" => {
             if let Some(exe) = &entry.exe {
-                game.install_dir = exe.rsplit_once(['\\', '/']).map(|(dir, _)| dir.to_string());
+                // Windows' own folders hold hundreds of programs: Task Manager's folder would make every
+                // program in System32 count as Task Manager, running and to be closed with it.
+                let windows = std::env::var("SystemRoot").unwrap_or_default();
+                game.install_dir = exe.rsplit_once(['\\', '/']).map(|(dir, _)| dir.to_string())
+                    .filter(|dir| !shared_windows_folder(dir, &windows));
                 game.exe_names.extend(crate::model::exe_name(exe));
             }
         }
@@ -212,6 +231,15 @@ pub fn game_of(entry: &AppEntry, edge: Option<&str>) -> Game {
         _ => {}
     }
     game
+}
+
+/// The Windows folder itself or one of its system folders: never one app's own folder.
+fn shared_windows_folder(dir: &str, windows: &str) -> bool {
+    let normal = |path: &str| path.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+    let windows = normal(windows);
+    if windows.is_empty() { return false; }
+    let dir = normal(dir);
+    ["", r"\system32", r"\syswow64", r"\sysnative"].iter().any(|sub| dir == format!("{windows}{sub}"))
 }
 
 pub(crate) fn local_folder(game: &Game) -> Option<String> {
@@ -678,6 +706,15 @@ mod tests {
         assert_eq!(names, ["Spotify"]);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn desktop_entry_with_a_literal_path_tracks_a_real_process() {
+        let path = r"C:\Apps\Pixel Museum\Pixel Museum.exe";
+        let app = AppEntry { kind: "desktop".into(), target: path.into(), exe: Some(path.into()), ..Default::default() };
+        assert!(matches!(game_of(&app, None).launch, Launch::Exe { path: target, cwd: Some(dir), .. }
+            if target == path && dir == r"C:\Apps\Pixel Museum"));
+    }
+
     #[test]
     fn a_program_is_followed_by_its_folder_and_exe() {
         let app = AppEntry { name: "Discord".into(), kind: "desktop".into(), target: "com.squirrel.Discord.Discord".into(), exe: Some(r"C:\Users\p\AppData\Local\Discord\Update.exe".into()), ..Default::default() };
@@ -821,5 +858,18 @@ mod tests {
     fn names_a_sites_host() {
         assert_eq!(host("https://www.youtube.com"), "youtube.com");
         assert_eq!(host("https://play.geforcenow.com/mall/"), "play.geforcenow.com");
+    }
+
+    #[test]
+    fn a_windows_program_is_followed_by_its_name_not_by_system32() {
+        let windows = r"C:\WINDOWS";
+        for dir in [r"C:\Windows", r"c:\windows\System32", r"C:\Windows\SysWOW64\", "C:/Windows/system32"] {
+            assert!(shared_windows_folder(dir, windows), "{dir}");
+        }
+        for dir in [r"C:\Windows\ImmersiveControlPanel", r"C:\Windows\System32\WindowsPowerShell\v1.0",
+            r"D:\Windows\System32", r"C:\Tools\Player"] {
+            assert!(!shared_windows_folder(dir, windows), "{dir}");
+        }
+        assert!(!shared_windows_folder(r"C:\Windows", ""));
     }
 }

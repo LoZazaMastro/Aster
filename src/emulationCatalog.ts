@@ -30,6 +30,22 @@ export function uniqueEmulationRoots(roots: readonly string[]): string[] {
   return [...paths.values()];
 }
 
+export function configuredEmulationRoots(
+  preferences?: Pick<EmulationPreferences, "roots" | "reviewedRoots" | "libraryRemoved">,
+  profiles: readonly { folder?: string; discoveredFolder?: string }[] = [],
+): string[] {
+  const roots = preferences?.libraryRemoved ? [] : uniqueEmulationRoots(preferences?.roots ?? []);
+  if (roots.length) return roots;
+  const reviewed = preferences?.libraryRemoved ? [] : uniqueEmulationRoots(preferences?.reviewedRoots ?? []);
+  if (reviewed.length) return reviewed;
+
+  // Older profiles may only record a system folder. Scan its siblings in a ROMs layout.
+  return uniqueEmulationRoots(profiles.map(({ discoveredFolder, folder }) => {
+    const path = discoveredFolder || folder || "";
+    return path.match(/^(.+[\\/]roms)(?:[\\/]|$)/i)?.[1] ?? path;
+  }));
+}
+
 export function emulationBiosSource(folders: readonly string[], roots: readonly string[], location?: string): string | undefined {
   const normalize = (path: string) => path.replaceAll("/", "\\").replace(/\\+$/, "");
   const known = new Map(uniqueEmulationRoots(folders).map(folder => [
@@ -100,6 +116,7 @@ export type EmulationRom = {
     publisher?: string | null;
     developer?: string | null;
     covers: string[];
+    arcadeCoverKind?: "box" | "flyer" | "reconstruction" | "fanart";
     squareCovers?: string[];
     backgrounds: string[];
     logos?: string[];

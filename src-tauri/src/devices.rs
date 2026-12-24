@@ -664,7 +664,7 @@ mod native {
             PIN_ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take();
             result.and_then(|result| result.Status()).map(|status| status.0)
         })();
-        let status = record_pairing_status("pair", &name, status).map_err(PairFailure::Text)?;
+        let status = record_pairing_status("pair", status).map_err(PairFailure::Text)?;
         if status == DevicePairingResultStatus::Paired.0 || status == DevicePairingResultStatus::AlreadyPaired.0 {
             Ok(())
         } else {
@@ -678,10 +678,9 @@ mod native {
             Some((address, low_energy)) => paired_by_address(address, low_energy)?,
             None => pairing_device("unpair", &id)?,
         };
-        let name = info.Name().map(|n| n.to_string()).unwrap_or_default();
         let status = info.Pairing().and_then(|pairing| pairing.UnpairAsync()).and_then(|op| op.join())
             .and_then(|result| result.Status()).map(|status| status.0);
-        let status = record_pairing_status("unpair", &name, status)?;
+        let status = record_pairing_status("unpair", status)?;
         if status == DeviceUnpairingResultStatus::Unpaired.0 || status == DeviceUnpairingResultStatus::AlreadyUnpaired.0 {
             Ok(())
         } else {
@@ -710,14 +709,14 @@ mod native {
         })
     }
 
-    fn record_pairing_status(action: &str, name: &str, status: windows::core::Result<i32>) -> Result<i32, String> {
+    fn record_pairing_status(action: &str, status: windows::core::Result<i32>) -> Result<i32, String> {
         match status {
             Ok(code) => {
-                crate::log::info(&format!("Bluetooth {action} {name:?}: Windows status {code}"));
+                crate::log::info(&format!("Bluetooth {action}: Windows status {code}"));
                 Ok(code)
             }
             Err(error) => {
-                crate::log::info(&format!("Bluetooth {action} {name:?}: Windows error {:#010x}", error.code().0));
+                crate::log::info(&format!("Bluetooth {action}: Windows error {:#010x}", error.code().0));
                 Err(text(error))
             }
         }

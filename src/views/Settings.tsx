@@ -1,4 +1,5 @@
 import { useSurfaceSuspended } from "../surface";
+import { byEmulatorLabel, emulatorProfileLabel } from "../emulatorLabel";
 import { useWidgetAvailability } from "../widgetAvailability";
 import { previewPadLight } from "../padLight";
 import { PanelRowAction } from "../components/PanelList";
@@ -15,8 +16,8 @@ import { useEaConnection } from "../useEaConnection";
 import { transitionSettings } from "../settingsTransition";
 import { requestShellPowerAction } from "../shellPower";
 import { canQuitAster, useRuntimeMode, useWindowsStartupMode } from "../runtimeMode";
-import { DEFAULT_ACCENT, DEFAULT_WIDGETS, patchAster, persistInterfaceMusic, saveSetupPad, saveStartupMode, setAsterTheme, visibleWidgets, widgetSettingsVersion } from "../aster";
-import { invoke, musicLibrary, syncLinkedGameFolders, externalStoreStatus, stremioStatus, type ExternalStore } from "../asterApi";
+import { DEFAULT_ACCENT, DEFAULT_WIDGETS, patchAster, persistInterfaceMusic, saveStartupChoice, setAsterTheme, type StartupChoice, visibleWidgets, widgetSettingsVersion } from "../aster";
+import { invoke, syncLinkedGameFolders, externalStoreStatus, stremioStatus, type ExternalStore } from "../asterApi";
 import { cinemaDownloadsAvailable, cinemaSeekIntervals, cinemaShoulderSeekIntervals, relocateCinemaDownloads } from "../cinemaState";
 import { DATE_FORMATS, TIME_FORMATS, dateText } from "../clock";
 import { exportAsterDiagnostics } from "../diagnostics";
@@ -49,17 +50,20 @@ import { SettingsGameFolderImport } from "../components/GameFolderImport";
 import { GamingStartupProcesses } from "../components/GamingStartupProcesses";
 import { InstalledGamesDialog } from "../components/InstalledGamesDialog";
 import { WindowsUpdate } from "../components/WindowsUpdate";
+import { useControllerDriverRows } from "../components/ControllerDriverRows";
 import { AsterUpdates } from "../components/AsterUpdates";
 import { useAsterUpdate } from "../asterUpdate";
 import { BluetoothMark, BluetoothPairing, connectionLabel, ControllerMark, controllerAction, controllerHelp, UnpairConfirmation, useConnectedControllers } from "../components/DevicesPanel";
-import type { ConnectedController } from "../api";
+import type { ConnectedController, Network } from "../api";
 import { DEVICE_ICONS } from "../components/deviceIcons";
 import { ShortcutGlyph } from "../components/ShortcutGlyph";
 import { GameThemeBatch, gameThemeBatchTitle } from "../components/GameThemeBatch";
 import { GameThemeDownloadConfirmation } from "../components/GameThemeDownloadConfirmation";
 import { GameSoundbiteDeleteConfirmation } from "../components/GameSoundbiteDeleteConfirmation";
 import { StreamingThemesClearConfirmation } from "../components/StreamingThemesClearConfirmation";
-import { SourceIcon } from "../components/Glyph";
+import { SourceIcon, HomeShortcutGlyph, PadControlShortcutGlyph } from "../components/Glyph";
+import { HOME_BUTTONS, homeShortcutIndex } from "../homeShortcut";
+import { PadShortcutsSheet } from "../components/PadShortcuts";
 import { emulationConsoleName } from "../components/EmulationConsoleMark";
 import { HomeMediaIcon } from "../components/HomeMediaIcon";
 import { InterfaceMusicTrackPicker } from "../components/InterfaceMusicSettings";
@@ -70,17 +74,18 @@ import { SpeakerLevelsPanel } from "../components/SpeakerLevelsPanel";
 import { MusicEqualizerPanel } from "../components/MusicEqualizerPanel";
 import { clearProviderCatalogCache, providerCatalogCacheBytes, providerCatalogCacheEnabled, setProviderCatalogCacheEnabled } from "../providerCatalogCache";
 import { MusicLibraryRefresh, startMusicLibraryRefresh } from "../components/MusicLibraryRefresh";
+import { MusicFolderImport } from "../components/MusicImport";
 import { StremioCaptionPreview } from "../components/StremioCaptionPreview";
 import { captionBackgrounds, captionColorLabel, captionColors, captionDelayStep, captionEdgeLabel, captionEdges, captionFonts, captionSizes, captionAutoMode, cinemaCaptions, clampCaptionDelay, languagePreferenceOptions, maxCaptionDelay, playbackLanguageName, type CaptionAutoMode } from "../cinemaPlayback";
 import { audioDelayStep, saveCinemaEngine, useCinemaEngine, type CinemaEngineSettings } from "../cinemaEngine";
-import { EmulatorProfiles, emulatorMaintenanceLabels } from "../components/EmulatorProfiles";
+import { CoreUpdateConfirmation, EmulatorProfiles, emulatorMaintenanceLabels } from "../components/EmulatorProfiles";
 import { EmulationLibrarySetup } from "../components/SetupEmulation";
 import { EmulationGraphicsSettings } from "../components/EmulationGraphicsSettings";
 import { EmulatorNativeSettings } from "../components/EmulatorNativeSettings";
 import { DEFAULT_EMULATION_GRAPHICS, EMULATION_GRAPHICS_PRESETS } from "../components/EmulationGraphicsControls";
 import { hasSettingsShortcut, SettingsShortcutIcon } from "../components/SettingsShortcutIcon";
+import { NetworkSettings, networkRowId, networkState, useNetworks, WifiJoin } from "../components/NetworkSettings";
 import { SettingsContext, settingHelpText } from "../components/SettingsContext";
-import { SettingsServiceIcon } from "../components/SettingsServiceIcons";
 import { TextPrompt } from "../components/TextPrompt";
 import { SetupWeather } from "../components/SetupWeather";
 import { SpeakerTestPanel } from "../components/SpeakerTestPanel";
@@ -89,13 +94,17 @@ import { TabManager } from "../components/TabManager";
 import { CinemaSectionManager } from "../components/CinemaSectionManager";
 import { musicFolders } from "../homeMedia";
 import { musicProviders } from "../musicProviders";
+import { useServiceLinks } from "../serviceLinks";
 import { useScrollFocus } from "../hooks";
+import { usePowerControls } from "../usePowerControls";
 import { useDeviceControls } from "../useDeviceControls";
 import { gameThemeEffects, mediaVolume } from "../gameMedia";
 import { errorText, LANGUAGES, locale, resolveLanguageId, t } from "../i18n";
-import { checkEmulatorUpdate, downloadWidescreenPatches, openEmulatorFolder, openEmulatorSetup, updateEmulator, type EmulatorMaintenance } from "../emulator";
-import { EmulatorMark } from "../components/EmulatorMark";
-import { Layer, useInput, useInputDevice, usePadFamily } from "../input";
+import { KEYBOARD_LAYOUTS } from "../controllerKeyboardLayout";
+import { activityEmulator, checkEmulatorUpdate, openEmulatorFolder, openEmulatorSetup, updateEmulator, type EmulatorMaintenance } from "../emulator";
+import { EmulatorMark, emulatorMarkSource } from "../components/EmulatorMark";
+import { notify } from "../notifications";
+import { Layer, useInput, useInputDevice, usePadFamily, usePadProfile } from "../input";
 import { sliderJump } from "../rightStick";
 import { padButtonLabel } from "../padProfiles";
 import { FirstVisitGuide, useFirstVisit, type GuideStep } from "../components/FirstVisitGuide";
@@ -112,30 +121,42 @@ import "../components/raised-key.css";
 import "./aster-settings.css";
 
 type SettingIcon = Source | "gamepass" | "amazon" | "stremio" | "spotify" | "youtubeMusic" | "discord";
-type SettingChoices = { selected: string; options: PreferenceOption[]; choose: (value: string) => void };
+type SettingChoices = { onOpen?: () => void; selected: string; options: PreferenceOption[]; choose: (value: string) => void };
 type ActionRow =
-  | { kind: "toggle"; id: string; label: string; detail?: string; value: boolean; icon?: SettingIcon; leading?: React.ReactNode;
+  | { kind: "toggle"; id: string; label: string; detail?: string; description?: string; value: boolean; icon?: SettingIcon; leading?: React.ReactNode;
     /** The leading mark is the whole title (a console's horizontal logo); the label is only read aloud. */
     markOnly?: boolean; set: (value: boolean) => void }
   | { kind: "slider"; id: string; label: string; value: number; set: (value: number) => void; adjust?: (direction: -1 | 1) => void; scale?: RadeonScale }
   | { kind: "button"; id: string; label: string; detail?: string; description?: string; value?: React.ReactNode; icon?: SettingIcon; leading?: React.ReactNode; mode?: "desktop" | "gaming"; destination?: "desktop" | "gaming"; choices?: SettingChoices; run: () => void };
 type Row = ActionRow | { kind: "group"; label: string };
+
+/** A row's own mark, when it is not the Tabler icon of its id (SettingsShortcutIcon). The explanation beside the
+ *  list shows the same one: a row never has two different icons. */
+function rowMark(item: ActionRow): React.ReactNode {
+  if (item.kind === "slider") return undefined;
+  if (item.leading) return item.leading;
+  if (item.id === "iidb-key") return <IidbLogo />;
+  if (item.icon === "amazon") return <AmazonGamesIcon />;
+  if (item.icon === "stremio" || item.icon === "spotify" || item.icon === "youtubeMusic" || item.icon === "discord" || item.icon === "gamepass") return <HomeMediaIcon kind={item.icon} />;
+  return item.icon ? <SourceIcon source={item.icon} /> : undefined;
+}
 const SCREENSAVER_MINUTES = [1, 3, 5, 10, 20, 30, 40, 50, 60];
 const systemActions = Object.entries(SYSTEM_POWER_ACTIONS) as [SystemPowerAction, typeof SYSTEM_POWER_ACTIONS[SystemPowerAction]][];
 
 type Flow = "windowsUpdate" | "asterUpdate" | "gamingStartupProcesses" | "steam" | "xbox" | ExternalStore | "stremio" | "add" | "tabs" | "cinemaSections" | "emulationGraphics" | "emulationLibrarySetup" | "emulationAddPlatform" | "emulationOffer" | "emulationLibraryRemove" | "emulationFolders" | "emulationFolderSearch" | "emulationTexturesDownload" | "emulationTextures" | "disableAudioControl"
-  | "addGameFolder" | "linkedFolders" | "hiddenGames" | "installedGames" | "gameThemesStream" | "gameThemesDownload" | "gameSoundbitesDownload" | "texturesDownload" | "gameThemesDelete" | "gameSoundbitesDelete" | "ytdlpUpdate" | "gameThemesUnlink" | "coverVertical" | "coverSquare" | "missingLogos" | "missingBackgrounds" | "curtainBackgrounds" | "musicFolder" | "manageMusicFolder" | "manageEmulator" | "removeMusic" | "credits" | "startupMode" | "interfaceTrack" | "cinemaFolder"
-  | "weather" | "artworkSources" | "iidbKey" | "newsCountry" | "newsTopics" | "newsFeeds" | "refreshMusic" | "spotify" | "spotifyLibrary" | "spotifyPlayback" | "youtubeMusic" | "emulators" | "retroAchievements" | "rpcs3Trophies" | "discord" | "backup" | "diagnostics" | "speakers" | "speakerLevels" | "musicEqualizer" | "artistSearch" | "bluetooth" | typeof SYSTEM_POWER_ACTIONS[SystemPowerAction]["id"] | null;
+  | "addGameFolder" | "linkedFolders" | "hiddenGames" | "installedGames" | "gameThemesStream" | "gameThemesDownload" | "gameSoundbitesDownload" | "texturesDownload" | "gameThemesDelete" | "gameSoundbitesDelete" | "ytdlpUpdate" | "gameThemesUnlink" | "coverVertical" | "coverSquare" | "missingLogos" | "missingBackgrounds" | "curtainBackgrounds" | "musicFolder" | "musicImport" | "manageMusicFolder" | "manageEmulator" | "removeMusic" | "credits" | "startupMode" | "interfaceTrack" | "cinemaFolder"
+  | "weather" | "artworkSources" | "iidbKey" | "newsCountry" | "newsTopics" | "newsFeeds" | "refreshMusic" | "spotify" | "spotifyLibrary" | "spotifyPlayback" | "youtubeMusic" | "emulators" | "retroAchievements" | "rpcs3Trophies" | "discord" | "backup" | "diagnostics" | "speakers" | "speakerLevels" | "musicEqualizer" | "artistSearch" | "bluetooth" | "wifiJoin" | "network" | "padShortcuts" | typeof SYSTEM_POWER_ACTIONS[SystemPowerAction]["id"] | null;
 /** Pop-ups that fade in and out by themselves over Settings, without the page transition (139). */
 // Pop-ups in the top layer (<dialog> opened with showModal) fade on their own. The page transition snapshots the screen
 // without them while they are still transparent, then covers them: the pop-up appeared, vanished and came back.
 // Andrea, 10 Dec: «Manage tabs» and the emulators' pop-ups too: the page fade under them read as a flash when opening and closing.
-const POPUP_FLOWS: ReadonlySet<Flow> = new Set<Flow>(["bluetooth", "texturesDownload", "emulationTextures", "installedGames", "emulationLibraryRemove", "tabs", "cinemaSections", "manageEmulator", "disableAudioControl"]);
+const POPUP_FLOWS: ReadonlySet<Flow> = new Set<Flow>(["bluetooth", "wifiJoin", "padShortcuts", "texturesDownload", "emulationTextures", "installedGames", "emulationLibraryRemove", "tabs", "cinemaSections", "manageEmulator", "disableAudioControl"]);
 
 const CATEGORIES = [
   ["appearance", "General", "appearance"],
   ["video", "Video", "video"],
   ["audio", "Audio", "audio"],
+  ["devices", "Devices", "system"],
   ["library", "Library", "library"],
   ["accounts", "Accounts", "accounts"],
   ["gaming", "Gaming Mode", "gaming"],
@@ -148,14 +169,15 @@ const CATEGORIES = [
   ["system", "System", "system"],
 ] as const;
 type Category = typeof CATEGORIES[number][0];
-// Accounts is a page under General. Keep its route for sign-in prompts and global search.
+// Accounts is a page under Library. Keep its route for sign-in prompts and global search.
 const SHOWN_CATEGORIES = CATEGORIES.filter(([id]) => id !== "accounts");
-const SYSTEM_GUIDE = "This section is very important. It manages the connected controllers and lets you add more, lets you update Windows, and more.";
+const SYSTEM_GUIDE = "Update Aster and Windows, manage power and your backups, and find help when you need it.";
 /** Andrea, 14 Dec: the texts he chose, section by section. */
 const GUIDE_BY_CATEGORY: Partial<Record<Category, Omit<GuideStep, "target">>> = {
-  appearance: { title: "Make it yours", text: "Connect your accounts and choose how Aster looks. You can also manage tabs, the clock, trailers, the screensaver and news." },
+  appearance: { title: "Make it yours", text: "Choose how Aster looks. You can also manage tabs, the clock, trailers, the screensaver and news." },
   video: { title: "Video", text: "From here you can change your PC's video settings and your GPU's technologies (if Aster supports it)." },
   audio: { title: "Audio", text: "Adjust Aster's sounds and your PC's audio devices." },
+  devices: { title: "Devices", text: "Manage the connected controllers, add new ones and install their drivers." },
   library: { title: "Library", text: "From here you manage the list of your local games and decide when to sync the libraries of your connected stores." },
   gaming: { title: "Gaming Mode", text: "From this menu you can manage all the settings of Aster's Gaming Mode." },
   artwork: { title: "Artwork", text: "Choose the shape of your game covers and which badges appear on them. You can also download missing artwork." },
@@ -165,7 +187,7 @@ const GUIDE_BY_CATEGORY: Partial<Record<Category, Omit<GuideStep, "target">>> = 
 const SETTINGS_GUIDE = SHOWN_CATEGORIES.flatMap(([category, label]): (GuideStep & { category: Category })[] => [{
   ...(GUIDE_BY_CATEGORY[category] ?? { title: label, text: settingHelpText(`category-${category}`, false) }),
   category, target: `settings-${category}`,
-}, ...category === "appearance" ? [{
+}, ...category === "library" ? [{
   category, target: "settings-accounts", title: "Accounts",
   text: "Here you can manage sign-ins for all stores and other services connected to Aster.",
 }] : []]);
@@ -176,8 +198,8 @@ const SOURCES: [Exclude<Source, "custom">, string][] = [
   ["amazon", "Amazon Games"], ["ea", "EA app"], ["battlenet", "Battle.net"],
 ];
 const MODES = [
-  ["desktop", "Desktop Mode", "Start Windows at the desktop. Open Aster full screen whenever you want."],
-  ["gaming", "Gaming Mode", "Aster opens full screen when you sign in to Windows."],
+  ["desktop", "Desktop Mode", "Windows starts at the desktop and Aster opens by itself when Windows starts."],
+  ["gaming", "Gaming Mode", "Windows loads the Aster shell instead of the desktop, without the other Windows processes."],
 ] as const;
 
 function SettingsCategoryIcon({ name }: { name: typeof CATEGORIES[number][2] }) {
@@ -208,7 +230,7 @@ const byteSize = (bytes: number) => new Intl.NumberFormat(locale(), {
   style: "unit", unit: bytes < 1024 ** 2 ? "kilobyte" : "megabyte", unitDisplay: "short", maximumFractionDigits: bytes < 1024 ** 2 ? 0 : 1,
 }).format(bytes < 1024 ** 2 ? Math.max(bytes ? 1 : 0, bytes / 1024) : bytes / 1024 ** 2);
 const WHERE: { category: Category; zone: Zone; rowId: string | null } = { category: "appearance", zone: "categories", rowId: null };
-const WIDGET_NAMES = { activity: "Your game", weather: "Weather", news: "News", music: "Music", audio: "Quick settings", apps: "Apps", notifications: "Notifications", discord: "Discord" };
+const WIDGET_NAMES = { activity: "Your game", weather: "Weather", news: "News", music: "Music", audio: "Quick settings", apps: "Apps", notifications: "Notifications", discord: "Discord", steamFriends: "Steam Friends" };
 const isAction = (row: Row): row is ActionRow => row.kind !== "group";
 const isExternal = (flow: Flow): flow is ExternalStore => EXTERNAL_STORES.some((store) => store.id === flow);
 
@@ -248,6 +270,7 @@ function changePreference(work: Promise<unknown>) {
 export function Settings({ active }: { active: boolean }) {
   const keepPopup = useSurfaceSuspended() || active;
   const padFamily = usePadFamily();
+  const padProfile = usePadProfile();
   const seekWithKeys = useInputDevice() === "keys";
   const settings = useStore((state) => state.settings);
   const games = useStore((state) => state.games);
@@ -268,7 +291,7 @@ export function Settings({ active }: { active: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, guide.complete]);
   // Account sign-in lives inside General. Both directions share the same opaque page.
-  const categoryPanel = useScreenEntry<HTMLDivElement>(category === "accounts" ? "appearance" : category);
+  const categoryPanel = useScreenEntry<HTMLDivElement>(category === "accounts" ? "library" : category);
   const device = useDeviceControls(active && (category === "audio" || category === "video"), category === "audio");
   const nvidia = useNvidiaControls(active && category === "video");
   const radeon = useRadeonControls(active && category === "video");
@@ -295,10 +318,12 @@ export function Settings({ active }: { active: boolean }) {
     }
   };
   const [searchQuery, setSearchQuery] = useState<string | null>(null);
+  const powerControls = usePowerControls(isTauri && active && (category === "system" || searchQuery !== null));
   const [searchPrompt, setSearchPrompt] = useState(false);
   const [openChoice, setOpenChoice] = useState<string | null>(null);
   const [choiceFocus, setChoiceFocus] = useState("");
   const [flow, updateFlow] = useState<Flow>(null);
+  const controllerDriverRows = useControllerDriverRows();
   const asterRelease = useAsterUpdate((state) => state.phase === "available" || state.phase === "installed" ? state.release : null);
   const [iidbConnected, setIidbConnected] = useState(false);
   const [retroConnected, setRetroConnected] = useState(false);
@@ -331,6 +356,7 @@ export function Settings({ active }: { active: boolean }) {
   // Andrea, 10 Dec (E83): «Emulator settings» in the emulator's pop-up opens its graphics and audio; B comes back to the pop-up.
   const [graphicsFromCard, setGraphicsFromCard] = useState(false);
   const [emulatorUpdate, setEmulatorUpdate] = useState<{ id: string; result?: EmulatorMaintenance; working?: boolean }>();
+  const [coreRequest, setCoreRequest] = useState<{ id: string; executable: string; apply: () => void }>();
   const openEmulationGraphics = (profileId?: string) => {
     setGraphicsProfile(profileId);
     if (profileId) setEmulatorEntry({ profile: profileId, focusGraphics: true });
@@ -342,13 +368,20 @@ export function Settings({ active }: { active: boolean }) {
   const [external, setExternal] = useState<Partial<Record<ExternalStore, ExternalStoreState>>>({});
   const [linked, setLinked] = useState(false);
   const [spotifyLinked, setSpotifyLinked] = useState(false);
+  const youtubeLinked = useServiceLinks((state) => state.youtubeMusic);
   const [spotifyQuality, setSpotifyQuality] = useState<SpotifyQuality>(defaultSpotifyQuality);
   const spotifyQualitySave = useRef(Promise.resolve());
   const [spotifyProfileAvailable, setSpotifyProfileAvailable] = useState(false);
   const [spotifyReceiverLinked, setSpotifyReceiverLinked] = useState(false);
   const youtubeTool = useYouTubeTool(active && category === "gameThemes" && isTauri);
   const mode = useRuntimeMode((state) => state.mode);
-  const startupMode = useWindowsStartupMode(active && category === "gaming", !!settings?.aster?.gamingModeDefault);
+  // Read for the search too: its results show these rows from any category.
+  const startupShown = active && (category === "gaming" || searchQuery !== null);
+  const startupMode = useWindowsStartupMode(startupShown, !!settings?.aster?.gamingModeDefault);
+  // Aster in this user's startup list in Windows: how it opens with the PC in Desktop Mode.
+  const [startupEntry, setStartupEntry] = useState(false);
+  const readStartupEntry = () => void api.getAutostart().then(setStartupEntry, () => {});
+  useEffect(() => { if (startupShown) readStartupEntry(); }, [startupShown]);
   const canQuit = canQuitAster(mode);
   const pendingPower = systemActions.find(([action, { id }]) => id === flow && (action !== "quit" || canQuit))?.[0];
   useEffect(() => {
@@ -361,24 +394,27 @@ export function Settings({ active }: { active: boolean }) {
   const list = useRef<HTMLDivElement>(null);
   const [previewFocusPending, setPreviewFocusPending] = useState(false);
   const prefs = settings?.aster;
+  const hasEmulationLibrary = !!prefs?.emulatorProfiles?.length || emulationPlatforms.length > 0;
   const themeEffects = gameThemeEffects(prefs);
   useEffect(() => {
     if (!active || zone !== "rows" || rowId !== editingVolume) setEditingVolume(null);
   }, [active, category, zone, rowId, editingVolume]);
   const closeFlow = () => setFlow(null);
+  const [musicImport, setMusicImport] = useState<string | null>(null);
   const [emulationSearchFolder, setEmulationSearchFolder] = useState<string>();
-  const widescreenRunning = useRef(false);
-  const downloadWidescreen = () => {
-    if (widescreenRunning.current) return;
-    widescreenRunning.current = true;
-    toast(t("Downloading the Widescreen Patches"), "info", "installs");
-    void downloadWidescreenPatches().then((report) => toast(t(report.updated
-      ? "Widescreen Patches updated for PlayStation 2" : "The Widescreen Patches are already the newest"), "good"),
-    (error) => toast(errorText(error), "warn")).finally(() => { widescreenRunning.current = false; });
-  };
-  // Request 104: the controllers connected now, at the top of System.
-  const devices = useConnectedControllers(active && category === "system");
+  // Request 104: the controllers connected now, at the top of Devices.
+  const devices = useConnectedControllers(active && category === "devices");
   const [unpairing, setUnpairing] = useState<ConnectedController | null>(null);
+  const internet = useNetworks(active && category === "system");
+  const [chosenNetwork, setChosenNetwork] = useState<Network>();
+  const wifi = internet.status?.wifi;
+  const networks = internet.status?.networks ?? [];
+  // An adapter that is turning on or off is in no list for a moment: its page stays with what it last said.
+  const openNetwork = networks.find((network) => network.id === chosenNetwork?.id) ?? chosenNetwork;
+  const switchWifi = (on: boolean) => {
+    internet.setStatus((status) => status?.wifi ? { ...status, wifi: { ...status.wifi, on } } : status);
+    void api.networkWifi(on).catch((error) => toast(errorText(error), "warn")).finally(internet.refresh);
+  };
   // Batches with a scope choice ask it when opened from their Settings row.
   // reopened from a running or finished batch, they show it as it is.
   const [batchScope, setBatchScope] = useState<{ origin?: ActivityOrigin } | null>(null);
@@ -595,13 +631,16 @@ export function Settings({ active }: { active: boolean }) {
       selected ?? "", endpoints.map(({ id, name }) => [id, name]), (id) => device.selectAudio(kind, id))] : [];
   };
 
-  async function setGamingDefault(enabled: boolean) {
+  // Gaming Mode is registered with Windows sign-in, Desktop Mode is the startup entry: what is there now decides
+  // the switch, so whoever already had Gaming Mode keeps it on and everyone else starts with it off.
+  const startup: StartupChoice = startupMode.enabled ? "gaming" : startupEntry ? "desktop" : "off";
+  async function setStartup(choice: StartupChoice) {
     if (savingDefault.current) return;
     savingDefault.current = true;
     try {
-      await saveStartupMode(enabled);
+      await saveStartupChoice(choice);
     } catch (error) { toast(errorText(error), "warn"); }
-    finally { savingDefault.current = false; void startupMode.refresh(); }
+    finally { savingDefault.current = false; void startupMode.refresh(); readStartupEntry(); }
   }
 
   async function saveDiagnostics(folder: string | null) {
@@ -627,12 +666,10 @@ export function Settings({ active }: { active: boolean }) {
       choice("language", t("Language"), resolveLanguageId(settings.language),
         LANGUAGES.map(({ id, label }) => [id, label] as const),
         (language) => changePreference(patch({ language }))),
-      { kind: "button", id: "category-accounts", label: t("Accounts"), run: () => {
-        setSearchQuery(null);
-        setCategory("accounts");
-        setZone("rows");
-        setRowId("acc-steam");
-      } },
+      // A player in Québec uses Aster in French and types on QWERTY: the arrangement is chosen apart from the language.
+      choice("keyboard-layout", t("On-screen keyboard layout"), KEYBOARD_LAYOUTS.find(([id]) => id === prefs?.keyboardLayout)?.[0] ?? "auto",
+        [["auto", t("Automatic")], ...KEYBOARD_LAYOUTS] as const,
+        (layout) => set({ keyboardLayout: layout === "auto" ? undefined : layout })),
       { kind: "group", label: t("Appearance") },
       ...appearanceThemes.map(([theme, label]): Row => ({ kind: "button", id: themeChoice(theme), label: t(label), run: () => changePreference(setAsterTheme(theme)) })),
       ...appearanceAccents.map(([label, accent]): Row => ({ kind: "button", id: accentChoice(accent), label: t(label), run: () => set({ accent }) })),
@@ -666,8 +703,19 @@ export function Settings({ active }: { active: boolean }) {
       (() => { const news = newsCountryChoice(prefs); return choice("news-country", t("News country"), news.current, news.options, news.choose); })(),
       { kind: "button", id: "news-topics", label: t("News topics"), run: () => setFlow("newsTopics") },
       { kind: "button", id: "news-feeds", label: t("News sources"), run: () => setFlow("newsFeeds") },
+      { kind: "group", label: t("Accessibility") },
+      // A blind player with NVDA heard nothing of the notices drawn over a game: they are announced unless turned off here.
+      { kind: "toggle", id: "read-notices-aloud", label: t("Read notices aloud to screen readers"), value: prefs?.readNoticesAloud !== false,
+        set: (readNoticesAloud) => { set({ readNoticesAloud }); api.log("info", `accessibility: read notices aloud=${readNoticesAloud}`); } },
     ],
     library: [
+      // Andrea, 23 Dec: first of all, a block of its own.
+      { kind: "button", id: "category-accounts", label: t("Accounts"), run: () => {
+        setSearchQuery(null);
+        setCategory("accounts");
+        setZone("rows");
+        setRowId("acc-steam");
+      } },
       { kind: "group", label: t("Library management") },
       { kind: "button", id: "rescan", label: t("Refresh library"), run: refreshInstalledLibrary },
       { kind: "button", id: "hidden-games", label: t("Hidden games"), value: String(hidden.length), run: () => setFlow("hiddenGames") },
@@ -720,6 +768,8 @@ export function Settings({ active }: { active: boolean }) {
       { kind: "button", id: "game-themes-stream", label: t(gameThemeBatchTitle.stream), run: () => openBatchFlow("gameThemesStream") },
       { kind: "button", id: "game-themes-unlink", label: t("Remove current associations"), run: () => setFlow("gameThemesUnlink") },
       { kind: "group", label: t("Downloads") },
+      { kind: "toggle", id: "game-themes-auto", label: t("Download themes for new games"), value: prefs?.gameThemeAfterInstall === true,
+        set: (gameThemeAfterInstall) => set({ gameThemeAfterInstall }) },
       { kind: "button", id: "game-themes-download", label: t(gameThemeBatchTitle.download), run: () => openBatchFlow("gameThemesDownload") },
       { kind: "button", id: "game-soundbites-download", label: t(gameThemeBatchTitle.soundbite), run: () => openBatchFlow("gameSoundbitesDownload") },
       ...(isTauri ? [{ kind: "button", id: "game-themes-delete", label: t("Delete all downloaded game themes"), run: () => setFlow("gameThemesDelete") } as Row] : []),
@@ -754,17 +804,20 @@ export function Settings({ active }: { active: boolean }) {
       { kind: "button", id: "emulation-textures-manage", label: t("Manage Texture Packs"), run: () => setFlow("emulationTextures") },
       { kind: "button", id: "emulation-textures-download", label: t("Download every Texture Pack available for your games"),
         run: () => openBatchFlow("texturesDownload") },
-      { kind: "button", id: "emulation-widescreen-download", label: t("Download every Widescreen Patch available for your games"),
-        run: downloadWidescreen },
+      // Andrea, 21 Dec: no Widescreen Patch download button any more. Aster keeps PCSX2's patches up to date
+      // and turns on the Xbox games' patches by itself, in the background, for every game added.
       { kind: "group", label: t("Emulators and ROMs") },
-      { kind: "button", id: "emulation-library-setup", label: t("Set up your emulation library"), run: () => setFlow("emulationLibrarySetup") },
+      { kind: "button", id: "emulation-library-setup",
+        label: t(hasEmulationLibrary ? "Add new consoles" : "Set up your emulation library"),
+        description: hasEmulationLibrary ? t("Scan your existing ROM folders for new consoles.") : undefined,
+        run: () => setFlow("emulationLibrarySetup") },
       // Andrea, 10 Dec: «Add a platform», «Emulation game folders» and «Add an emulator manually» removed: they made no sense.
 
-      ...(prefs?.emulatorProfiles ?? []).map((profile): Row => ({ kind: "button", id: "emulator-profile-" + profile.id,
+      ...[...(prefs?.emulatorProfiles ?? [])].sort(byEmulatorLabel).map((profile): Row => ({ kind: "button", id: "emulator-profile-" + profile.id,
         // Andrea, 10 Dec (E33, E34): each emulator shows its own icon, as it is, and opens a pop-up.
         leading: <EmulatorMark preset={profile.preset ?? ""} />,
         // Andrea, 10 Dec (E66): only the emulator's name, no path under it.
-        label: profile.name, run: () => { setSelectedEmulator(profile.id); setFlow("manageEmulator"); } })),
+        label: emulatorProfileLabel(profile), run: () => { setSelectedEmulator(profile.id); setFlow("manageEmulator"); } })),
       // Andrea (E20): like «Automatic library updates at startup», one switch per console set up (all on
       // unless switched off), then «Scan automatically for new consoles» last.
       ...(prefs?.emulation && !prefs.emulation.libraryRemoved ? [
@@ -779,7 +832,7 @@ export function Settings({ active }: { active: boolean }) {
           set: (value) => set({ emulation: { ...DEFAULT_EMULATION_GRAPHICS, roots: [], ...prefs.emulation,
             autoRescan: { ...prefs.emulation?.autoRescan, [platform]: value } } }) })),
         { kind: "toggle", id: "emu-auto-detect", label: t("Scan automatically for new consoles"),
-          detail: t("Aster offers to set up a new console when it finds games for it in your ROM folders."),
+          description: t("Aster offers to set up a new console when it finds games for it in your ROM folders."),
           value: prefs.emulation.autoDetectConsoles !== false,
           set: (autoDetectConsoles) => set({ emulation: { ...DEFAULT_EMULATION_GRAPHICS, roots: [], ...prefs.emulation, autoDetectConsoles } }) } as Row,
       ] : []),
@@ -813,6 +866,9 @@ export function Settings({ active }: { active: boolean }) {
         { kind: "button", id: "acc-spotify-library", label: t("Spotify library"), run: () => setFlow("spotifyLibrary") } as Row,
         ...(!spotifyReceiverLinked ? [{ kind: "button", id: "acc-spotify-playback", label: t("Authorize Spotify playback"), run: () => setFlow("spotifyPlayback") } as Row] : []),
       ] : []),
+      { kind: "button", id: "acc-youtubeMusic", icon: "youtubeMusic", label: musicProviders.youtubeMusic.label,
+        detail: youtubeLinked ? undefined : t("Sign in with Google"),
+        value: youtubeLinked ? t("Connected") : undefined, run: () => setFlow("youtubeMusic") },
       { kind: "button", id: "acc-stremio", icon: "stremio", label: "Stremio", detail: linked ? undefined : t("Sign in with your account"), value: linked ? t("Connected") : undefined, run: () => setFlow("stremio") },
       { kind: "button", id: "acc-discord", icon: "discord", label: "Discord", detail: t("Open Discord Web"),
         value: accounts?.discordLinked ? t("Connected") : prefs?.discordActivated ? t("Discord configured") : undefined,
@@ -830,9 +886,10 @@ export function Settings({ active }: { active: boolean }) {
         run: () => { setSelectedMusicFolder(folder.id); setFlow("manageMusicFolder"); } })),
       { kind: "button", id: "music-refresh", label: t("Refresh music library"),
         run: () => openBatchFlow("refreshMusic") },
-      { kind: "toggle", id: "artist-auto", label: t("Find artist images automatically"), value: prefs?.artistImageSearch !== false,
-        set: (artistImageSearch) => set({ artistImageSearch }) },
-      { kind: "button", id: "artist-search", label: t("Download missing artist images"), run: () => openBatchFlow("artistSearch") },
+      { kind: "group", label: t("Now playing") },
+      { kind: "toggle", id: "music-auto-stage", label: t("Open Now playing when a track starts"), value: prefs?.musicAutoStage === true,
+        description: t("When you start a track from Music or Spotify, Aster goes to the Now playing screen. Tracks started from the music widget in the Control Center are not affected."),
+        set: (musicAutoStage) => set({ musicAutoStage }) },
       { kind: "group", label: t("Audio") },
       choice("music-upmix", t("Surround audio (upmix)"), prefs?.musicAppMix === false ? 2 : prefs?.musicMixChannels ?? 8,
         [[2, t("Stereo")], [6, "5.1"], [8, "7.1"]] as const,
@@ -849,7 +906,8 @@ export function Settings({ active }: { active: boolean }) {
         ],
         choose: changeSpotifyQuality,
       } },
-      ...(["spotify"] as const).filter(() => spotifyLinked).flatMap((provider): Row[] => [
+      ...(["spotify", "youtubeMusic"] as const).filter((provider) => provider === "spotify" ? spotifyLinked : youtubeLinked).flatMap((provider): Row[] => [
+        ...(provider === "youtubeMusic" ? [{ kind: "group", label: musicProviders.youtubeMusic.label } as Row] : []),
         { kind: "toggle", id: provider + "-cache", label: t("Cache the music catalog"), value: providerCatalogCacheEnabled(provider),
           set: (enabled) => { setProviderCatalogCacheEnabled(provider, enabled); refreshCacheControls((v) => v + 1); } },
         { kind: "button", id: provider + "-clear-cache", label: t("Clear catalog cache"), value: byteSize(providerCatalogCacheBytes(provider)), run: () => {
@@ -966,6 +1024,10 @@ export function Settings({ active }: { active: boolean }) {
     ],
     video: [
       ...deviceLevel("display-brightness", "Brightness", "brightness", device.quick?.brightness),
+      ...displayChoices("display-output", t("Show Aster and games on"), display.output),
+      // Andrea, 22 Dec: as Steam's Big Picture does. Only with a screen chosen above: «Primary display» is main already.
+      ...(display.output && display.output.value !== "primary" ? [{ kind: "toggle", id: "display-output-main", label: t("Make it the main display in Gaming Mode"),
+        value: prefs?.outputMainInGaming === true, set: (outputMainInGaming: boolean) => set({ outputMainInGaming }) } as Row] : []),
       ...displayChoices("display-monitor", t("Display"), display.monitor),
       ...displayChoices("resolution", t("Display resolution"), display.resolution),
       ...displayChoices("refresh-rate", t("Refresh rate"), display.refresh),
@@ -988,6 +1050,7 @@ export function Settings({ active }: { active: boolean }) {
         return [
           ...(item.sectionTitle ? [{ kind: "group", label: item.sectionTitle } as const] : []),
           item.slider ? { kind: "slider", id: "notice-" + item.id, label: item.label, ...item.slider }
+            : item.toggle ? { kind: "toggle", id: "notice-" + item.id, label: item.label, ...item.toggle }
             : { kind: "button", id: "notice-" + item.id, label: item.label, run: item.run ?? (() => {}),
             choices: preference ? { selected: preference.value, options: [...preference.options], choose: preference.onSelect } : undefined },
         ];
@@ -1006,9 +1069,13 @@ export function Settings({ active }: { active: boolean }) {
           run: () => requestShellPowerAction(mode.active ? "desktop" : "fullscreen") },
       ] as Row[] : []),
       { kind: "group", label: t("Mode at Windows sign-in") },
+      // Turned on, Aster opens as an ordinary program (Desktop Mode) until Gaming Mode is chosen below;
+      // turned off, neither mode starts it.
+      { kind: "toggle", id: "startup-open", label: t("Open Aster when the PC starts"), value: startup !== "off",
+        set: (open) => { if (!startupMode.reading) void setStartup(open ? "desktop" : "off"); } },
       ...MODES.map((option): Row => ({ kind: "button", id: `mode-${option[0]}`, label: t(option[1]), mode: option[0],
         run: () => {
-          if (savingDefault.current || (!startupMode.failed && (option[0] === "gaming") === startupMode.enabled)) return;
+          if (savingDefault.current || startup === "off" || (!startupMode.failed && option[0] === startup)) return;
           setStartupChoice(option);
           setFlow("startupMode");
         } })),
@@ -1017,7 +1084,7 @@ export function Settings({ active }: { active: boolean }) {
       { kind: "toggle", id: "xbox-game-bar", icon: "xbox", label: t("Open Xbox Game Bar with Home in Xbox games"), value: !!prefs?.xboxGameBar,
         set: xboxGameBar => set({ xboxGameBar }) },
       // The onboarding's Game Bar step, reachable again without redoing the onboarding.
-      { kind: "button", id: "windows-game-bar", label: t("Windows Game Bar settings"), detail: t("Turn off ‘Allow your controller to open Game Bar’ so the Home button opens Aster’s Control Center."),
+      { kind: "button", id: "windows-game-bar", label: t("Windows Game Bar settings"), description: t("Turn off ‘Allow your controller to open Game Bar’ so the Home button opens Aster’s Control Center."),
         run: () => { void invoke("open_game_bar_settings").catch(() => toast(t("Could not open Game Bar settings. Open Gaming › Game Bar in Windows Settings."), "warn")); } },
       { kind: "toggle", id: "gaming-hide-pointer", label: t("Hide the idle pointer in Gaming Mode"), value: prefs?.gamingCursorAutoHide !== false,
         set: gamingCursorAutoHide => set({ gamingCursorAutoHide }) },
@@ -1026,19 +1093,28 @@ export function Settings({ active }: { active: boolean }) {
       { kind: "button", id: "gaming-startup-apps", label: t("Processes to start in Gaming Mode"), value: String(prefs?.gamingStartupProcesses?.length ?? 0),
         run: () => setFlow("gamingStartupProcesses") },
     ],
-    system: [
+    // Andrea, 23 Dec: a category of its own, under Audio, with the drivers right after the controllers.
+    devices: [
       { kind: "group", label: t("Devices") },
       ...(devices.controllers ?? []).map((controller): Row => ({ kind: "button", id: `device-${controller.id}`,
         label: controller.name || t("Controller"), detail: connectionLabel(controller), description: controllerHelp(controller), leading: <ControllerMark controller={controller} />,
         run: () => controllerAction(controller, setUnpairing) })),
-      ...(devices.controllers?.length === 0 ? [{ kind: "button", id: "devices-none", label: t("No controller connected"), detail: t("Switch a controller on, or plug it in: it appears here."), leading: <span className="devices-mark"><ShortcutGlyph icon={DEVICE_ICONS.gamepad} /></span>, run: () => setFlow("bluetooth") } satisfies Row] : []),
+      ...(devices.controllers?.length === 0 ? [{ kind: "button", id: "devices-none", label: t("No controller connected"), leading: <span className="devices-mark"><ShortcutGlyph icon={DEVICE_ICONS.gamepad} /></span>, run: () => setFlow("bluetooth") } satisfies Row] : []),
       { kind: "button", id: "devices-connect", label: t("Connect new controller"), leading: <BluetoothMark />, run: () => setFlow("bluetooth") },
       // Andrea, 14 Dec: only while one or more DualSense are connected; on unless turned off.
       ...((devices.controllers ?? []).some((controller) => controller.vendorId === 0x054c && [0x0ce6, 0x0df2, 0x0e5f].includes(controller.productId))
         ? [{ kind: "toggle", id: "pad-haptics", label: t("Haptic feedback when navigating with DualSense"), value: prefs?.padHaptics !== false,
           set: (padHaptics: boolean) => set({ padHaptics }) } satisfies Row] : []),
-      { kind: "toggle", id: "setup-pad", label: t("Use the controller as a mouse in launchers"), value: prefs?.setupPad !== false,
-        set: enabled => changePreference(saveSetupPad(enabled)) },
+      // Andrea, 21 Dec: a switch for the combination, and the list of combinations only while it is on.
+      { kind: "toggle", id: "home-combo", label: t("Open Home with a button combination"), value: homeShortcutIndex(prefs?.homeShortcut) > 0,
+        set: (combo: boolean) => set({ homeShortcut: combo ? 1 : 0 }) },
+      ...(homeShortcutIndex(prefs?.homeShortcut) > 0 ? [choice("home-shortcut", t("Button combination"), homeShortcutIndex(prefs?.homeShortcut),
+        HOME_BUTTONS.slice(1).map((_, index) => [index + 1, <HomeShortcutGlyph profile={padProfile} index={index + 1} />] as const),
+        homeShortcut => set({ homeShortcut }))] : []),
+      { kind: "button", id: "pad-shortcuts", label: t("Show controller shortcuts"), run: () => setFlow("padShortcuts") },
+      ...(controllerDriverRows.length ? [{ kind: "group" as const, label: t("Controller drivers") }, ...controllerDriverRows] : []),
+    ],
+    system: [
       { kind: "group", label: t("System") },
       // Andrea, 17 Dec: first in System, before Windows Update.
       { kind: "button", id: "aster-update", label: t("Aster updates"), value: asterRelease ? t("Version {version}", { version: asterRelease.version }) : undefined,
@@ -1051,6 +1127,24 @@ export function Settings({ active }: { active: boolean }) {
 
       ...(updatesHere() ? [{ kind: "button", id: "update", label: update ? t("Update to Aster {version}", { version: update }) : t(checkingUpdate ? "Checking for updates…" : "Check for updates"),
         run: () => void (update ? installUpdate() : checkForUpdateNow()) } as Row] : []),
+      ...(wifi || networks.length ? [
+        { kind: "group" as const, label: t("Internet connection") },
+        ...(wifi ? [{ kind: "toggle", id: "network-wifi-switch", label: "Wi-Fi", value: wifi.on, set: switchWifi } as ActionRow] : []),
+        ...(wifi?.on ? [{ kind: "button", id: "network-join", label: t("Connect to a Wi-Fi network"), run: () => setFlow("wifiJoin") } as ActionRow] : []),
+        ...networks.map((network): ActionRow => ({ kind: "button", id: networkRowId(network), label: network.name, value: networkState(network),
+          run: () => { setChosenNetwork(network); setFlow("network"); } })),
+      ] : []),
+      ...(powerControls.length ? [
+        { kind: "group" as const, label: t("Power and processor") },
+        ...powerControls.map((control): ActionRow => {
+          const { id, label, description } = control;
+          return control.kind === "toggle"
+            ? { kind: "toggle", id, label, description, value: control.checked, set: control.run }
+            : { kind: "button", id, label, description, run: () => {}, choices: {
+              selected: control.value, options: control.options, onOpen: control.onOpen, choose: control.select,
+            } };
+        }),
+      ] : []),
       ...(isTauri ? [
         { kind: "group", label: t("Aster backup") },
         { kind: "button", id: "backup-create", label: t("Create a backup"), run: () => { setBackupAction("create"); setFlow("backup"); } },
@@ -1064,7 +1158,7 @@ export function Settings({ active }: { active: boolean }) {
         { kind: "button", id: "diagnostics", label: t("Export diagnostics"),
           run: () => { if (!exportingDiagnostics.current) setFlow("diagnostics"); } },
       ] as Row[] : []),
-      { kind: "group", label: "Aster" },
+      { kind: "group", label: t("Support and credits") },
       { kind: "button", id: "support-development", label: t("Support Aster’s development"),
         run: () => { void api.openUrl("https://ko-fi.com/lozazamastro").catch(error => toast(errorText(error), "warn")); } },
       { kind: "button", id: "credits", label: t("Credits"), value: `Aster ${version}`, run: () => setFlow("credits") },
@@ -1080,7 +1174,7 @@ export function Settings({ active }: { active: boolean }) {
       const matches = sections[id].filter(isAction).filter((item) => {
         if (item.id.startsWith("theme:") || item.id.startsWith("accent:")) return false;
         const text = fold([item.label, "detail" in item ? item.detail : "", "value" in item && typeof item.value === "string" ? item.value : "",
-          settingHelpText(item.id), t(label)].filter(Boolean).join(" "));
+          ("description" in item && item.description) || settingHelpText(item.id), t(label)].filter(Boolean).join(" "));
         return words.every((word) => text.includes(word));
       });
       if (matches.length) found.push({ kind: "group", label: t(label) }, ...matches);
@@ -1089,15 +1183,17 @@ export function Settings({ active }: { active: boolean }) {
   })();
   const accountsPage = category === "accounts" && searchQuery === null;
   const leaveAccounts = () => {
-    setCategory("appearance");
+    setCategory("library");
     setRowId("category-accounts");
     setZone("rows");
   };
   const rows = searchRows ?? sections[category];
   const actions = rows.filter(isAction);
+  // The two startup modes cannot hold the focus while Aster does not open with the PC: their switch takes it.
+  const isMode = (item: ActionRow | undefined) => item?.kind === "button" && !!item.mode;
   const effectiveRow = category === "appearance"
     ? rowId === "accent" ? accentSelected : rowId === "theme" ? themeSelected : rowId
-    : rowId;
+    : startup === "off" && rowId?.startsWith("mode-") ? "startup-open" : rowId;
   const row = Math.max(0, actions.findIndex((item) => item.id === effectiveRow));
   const selected = actions[row];
   const slider = selected?.kind === "slider" && selected.id === editingVolume && zone === "rows" ? selected : undefined;
@@ -1132,7 +1228,7 @@ export function Settings({ active }: { active: boolean }) {
     }
     else if (item.choices) {
       if (openChoice === item.id) dismissChoices();
-      else { setOpenChoice(item.id); setChoiceFocus(item.choices.selected); }
+      else if (item.choices.options.length) { item.choices.onOpen?.(); setOpenChoice(item.id); setChoiceFocus(item.choices.selected); }
     }
     else { item.run(); sound.select(); }
   };
@@ -1159,14 +1255,15 @@ export function Settings({ active }: { active: boolean }) {
     const name = path.split(/[/\\]/).filter(Boolean).at(-1) ?? t("Music folder");
     set({ musicFolder: path, musicFolders: [...current, { path, name, id: crypto.randomUUID() }] });
     // A folder just added is scanned now: music is no longer looked for at every start.
-    void musicLibrary(path, prefs?.artistImageSearch !== false, undefined, false, true)
-      .then(() => window.dispatchEvent(new Event("aster:music-library-refreshed")), () => {});
+    // Andrea, 22 Dec: on the whole screen, with Aster among the discs and the bar, as in setup.
+    setMusicImport(path);
+    setFlow("musicImport");
   };
 
   return <SettingsInput active={active && !flow && !openChoice && !searchPrompt} zone={zone}
     onCategory={(direction) => {
       if (searchQuery !== null) { setSearchQuery(null); setRowId(null); }
-      const current = SHOWN_CATEGORIES.findIndex(([id]) => id === (category === "accounts" ? "appearance" : category));
+      const current = SHOWN_CATEGORIES.findIndex(([id]) => id === (category === "accounts" ? "library" : category));
       const next = SHOWN_CATEGORIES[current + direction];
       if (!next) return "edge";
       chooseCategory(next[0]);
@@ -1181,8 +1278,8 @@ export function Settings({ active }: { active: boolean }) {
           return direction < 0 ? setZone("categories") : "edge";
         }
         if (!horizontal && onTheme && direction > 0) return setRowId(accentSelected);
-        if (!horizontal && onTheme && direction < 0) return setRowId("category-accounts");
-        if (!horizontal && selected.id === "category-accounts" && direction > 0) return setRowId(themeSelected);
+        if (!horizontal && onTheme && direction < 0) return setRowId("keyboard-layout");
+        if (!horizontal && selected.id === "keyboard-layout" && direction > 0) return setRowId(themeSelected);
         if (!horizontal && onAccent) return setRowId(direction < 0 ? themeSelected : "tabs");
         if (!horizontal && selected.id === "tabs" && direction < 0) return setRowId(accentSelected);
       }
@@ -1197,7 +1294,9 @@ export function Settings({ active }: { active: boolean }) {
         return activeMode === "desktop" ? setRowId("mode-gaming") : "edge";
       }
       const offset = activeMode && (direction < 0 ? activeMode === "gaming" : activeMode === "desktop") ? 2 * direction : direction;
-      const next = actions[row + offset];
+      let target = row + offset;
+      while (startup === "off" && isMode(actions[target])) target += direction;
+      const next = actions[target];
       if (!next) return "edge";
       setRowId(next.id);
     }}
@@ -1294,8 +1393,8 @@ export function Settings({ active }: { active: boolean }) {
                   aria-busy={startupMode.reading || undefined} key="modes">
                   {MODES.map(([mode, label, detail]) => {
                     const id = `mode-${mode}`;
-                    const checked = startupMode.enabled === (mode === "gaming");
-                    return <button key={mode} type="button" role="radio" aria-checked={checked}
+                    const checked = startup === mode;
+                    return <button key={mode} type="button" role="radio" aria-checked={checked} disabled={startup === "off"}
                       className={`aster-row aster-mode-choice${zone === "rows" && selected?.id === id ? " is-focused" : ""}`}
                       data-setting={id} onFocus={() => { setRowId(id); setZone("rows"); }}
                       onClick={() => { setRowId(id); setZone("rows"); activate(actions.find((candidate) => candidate.id === id)); }}>
@@ -1317,10 +1416,7 @@ export function Settings({ active }: { active: boolean }) {
               aria-label={item.kind === "toggle" && item.markOnly ? item.label : undefined}
               onFocus={() => { setRowId(item.id); setZone("rows"); }} onClick={() => { setRowId(item.id); setZone("rows"); activate(item); }}>
               <span className="aster-settings-copy">
-                {(item.kind === "button" || item.kind === "toggle") && item.leading ? item.leading : item.id === "iidb-key" ? <IidbLogo /> : item.icon === "amazon" ? <AmazonGamesIcon /> : item.icon === "stremio" ? <HomeMediaIcon kind="stremio" />
-                  : item.icon === "spotify" || item.icon === "youtubeMusic" || item.icon === "discord" ? <HomeMediaIcon kind={item.icon} />
-                  : item.icon === "gamepass" ? <HomeMediaIcon kind="gamepass" />
-                  : item.icon ? <SourceIcon source={item.icon} /> : <SettingsShortcutIcon id={item.id} />}
+                {rowMark(item) ?? <SettingsShortcutIcon id={item.id} />}
                 {!(item.kind === "toggle" && item.markOnly) && <span><strong data-guide-label={item.id === "category-accounts" ? "" : undefined}>{item.label}</strong>{item.detail && <small>{item.detail}</small>}</span>}
               </span>
               {item.kind === "toggle" ? <span aria-hidden="true" className={`switch${item.value ? " on" : ""}`}><span /></span>
@@ -1330,10 +1426,15 @@ export function Settings({ active }: { active: boolean }) {
           </div>
         </SetupScroll>
         {contextItem && <SettingsContext item={contextItem} categories={accountsPage ? list : categoryList} square={prefs?.gameCoverShape === "square"}
-          illustration={contextItem.id === "xbox-game-bar" ? <SettingsServiceIcon service="xbox" /> : undefined}
+          illustration={"kind" in contextItem && !(contextItem.kind === "toggle" && contextItem.markOnly) ? rowMark(contextItem) : zone === "categories" && !hasSettingsShortcut(contextItem.id) ? <SettingsCategoryIcon name={section[2]} /> : undefined}
           choice={activeChoices?.options.find(option => option.id === choiceFocus)?.label}
           showCounts={prefs?.showCollectionCounts !== false}
-          after={contextItem.id in CAPTION_PREVIEW ? <StremioCaptionPreview prefs={previewCaptions} /> : undefined} />}
+          after={contextItem.id in CAPTION_PREVIEW ? <StremioCaptionPreview prefs={previewCaptions} />
+            // The pad's mouse and keyboard shortcut in the marks of the pad in hand: Home + Start, or the combination + RT.
+            : contextItem.id === "home-combo" || contextItem.id === "home-shortcut"
+              ? <p className="aster-settings-context-choice">{t("Mouse and keyboard on or off")}{" "}
+                <PadControlShortcutGlyph profile={padProfile} index={homeShortcutIndex(prefs?.homeShortcut)} /></p>
+            : undefined} />}
       </div>
       <AnimatePresence onExitComplete={() => requestAnimationFrame(() => {
         const row = list.current?.querySelector<HTMLButtonElement>("button.setting.is-focused");
@@ -1347,6 +1448,9 @@ export function Settings({ active }: { active: boolean }) {
       {activeView === "settings" && flow === "windowsUpdate" && <WindowsUpdate onClose={closeFlow} />}
       {activeView === "settings" && flow === "asterUpdate" && <AsterUpdates onClose={closeFlow} />}
       <AnimatePresence>{keepPopup && flow === "bluetooth" && <BluetoothPairing key="bluetooth" onClose={closeFlow} onPaired={devices.refresh} />}</AnimatePresence>
+      <AnimatePresence>{keepPopup && flow === "wifiJoin" && <WifiJoin key="wifi-join" onClose={closeFlow} onJoined={internet.refresh} />}</AnimatePresence>
+      {activeView === "settings" && flow === "network" && openNetwork && <NetworkSettings key={openNetwork.id} network={openNetwork} wifiOff={wifi?.on === false} refresh={internet.refresh} onClose={closeFlow} />}
+      <AnimatePresence>{keepPopup && flow === "padShortcuts" && <PadShortcutsSheet key="pad-shortcuts" close={closeFlow} />}</AnimatePresence>
       <AnimatePresence>{keepPopup && unpairing && <UnpairConfirmation key={unpairing.id} controller={unpairing}
         close={() => setUnpairing(null)} done={() => { setUnpairing(null); devices.refresh(); }} />}</AnimatePresence>
       {flow === "hiddenGames" && <PanelList title={t("Hidden games")} onClose={closeFlow} themedScroll
@@ -1356,8 +1460,9 @@ export function Settings({ active }: { active: boolean }) {
         }))}>
         {hidden.length === 0 && <p className="aster-panel-heading" role="status">{t("No hidden games")}</p>}
       </PanelList>}
-      {flow === "artistSearch" && <MusicLibraryRefresh id="artistSearch" onClose={closeFlow} />}
       {flow === "refreshMusic" && <MusicLibraryRefresh id="refreshMusic" onClose={closeFlow} />}
+      {flow === "musicImport" && musicImport && <MusicFolderImport key={musicImport} path={musicImport}
+        onClose={closeFlow} />}
       {flow === "retroAchievements" && <AchievementSettings provider="retro" onClose={closeFlow} />}
       {flow === "rpcs3Trophies" && <AchievementSettings provider="rpcs3" onClose={closeFlow} />}
       {flow === "artworkSources" && <ArtworkSourcesSettings onClose={closeFlow} />}
@@ -1395,7 +1500,7 @@ export function Settings({ active }: { active: boolean }) {
         intro={managedEmulator.executable} introScroll onClose={closeFlow} actions={[
           ...(isTauri ? [
             { id: "open", icon: "play", label: t("Open emulator"), run: () => {
-              void openEmulatorSetup(managedEmulator.executable, managedEmulator.preset === "xemu" ? managedEmulator.arguments : undefined)
+              void openEmulatorSetup(managedEmulator.executable)
                 .catch((error) => toast(errorText(error), "warn"));
             } },
             { id: "folder", icon: "folder", label: t("Open emulator folder"), run: () => {
@@ -1408,11 +1513,21 @@ export function Settings({ active }: { active: boolean }) {
             const preset = managedEmulator.preset!;
             const check = (apply: boolean) => {
               setEmulatorUpdate({ id: managedEmulator.id, result: found, working: true });
-              void (apply ? updateEmulator : checkEmulatorUpdate)(preset, managedEmulator.executable || undefined).then((result) => {
+              const version = found?.method === "melondsds" ? found.latestVersion : undefined;
+              void (apply ? updateEmulator(preset, managedEmulator.executable || undefined, version)
+                : checkEmulatorUpdate(preset, managedEmulator.executable || undefined)).then((result) => {
                 setEmulatorUpdate({ id: managedEmulator.id, result });
-                toast(t(emulatorMaintenanceLabels[result.status]));
+                // The notice carries the emulator's own logo, as its row in the activity menu does.
+                notify(result.method === "melondsds"
+                  ? `melonDS DS · ${t(result.status === "updated" ? "Up to date" : emulatorMaintenanceLabels[result.status])}`
+                  : t(emulatorMaintenanceLabels[result.status]), "info", "system", false, { icon: emulatorMarkSource(activityEmulator(preset)) });
               }, (error) => { setEmulatorUpdate({ id: managedEmulator.id, result: found }); toast(errorText(error), "warn"); });
             };
+            if (found?.method === "melondsds" && found.status === "updateAvailable" && managedEmulator.executable) {
+              return { id: "update", icon: "sync", label: `${t("Update")} melonDS DS`, pending: !!emulatorUpdate?.working,
+                run: () => { if (!emulatorUpdate?.working) setCoreRequest({ id: managedEmulator.id,
+                  executable: managedEmulator.executable, apply: () => check(true) }); } };
+            }
             return found?.method === "winget" && found.status === "updateAvailable"
               ? { id: "update", icon: "sync", label: t("Update emulator"), run: () => check(true) }
               : found?.method === "official" && found.officialUrl && ["manualUpdate", "updateAvailable", "versionUnknown"].includes(found.status)
@@ -1420,7 +1535,12 @@ export function Settings({ active }: { active: boolean }) {
                 : { id: "update", icon: "sync", label: t("Check for emulator updates"), run: () => { if (!emulatorUpdate?.working) check(false); } };
           })() satisfies AccountAction] : []),
           { id: "settings", icon: "adjustments", label: t("Emulator settings"), run: () => { setGraphicsFromCard(true); openEmulationGraphics(managedEmulator.id); } },
+
         ]} />}</AnimatePresence>
+      {flow === "manageEmulator" && coreRequest && managedEmulator?.id === coreRequest.id
+        && managedEmulator.executable === coreRequest.executable && emulatorUpdate?.result &&
+        <CoreUpdateConfirmation update={emulatorUpdate.result} close={() => setCoreRequest(undefined)}
+          confirm={() => { setCoreRequest(undefined); coreRequest.apply(); }} />}
       {flow === "removeMusic" && <AccountCard key={flow} role="alertdialog" service={managedFolder?.name}
         title={t("Remove music folder")} intro={t("Your files stay on this PC.")} onClose={closeFlow} actions={[
           { id: "keep", icon: "back", label: t("Keep folder"), run: closeFlow },
@@ -1451,14 +1571,14 @@ export function Settings({ active }: { active: boolean }) {
           { id: "cancel", icon: "back", label: t("Cancel"), run: closeFlow },
           { id: "confirm", icon: "check", label: t("Confirm"), run: () => {
             closeFlow();
-            void setGamingDefault(startupChoice[0] === "gaming");
+            void setStartup(startupChoice[0]);
           } },
         ]} />}
       {keepPopup && flow === "interfaceTrack" && <InterfaceMusicTrackPicker onClose={closeFlow}
         onSelect={(track) => persistInterfaceMusic({ track, start: 0 })} />}
       <AnimatePresence>{flow === "tabs" && <TabManager key="tabs" onClose={closeFlow} />}</AnimatePresence>
       <AnimatePresence>{flow === "cinemaSections" && <CinemaSectionManager key="cinemaSections" onClose={closeFlow} />}</AnimatePresence>
-      {flow === "spotify" && <MusicAccount key={flow} provider={flow} onClose={closeFlow} />}
+      {(flow === "spotify" || flow === "youtubeMusic") && <MusicAccount key={flow} provider={flow} onClose={closeFlow} />}
       {(flow === "spotifyLibrary" || flow === "spotifyPlayback") && <SpotifyProfileAccount
         playback={flow === "spotifyPlayback"} onClose={closeFlow} onLinked={closeFlow} onUnlinked={closeFlow} />}
       {flow === "discord" && <DiscordAccount active={active} onClose={closeFlow} />}
@@ -1478,7 +1598,7 @@ export function Settings({ active }: { active: boolean }) {
       <AnimatePresence>{flow === "emulationFolders" && <EmulationFoldersSettings key="emulation-folders" onClose={closeFlow}
         onSearch={(folder) => { setEmulationSearchFolder(folder); setFlow("emulationFolderSearch"); }} />}</AnimatePresence>
       <AnimatePresence>{(flow === "emulationLibrarySetup" || flow === "emulationFolderSearch" || flow === "emulationAddPlatform" || flow === "emulationOffer") && activeView === "settings" &&
-        <EmulationLibrarySetup key={flow} entry={flow === "emulationOffer" ? "offer" : flow === "emulationAddPlatform" ? "platform" : flow === "emulationFolderSearch" ? "search" : "library"}
+        <EmulationLibrarySetup key={flow} entry={flow === "emulationOffer" ? "offer" : flow === "emulationAddPlatform" ? "platform" : flow === "emulationFolderSearch" ? "search" : hasEmulationLibrary ? "addConsoles" : "library"}
           searchFolder={flow === "emulationFolderSearch" ? emulationSearchFolder : undefined}
           onBack={flow === "emulationFolderSearch" ? () => setFlow("emulationFolders") : undefined}
           onClose={() => { if (flow === "emulationOffer") useStore.setState({ consoleOffer: undefined }); closeFlow(); }} />}</AnimatePresence>
@@ -1494,8 +1614,8 @@ export function Settings({ active }: { active: boolean }) {
       <AnimatePresence>{keepPopup && flow === "emulationGraphics" && (graphicsProfile
         ? <EmulatorNativeSettings key={graphicsProfile} id={graphicsProfile} onClose={() => { if (graphicsFromCard) { setGraphicsFromCard(false); updateFlow("manageEmulator"); } else updateFlow("emulators"); }} />
         : <EmulationGraphicsSettings withoutAudio configure={() => openEmulator("presets")} onClose={closeFlow} />)}</AnimatePresence>
-      {(flow === "steam" || flow === "xbox") && <AccountFlow copy={(flow === "steam" ? steamCopy : xboxCopy)(accounts)}
-        onChange={(next) => { useStore.setState({ accounts: next }); if (next.xboxGamertag) void checkGamePass(true); }} onClose={closeFlow} />}
+      <AnimatePresence>{(flow === "steam" || flow === "xbox") && <AccountFlow key={flow} copy={(flow === "steam" ? steamCopy : xboxCopy)(accounts)}
+        onChange={(next) => { useStore.setState({ accounts: next }); if (next.xboxGamertag) void checkGamePass(true); }} onClose={closeFlow} />}</AnimatePresence>
       {isExternal(flow) && <ExternalStoreLink key={flow} provider={flow} initialStatus={external[flow]}
         onStatus={(status) => setExternal((current) => ({ ...current, [flow]: status }))} onClose={closeFlow} />}
       {flow === "stremio" && <StremioLink onClose={closeFlow} initialLinked={linked} onLinked={() => setLinked(true)}

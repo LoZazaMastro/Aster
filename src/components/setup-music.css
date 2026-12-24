@@ -85,3 +85,7 @@
   .setup-music-choice { transition: none; }
   .setup-music-scan-line::after { animation: none; }
 }
+
+/* A library being read fills the step: Aster among the discs and the bar, as in the search for console games. */
+.setup-music-scan { justify-items: center; align-content: center; }
+.setup-music-scan .setup-emulation-scan { inline-size: 100%; }

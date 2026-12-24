@@ -31,13 +31,27 @@ const ITCH_INSTALLED_LEGACY: &std::ffi::CStr = c"
 pub fn scan_amazon() -> Scan {
     let Some(data) = app_data("LOCALAPPDATA") else { return Scan::default() };
     let path = data.join(r"Amazon Games\Data\Games\Sql\GameInstallInfo.sqlite");
-    sqlite::Database::read_only(&path).map_or_else(Scan::default, amazon_games)
+    database_scan("amazon", &path, amazon_games)
 }
 
 pub fn scan_itch() -> Scan {
     let Some(data) = app_data("APPDATA") else { return Scan::default() };
     let path = data.join(r"itch\db\butler.db");
-    sqlite::Database::read_only(&path).map_or_else(Scan::default, itch_games)
+    database_scan("itch", &path, itch_games)
+}
+
+/// A store whose database is there but cannot be opened or queried keeps its last known games;
+/// a store that is not installed (no database) simply has none.
+fn database_scan(store: &'static str, path: &Path, read: fn(sqlite::Database) -> Option<Scan>) -> Scan {
+    let present = path.is_file();
+    match sqlite::Database::read_only(path).and_then(read) {
+        Some(scan) => scan,
+        None => {
+            let mut out = Scan::default();
+            if present { out.store_unreadable(store, &format!("{} could not be read", path.file_name().unwrap_or_default().to_string_lossy())); }
+            out
+        }
+    }
 }
 
 fn app_data(var: &str) -> Option<PathBuf> {
@@ -118,16 +132,16 @@ fn itch_game(row: sqlite::Row<'_>) -> Option<Game> {
     Some(game)
 }
 
-fn amazon_games(db: sqlite::Database) -> Scan {
-    Scan { games: db.query(AMAZON_INSTALLED, amazon_game).unwrap_or_default(), asset_dirs: Vec::new() }
+fn amazon_games(db: sqlite::Database) -> Option<Scan> {
+    Some(Scan { games: db.query(AMAZON_INSTALLED, amazon_game)?, ..Default::default() })
 }
 
-fn itch_games(db: sqlite::Database) -> Scan {
+fn itch_games(db: sqlite::Database) -> Option<Scan> {
     let mut games = db.query(ITCH_INSTALLED, itch_game)
-        .or_else(|| db.query(ITCH_INSTALLED_LEGACY, itch_game)).unwrap_or_default();
+        .or_else(|| db.query(ITCH_INSTALLED_LEGACY, itch_game))?;
     let mut seen = HashSet::new();
     games.retain(|game| seen.insert(game.id.clone()));
-    Scan { games, asset_dirs: Vec::new() }
+    Some(Scan { games, ..Default::default() })
 }
 
 #[derive(Debug, PartialEq)]
@@ -189,6 +203,30 @@ pub(crate) mod sqlite {
             }
             let name = CString::new(path.to_str()?).ok()?;
             Self::open(&name, READ_ONLY | PRIVATE_CACHE)
+        }
+
+        /// An existing database opened for writing; never creates one.
+        pub fn read_write(path: &Path) -> Option<Self> {
+            const READ_WRITE: c_int = 2;
+            if !path.is_file() {
+                return None;
+            }
+            let name = CString::new(path.to_str()?).ok()?;
+            let db = Self::open(&name, READ_WRITE | PRIVATE_CACHE)?;
+            unsafe { sqlite3_busy_timeout(db.0.as_ptr(), 3000) };
+            Some(db)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn create_fixture(path: &Path, sql: &[&CStr]) -> Self {
+            const READ_WRITE: c_int = 2;
+            const CREATE: c_int = 4;
+            let name = CString::new(path.to_str().unwrap()).unwrap();
+            let db = Self::open(&name, READ_WRITE | CREATE | PRIVATE_CACHE).unwrap();
+            for statement in sql {
+                assert!(db.query(statement, |_| Some(())).is_some());
+            }
+            db
         }
 
         fn open(name: &CStr, flags: c_int) -> Option<Self> {
@@ -290,7 +328,7 @@ mod tests {
             c"CREATE TABLE DbSet(Id TEXT, ProductTitle TEXT, InstallDirectory TEXT, Installed INTEGER)",
             &rows,
         ]);
-        let games = amazon_games(db).games;
+        let games = amazon_games(db).unwrap().games;
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].id, "amazon:amzn1.adg.product.fixture");
         assert!(games[0].installed);
@@ -320,11 +358,28 @@ mod tests {
         assert_eq!(read_cave_state(&db, "14"), Some(CaveState::Absent));
         assert_eq!(read_cave_state(&db, "12 OR 1=1"), None);
         assert_eq!(read_cave_state(&sqlite::Database::memory_fixture(&[]), "12"), None);
-        let games = itch_games(db).games;
+        let games = itch_games(db).unwrap().games;
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].id, "itch:12");
         assert!(matches!(&games[0].launch, Launch::Uri { uri } if uri == "itch://install?game_id=12&launch"));
         assert!(!only_folder_name(r"..\Fixture"));
         assert!(!local_path(r"\\remote\share\Fixture"));
+    }
+
+    #[test]
+    fn a_corrupt_database_keeps_the_store_instead_of_emptying_it() {
+        // A database without the expected table: the query fails, the store is not read.
+        assert!(amazon_games(sqlite::Database::memory_fixture(&[c"CREATE TABLE other(x INTEGER)"])).is_none());
+        let dir = env::temp_dir().join(format!("aster-amazon-corrupt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("GameInstallInfo.sqlite");
+        std::fs::write(&file, b"this is not a database").unwrap();
+        let scan = database_scan("amazon", &file, amazon_games);
+        assert!(scan.games.is_empty());
+        assert_eq!(scan.unreadable, ["amazon"]);
+        // No database at all: the client is not installed, nothing to keep.
+        let missing = database_scan("amazon", &dir.join("missing.sqlite"), amazon_games);
+        assert!(missing.unreadable.is_empty() && missing.games.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

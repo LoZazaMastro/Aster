@@ -21,7 +21,7 @@ function endDesktopHandoffWhenVisible() {
   if (!document.hidden) endDesktopHandoff();
 }
 
-export async function shellPowerAction(action: "shutdown" | "restart" | "desktop" | "fullscreen" | "quit") {
+export async function shellPowerAction(action: "sleep" | "shutdown" | "restart" | "desktop" | "fullscreen" | "quit") {
   if (action !== "desktop" && action !== "fullscreen") {
     await flushSettings();
     if (action === "quit") {

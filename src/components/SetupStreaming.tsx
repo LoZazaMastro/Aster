@@ -21,7 +21,7 @@ export function SetupStreaming({ onBack, onNext }: { onBack: () => void; onNext:
   const nextButton = useRef<HTMLButtonElement>(null);
   const connectButton = useRef<HTMLButtonElement>(null);
   const [dismissHover, setDismissHover] = useState(false);
-  const { ticket, linked, checking, busy, message, waitingOnSite, begin, open } = useStremioPairing({
+  const { ticket, linked, checking, busy, message, expired, waitingOnSite, begin, open } = useStremioPairing({
     active: present, auto: isTauri,
     onLinked: () => {
       const prefs = useStore.getState().settings?.aster;
@@ -97,7 +97,7 @@ export function SetupStreaming({ onBack, onNext }: { onBack: () => void; onNext:
           onFocus={() => setFocus("connect")} onPointerLeave={() => setDismissHover(false)} onClick={connect}>{label}</SetupAction>}
       </div>}
     {waitingOnSite && !message && <p className="setup-extra-status" role="status">{t("Confirm the displayed code on the website.")}</p>}
-    {message && message !== "Request a new code" && <p className="setup-extra-status is-error" role="status">{t(message)}</p>}
+    {message && !expired && <p className="setup-extra-status is-error" role="status">{t(message)}</p>}
     <div className="setup-extra-actions">
       <SetupAction ref={nextButton} focused={current === "next"} onFocus={() => setFocus("next")} onClick={onNext}>{t("Continue")}</SetupAction>
     </div>

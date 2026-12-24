@@ -11,8 +11,10 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
 use crate::{
+    diagnostics::transfers::{self, Step},
     gog_download::{self, Depot, SecureLink},
     gog_manifest::{self as manifest, BuildManifest},
+    failure::{Code, Failure},
     model::Game,
     store::AppState,
 };
@@ -23,22 +25,23 @@ const DEPENDENCY_REPOSITORY: &str = "https://content-system.gog.com/dependencies
 const DEPENDENCY_META: &str = "https://cdn.gog.com/content-system/v2/dependencies/meta";
 const DEPENDENCY_LINK: &str = "https://content-system.gog.com/open_link?generation=2&_version=2&path=/dependencies/store/";
 const DEPENDENCY_KEY: &str = "dependencies";
-const UNAVAILABLE: &str = "GOG is temporarily unavailable. Try again in a moment.";
+pub(crate) const UNAVAILABLE: Failure = Failure::fixed(Code::GogUnavailable, "GOG is temporarily unavailable. Try again in a moment.");
+pub(crate) const SIGN_IN_AGAIN: Failure = Failure::fixed(Code::GogSignInAgain, "Sign in to GOG again in Settings → General → Accounts to install this game");
 const MANIFEST_LIMIT: usize = 64 * 1024 * 1024;
 
-pub(crate) fn http() -> Result<Client, String> {
+pub(crate) fn http() -> Result<Client, Failure> {
     Client::builder().user_agent("Aster/0.1").https_only(true).connect_timeout(Duration::from_secs(20))
-        .build().map_err(|_| UNAVAILABLE.into())
+        .build().map_err(|_| UNAVAILABLE)
 }
 
 fn numeric(id: &str) -> bool { !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()) }
 
-fn unavailable(stage: &str, reason: &str) -> String {
-    crate::log::warn(&format!("GOG {stage}: {reason}"));
-    UNAVAILABLE.into()
+fn unavailable(stage: &str, reason: &str) -> Failure {
+    crate::failure::warn(Code::GogUnavailable, &format!("GOG {stage}: {reason}"));
+    UNAVAILABLE
 }
 
-async fn bytes(request: reqwest::RequestBuilder, stage: &str) -> Result<Vec<u8>, String> {
+async fn bytes(request: reqwest::RequestBuilder, stage: &str) -> Result<Vec<u8>, Failure> {
     let request = request.timeout(Duration::from_secs(90));
     let retry = request.try_clone();
     let result = request.send().await;
@@ -62,12 +65,14 @@ async fn bytes(request: reqwest::RequestBuilder, stage: &str) -> Result<Vec<u8>,
     match status {
         200..=299 => {}
         401 | 403 => {
-            unavailable(stage, &format!("HTTP {status}"));
-            return Err("Sign in to GOG again in Settings → General → Accounts to install this game".into());
+            crate::failure::warn(Code::GogSignInAgain, &format!("GOG {stage}: HTTP {status}"));
+            // The next attempt asks GOG for a new token instead of the refused one.
+            crate::external_stores::gog_forget_access();
+            return Err(SIGN_IN_AGAIN);
         }
         404 => {
-            unavailable(stage, "HTTP 404");
-            return Err("GOG has no Windows download for this game".into());
+            crate::failure::warn(Code::GogNoDownload, &format!("GOG {stage}: HTTP 404"));
+            return Err(Failure::fixed(Code::GogNoDownload, "GOG has no Windows download for this game"));
         }
         _ => return Err(unavailable(stage, &format!("HTTP {status}"))),
     }
@@ -79,11 +84,11 @@ async fn bytes(request: reqwest::RequestBuilder, stage: &str) -> Result<Vec<u8>,
     Ok(data)
 }
 
-async fn get_json(request: reqwest::RequestBuilder, stage: &str) -> Result<Value, String> {
+async fn get_json(request: reqwest::RequestBuilder, stage: &str) -> Result<Value, Failure> {
     serde_json::from_slice(&bytes(request, stage).await?).map_err(|_| unavailable(stage, "invalid JSON"))
 }
 
-async fn build_list(http: &Client, token: Option<&str>, id: &str) -> Result<Value, String> {
+async fn build_list(http: &Client, token: Option<&str>, id: &str) -> Result<Value, Failure> {
     if !numeric(id) { return Err(UNAVAILABLE.into()); }
     let mut request = http.get(format!("{CONTENT}/{id}/os/windows/builds")).query(&[("generation", "2")]);
     if let Some(token) = token { request = request.bearer_auth(token); }
@@ -96,13 +101,13 @@ pub(crate) async fn latest_build_id(id: &str) -> Result<String, String> {
 }
 
 /// The newest installable build of a game: its manifest and where its depot manifests are.
-async fn build(http: &Client, token: Option<&str>, id: &str) -> Result<(BuildManifest, String, String), String> {
+async fn build(http: &Client, token: Option<&str>, id: &str) -> Result<(BuildManifest, String, String), Failure> {
     let builds = build_list(http, token, id).await?;
     let latest = manifest::installable_build(&builds).map_err(|e| e.to_string())?;
     build_manifest(http, id, &latest).await
 }
 
-async fn build_manifest(http: &Client, product: &str, selected: &manifest::Build) -> Result<(BuildManifest, String, String), String> {
+async fn build_manifest(http: &Client, product: &str, selected: &manifest::Build) -> Result<(BuildManifest, String, String), Failure> {
     let (link, root) = if let Some(root) = manifest::meta_root(&selected.link) {
         (selected.link.clone(), root)
     } else {
@@ -154,7 +159,62 @@ pub(crate) async fn options(state: &AppState, g: &Game, existing: Option<&str>, 
     Ok(install_languages(&m, &owned, runtime_bytes, existing, preferred))
 }
 
-async fn owned(http: &Client, token: &str) -> Result<HashSet<String>, String> {
+/// The languages an installed game can switch to: the base game's language depots in the newest
+/// build, the same list the install dialog offers.
+pub(crate) async fn installed_languages(state: &AppState, g: &Game) -> Result<Vec<String>, Failure> {
+    let token = crate::external_stores::gog_account(state).await?;
+    let (m, _, _) = build(&http()?, Some(&token), &g.source_id).await?;
+    Ok(m.languages(&|_| false))
+}
+
+const PRODUCTS: &str = "https://api.gog.com/products";
+
+/// One DLC of a GOG game, as the game's details list it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Dlc {
+    pub id: String,
+    pub title: String,
+    pub owned: bool,
+    pub installed: bool,
+    /// Its page on GOG, where it can be bought.
+    pub store_url: Option<String>,
+}
+
+fn gog_page(value: Option<&str>) -> Option<String> {
+    let url = reqwest::Url::parse(value?).ok()?;
+    (url.scheme() == "https" && matches!(url.host_str(), Some("www.gog.com" | "gog.com"))).then(|| url.to_string())
+}
+
+/// The DLC GOG lists for a game (the product API Minigalaxy reads, `expand=expanded_dlcs`), with
+/// which ones the account owns and which ones the installed copy holds. Older installs didn't
+/// record their DLC: the `goggame-<id>.info` file each DLC brings says it is there.
+pub(crate) async fn dlcs(state: &AppState, g: &Game, dir: &Path, row: &Value, locale: &str) -> Result<Vec<Dlc>, Failure> {
+    if !numeric(&g.source_id) { return Err(UNAVAILABLE.into()); }
+    let http = http()?;
+    let locale = if locale.len() <= 16 && locale.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { locale } else { "en-US" };
+    let info = get_json(http.get(format!("{PRODUCTS}/{}", g.source_id))
+        .query(&[("expand", "expanded_dlcs"), ("locale", locale)]), "dlc-list").await?;
+    let list = info.get("expanded_dlcs").and_then(Value::as_array).cloned().unwrap_or_default();
+    if list.is_empty() { return Ok(Vec::new()); }
+    let token = crate::external_stores::gog_account(state).await?;
+    let owned = owned(&http, &token).await?;
+    let recorded: Option<HashSet<String>> = row.get("dlcs").and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    Ok(list.iter().filter_map(|dlc| {
+        let id = dlc.get("id").and_then(|id| id.as_u64().map(|n| n.to_string()).or_else(|| id.as_str().map(str::to_owned)))
+            .filter(|id| numeric(id))?;
+        let title = dlc.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())?.to_owned();
+        let installed = match &recorded {
+            Some(ids) => ids.contains(&id),
+            None => ordinary_file(&dir.join(format!("goggame-{id}.info"))),
+        };
+        let store_url = gog_page(dlc.pointer("/links/product_card").and_then(Value::as_str));
+        Some(Dlc { owned: owned.contains(&id), installed, store_url, id, title })
+    }).collect())
+}
+
+async fn owned(http: &Client, token: &str) -> Result<HashSet<String>, Failure> {
     let response = get_json(http.get(OWNED).bearer_auth(token), "ownership").await?;
     let games = response.get("owned").and_then(Value::as_array).ok_or(UNAVAILABLE)?;
     games.iter().map(|value| value.as_u64().map(|id| id.to_string())
@@ -162,7 +222,7 @@ async fn owned(http: &Client, token: &str) -> Result<HashSet<String>, String> {
         .ok_or_else(|| UNAVAILABLE.to_owned())).collect()
 }
 
-async fn read_depots(http: &Client, root: &str, chosen: Vec<&manifest::Depot>) -> Result<Vec<Depot>, String> {
+async fn read_depots(http: &Client, root: &str, chosen: Vec<&manifest::Depot>) -> Result<Vec<Depot>, Failure> {
     let mut depots = Vec::new();
     for depot in chosen {
         let path = manifest::galaxy_path(&depot.manifest).ok_or(UNAVAILABLE)?;
@@ -192,7 +252,7 @@ fn dependency_repository_url(value: &str) -> Option<reqwest::Url> {
 }
 
 // GOG separates file-only game runtimes from redistributables that Galaxy executes.
-async fn game_local_dependencies(http: &Client, ids: &[String]) -> Result<Vec<(String, u64)>, String> {
+async fn game_local_dependencies(http: &Client, ids: &[String]) -> Result<Vec<(String, u64)>, Failure> {
     if ids.is_empty() { return Ok(Vec::new()); }
     let repository = get_json(http.get(DEPENDENCY_REPOSITORY), "dependency-repository").await?;
     let url = repository.get("repository_manifest").and_then(Value::as_str)
@@ -218,10 +278,83 @@ async fn game_local_dependencies(http: &Client, ids: &[String]) -> Result<Vec<(S
     Ok(selected)
 }
 
-async fn read_dependency_depots(http: &Client, selected: &[(String, u64)], cancel: &AtomicBool) -> Result<Vec<Depot>, String> {
+/// GOG keeps two kinds of dependency: files that go into the game's folder (above), and setup programs that
+/// Galaxy runs once on the PC (Visual C++, DirectX, .NET…). The second kind was left out, so a game could
+/// fail to start on a PC that never had them. They are fetched into Aster's own folder and run with the
+/// arguments GOG's list gives, as Heroic does (gog/setup.ts): each one once per PC, after the game's files
+/// are in, and never failing the install. Windows asks for an administrator when the program needs one.
+#[cfg(windows)]
+async fn run_redistributables(data: std::path::PathBuf, id: String, dependencies: Vec<String>) {
+    if dependencies.is_empty() { return; }
+    if let Err(error) = redistributables(&data, &id, &dependencies).await {
+        crate::log::warn(&format!("install {id}: GOG's setup programs were not all run: {error}"));
+    }
+}
+
+#[cfg(windows)]
+async fn redistributables(data: &Path, id: &str, dependencies: &[String]) -> Result<(), Failure> {
+    let client = http()?;
+    let http = &client;
+    let repository = get_json(http.get(DEPENDENCY_REPOSITORY), "dependency-repository").await?;
+    let url = repository.get("repository_manifest").and_then(Value::as_str)
+        .and_then(dependency_repository_url).ok_or(UNAVAILABLE)?;
+    let raw = bytes(http.get(url), "dependency-manifest").await?;
+    let repository = manifest::manifest_json(&raw).map_err(|error| error.to_string())?;
+    let listed = repository.get("depots").and_then(Value::as_array).ok_or(UNAVAILABLE)?;
+    let stage = data.join("gog-games").join("redist");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut seen = HashSet::new();
+    for dependency in dependencies {
+        if !seen.insert(dependency) { continue; }
+        let Some(depot) = listed.iter().find(|depot| depot.get("dependencyId").and_then(Value::as_str) == Some(dependency.as_str())) else { continue };
+        let program = depot.pointer("/executable/path").and_then(Value::as_str).unwrap_or_default();
+        if program.is_empty() { continue; }
+        let Some(depot_path) = depot.get("manifest").and_then(Value::as_str).and_then(manifest::galaxy_path) else { continue };
+        // Once per PC for each version GOG publishes.
+        let mark = stage.join(format!("{}.done", depot_path.replace(['/', '\\'], "-")));
+        if mark.is_file() { continue; }
+        let raw = bytes(http.get(format!("{DEPENDENCY_META}/{depot_path}")), "dependency-depot").await?;
+        let files = manifest::parse_depot(&manifest::manifest_json(&raw).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+        // Only plain, hashed files under GOG's own «__redist» folder are taken.
+        if files.items.is_empty() || files.items.iter().any(|item| {
+            item.kind == manifest::Kind::Link || !item.path.first().is_some_and(|part| part.eq_ignore_ascii_case("__redist"))
+                || (item.kind == manifest::Kind::File && item.sha256.is_none())
+        }) { continue; }
+        let depots = vec![Depot { product: DEPENDENCY_KEY.into(), files }];
+        std::fs::create_dir_all(&stage).map_err(|_| UNAVAILABLE)?;
+        if validate_depot_paths(&stage, &[], &depots).is_err() { continue; }
+        let names: Vec<String> = payload_files(&depots).map(|item| item.name()).collect();
+        let secure_link: SecureLink<'_> = Arc::new(move |product: String| {
+            Box::pin(async move {
+                if product == DEPENDENCY_KEY { dependency_links(http).await } else { Err(UNAVAILABLE.to_owned()) }
+            })
+        });
+        let mut forward = |_: gog_download::Progress| {};
+        gog_download::install(http, &depots, secure_link, &stage, &cancel, &mut forward).await?;
+        let Some(exe) = crate::store_game_operations::checked_exe(&stage, &program.replace('/', "\\")) else { continue };
+        let arguments = depot.pointer("/executable/arguments").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let outcome = tauri::async_runtime::spawn_blocking(move || crate::uninstall::run_installer(&exe, &arguments, Duration::from_secs(900))).await;
+        match outcome {
+            Ok(Ok(code)) => {
+                crate::log::info(&format!("install {id}: GOG's {dependency} was run after the install (exit {code:?})"));
+                if code.is_some() {
+                    let _ = std::fs::write(&mark, b"");
+                    // The setup program is not needed again on this PC.
+                    for name in &names { let _ = std::fs::remove_file(stage.join(name)); }
+                }
+            }
+            Ok(Err(error)) => crate::log::warn(&format!("install {id}: GOG's {dependency} was not run: {error}")),
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
+async fn read_dependency_depots(http: &Client, selected: &[(String, u64)], cancel: &AtomicBool) -> Result<Vec<Depot>, Failure> {
     let mut depots = Vec::new();
     for (path, _) in selected {
-        if cancel.load(std::sync::atomic::Ordering::Acquire) { return Err("canceled".into()); }
+        if cancel.load(std::sync::atomic::Ordering::Acquire) { return Err(Failure::canceled()); }
         let raw = bytes(http.get(format!("{DEPENDENCY_META}/{path}")), "dependency-depot").await?;
         let files = manifest::parse_depot(&manifest::manifest_json(&raw).map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())?;
@@ -237,7 +370,7 @@ async fn read_dependency_depots(http: &Client, selected: &[(String, u64)], cance
     Ok(depots)
 }
 
-fn validate_depot_paths(dir: &Path, game: &[Depot], dependencies: &[Depot]) -> Result<(), String> {
+fn validate_depot_paths(dir: &Path, game: &[Depot], dependencies: &[Depot]) -> Result<(), Failure> {
     let mut files = HashSet::new();
     let mut folders = HashSet::new();
     for (group, strict) in [(game, false), (dependencies, true)] {
@@ -266,7 +399,7 @@ fn validate_depot_paths(dir: &Path, game: &[Depot], dependencies: &[Depot]) -> R
     Ok(())
 }
 
-async fn dependency_links(http: &Client) -> Result<Value, String> {
+async fn dependency_links(http: &Client) -> Result<Value, Failure> {
     let mut links = get_json(http.get(DEPENDENCY_LINK), "dependency-link").await?;
     let urls = links.get_mut("urls").and_then(Value::as_array_mut).ok_or(UNAVAILABLE)?;
     urls.retain_mut(|entry| {
@@ -518,9 +651,7 @@ fn select_support_configs(depots: &[Depot], needed: &[String], files: &[String],
 /// Earlier Aster releases kept the build ID but did not store their file inventory.
 /// Admit only files still matching that exact build’s authoritative manifest hashes.
 pub(crate) async fn recover_inventory(app: &AppHandle, g: &Game, dir: &Path, row: &Value,
-    cancel: &AtomicBool) -> Result<(), String> {
-    use std::{fs, io::{BufReader, Read}, sync::atomic::Ordering};
-
+    cancel: &Arc<AtomicBool>) -> Result<(), Failure> {
     let current_id = row.get("build_id").and_then(Value::as_str).ok_or(UNAVAILABLE)?;
     let token = crate::external_stores::gog_account(&app.state::<AppState>()).await?;
     let http = http()?;
@@ -535,9 +666,20 @@ pub(crate) async fn recover_inventory(app: &AppHandle, g: &Game, dir: &Path, row
     let dependencies = read_dependency_depots(&http, &selected, cancel).await?;
     validate_depot_paths(dir, &depots, &dependencies)?;
     depots.extend(dependencies);
+    let path = dir.to_owned();
+    let stopped = Arc::clone(cancel);
+    let files = tokio::task::spawn_blocking(move || verified_payload_files(&path, &depots, &stopped))
+        .await.map_err(|_| UNAVAILABLE)??;
+    crate::store_game_operations::record_inventory(dir, files, cancel).await
+}
+
+fn verified_payload_files(dir: &Path, depots: &[Depot], cancel: &AtomicBool) -> Result<Vec<String>, Failure> {
+    use std::{fs, io::{BufReader, Read}, sync::atomic::Ordering};
+
     let mut files = Vec::new();
     let mut buffer = vec![0; 256 * 1024];
-    for item in payload_files(&depots) {
+    for item in payload_files(depots) {
+        if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
         if item.md5.is_none() && item.sha256.is_none() { continue; }
         let path = item.path.iter().fold(dir.to_owned(), |path, part| path.join(part));
         if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == item.size()) { continue; }
@@ -545,7 +687,7 @@ pub(crate) async fn recover_inventory(app: &AppHandle, g: &Game, dir: &Path, row
         let mut md5 = item.md5.as_ref().map(|_| manifest::Md5::new());
         let mut sha256 = item.sha256.as_ref().map(|_| Sha256::new());
         loop {
-            if cancel.load(Ordering::Acquire) { return Err("canceled".into()); }
+            if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
             let amount = file.read(&mut buffer).map_err(|_| UNAVAILABLE)?;
             if amount == 0 { break; }
             if let Some(hash) = &mut md5 { hash.update(&buffer[..amount]); }
@@ -557,31 +699,102 @@ pub(crate) async fn recover_inventory(app: &AppHandle, g: &Game, dir: &Path, row
         if md5_matches && sha256_matches { files.push(item.name()); }
     }
     if files.is_empty() { return Err("Aster could not verify the previously installed GOG build".into()); }
-    crate::store_game_operations::record_inventory(dir, &files, cancel)
+    Ok(files)
+}
+
+/// The depots with only the game files named in `wanted` (lower-case paths, forward slashes):
+/// what a repair downloads. A depot's small-files container stays whole, its files are cut from it.
+fn depots_of(depots: Vec<Depot>, wanted: &HashSet<String>) -> Vec<Depot> {
+    depots.into_iter().filter_map(|mut depot| {
+        depot.files.items.retain(|item| item.kind == manifest::Kind::File && !item.support
+            && wanted.contains(&item.name().to_lowercase()));
+        (!depot.files.items.is_empty()).then_some(depot)
+    }).collect()
+}
+
+/// Downloads into `stage` the files of the installed build named in `wanted` (lower-case paths,
+/// forward slashes), for a repair; returns the names written. The build is the one the registry
+/// row names, as long as GOG still lists it: a file of another build is never fetched. The
+/// installed game is not read or written here.
+pub(crate) async fn fetch_installed_files(app: &AppHandle, g: &Game, row: &Value, stage: &Path,
+    wanted: &HashSet<String>, cancel: &Arc<AtomicBool>,
+    report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Vec<String>, Failure> {
+    let installed = row.get("build_id").and_then(Value::as_str).ok_or(UNAVAILABLE)?;
+    let state = app.state::<AppState>();
+    let state: &AppState = &state;
+    let token = crate::external_stores::gog_account(state).await?;
+    let client = http()?;
+    let http = &client;
+    let builds = build_list(http, Some(&token), &g.source_id).await?;
+    let selected = manifest::builds(&builds).into_iter().find(|build| build.generation == 2 && build.id == installed)
+        .ok_or(UNAVAILABLE)?;
+    let (m, root, _) = build_manifest(http, &g.source_id, &selected).await?;
+    let owned = owned(http, &token).await?;
+    let language = row.get("language").and_then(Value::as_str);
+    let mut depots = read_depots(http, &root, m.depots_for(language, &|id| owned.contains(id))).await?;
+    let selected = game_local_dependencies(http, &m.dependencies).await?;
+    let dependencies = read_dependency_depots(http, &selected, cancel).await?;
+    validate_depot_paths(stage, &depots, &dependencies)?;
+    depots.extend(dependencies);
+    let depots = depots_of(depots, wanted);
+    let names: Vec<String> = payload_files(&depots).map(|item| item.name()).collect();
+    if names.is_empty() { return Ok(names); }
+    let _space = crate::store_game_operations::disk_space::ensure_space(stage, payload_files(&depots).map(|item| item.size()).sum()).await?;
+    // Asked for with a fresh token each time, as an install does.
+    let secure_link: SecureLink<'_> = Arc::new(move |product: String| {
+        Box::pin(async move {
+            if product == DEPENDENCY_KEY { return dependency_links(http).await; }
+            if !numeric(&product) { return Err(UNAVAILABLE.to_owned()); }
+            let token = crate::external_stores::gog_account(state).await?;
+            get_json(http.get(format!("{CONTENT}/{product}/secure_link"))
+                .query(&[("generation", "2"), ("_version", "2"), ("path", "/")]).bearer_auth(token), "secure-link").await
+        })
+    });
+    let mut forward = |p: gog_download::Progress| report(p.percent().min(99.0), p.downloaded, p.total);
+    gog_download::install(http, &depots, secure_link, stage, cancel, &mut forward).await?;
+    Ok(names)
 }
 
 /// Downloads and assembles the game in `dir`; returns its row for the install registry.
-pub(crate) async fn install(app: &AppHandle, g: &Game, dir: &Path, language: Option<&str>, cancel: &AtomicBool,
-    report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, String> {
-    install_version(app, g, dir, language, None, cancel, report).await
+pub(crate) async fn install(app: &AppHandle, g: &Game, dir: &Path, language: Option<&str>, cancel: &Arc<AtomicBool>,
+    report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, Failure> {
+    install_version(app, g, dir, language, None, None, cancel, report).await
 }
 
+/// `installed` is the copy an update starts from: its folder and its registry row.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn install_version(app: &AppHandle, g: &Game, dir: &Path, language: Option<&str>, expected: Option<&str>,
-    cancel: &AtomicBool, report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, String> {
-    install_current(&app.state::<AppState>(), g, dir, language, expected, cancel, report).await
+    installed: Option<(&Path, &Value)>, cancel: &Arc<AtomicBool>, report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, Failure> {
+    install_from(&app.state::<AppState>(), g, dir, language, expected, installed, cancel, report).await
 }
 
+#[cfg(all(test, windows))]
 pub(super) async fn install_current(state: &AppState, g: &Game, dir: &Path, language: Option<&str>, expected: Option<&str>,
-    cancel: &AtomicBool, report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, String> {
+    cancel: &Arc<AtomicBool>, report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, Failure> {
+    install_from(state, g, dir, language, expected, None, cancel, report).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn install_from(state: &AppState, g: &Game, dir: &Path, language: Option<&str>, expected: Option<&str>,
+    installed: Option<(&Path, &Value)>, cancel: &Arc<AtomicBool>, report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, Failure> {
     let token = crate::external_stores::gog_account(state).await?;
     let http = http()?;
+    transfers::step(&g.id, Step::Manifest);
     let selected = build(&http, Some(&token), &g.source_id).await?;
     if expected.is_some_and(|build_id| build_id != selected.0.build_id) {
         return Err("The available update changed. Check for updates again.".into());
     }
-    let ownership = owned(&http, &token).await;
-    let owned = if expected.is_some() { ownership? } else { ownership.unwrap_or_default() };
-    install_selected(state, &http, selected, &owned, g, dir, language, cancel, report).await
+    transfers::step(&g.id, Step::Catalog);
+    let mut ownership = owned(&http, &token).await;
+    // One more try: without this list the game installs without the DLC the player owns.
+    if ownership.is_err() && !cancel.load(std::sync::atomic::Ordering::Acquire) { ownership = owned(&http, &token).await; }
+    let owned = if expected.is_some() { ownership? } else {
+        ownership.unwrap_or_else(|_| {
+            crate::log::warn("GOG install: owned DLC list unavailable, installing the base game only");
+            HashSet::new()
+        })
+    };
+    install_selected(state, &http, selected, &owned, g, dir, language, installed, cancel, report).await
 }
 
 #[cfg(all(test, windows))]
@@ -592,8 +805,8 @@ pub(crate) const JILL_NEW_BUILD: &str = "52095484978836882";
 pub(crate) const JILL_PRODUCT: &str = "1129701343";
 
 #[cfg(all(test, windows))]
-pub(crate) async fn install_jill_probe_baseline(state: &AppState, g: &Game, dir: &Path, cancel: &AtomicBool,
-    report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, String> {
+pub(crate) async fn install_jill_probe_baseline(state: &AppState, g: &Game, dir: &Path, cancel: &Arc<AtomicBool>,
+    report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, Failure> {
     if g.source != "gog" || g.source_id != JILL_PRODUCT { return Err("qa-unexpected-product".into()); }
     let token = crate::external_stores::gog_account(state).await?;
     let http = http()?;
@@ -606,31 +819,44 @@ pub(crate) async fn install_jill_probe_baseline(state: &AppState, g: &Game, dir:
         .find(|build| build.generation == 2 && build.id == JILL_OLD_BUILD)
         .ok_or("qa-baseline-build-missing")?;
     let selected = build_manifest(&http, JILL_PRODUCT, &previous).await?;
-    install_selected(state, &http, selected, &owned, g, dir, Some("en-US"), cancel, report).await
+    install_selected(state, &http, selected, &owned, g, dir, Some("en-US"), None, cancel, report).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn install_selected(state: &AppState, http: &Client, selected: (BuildManifest, String, String),
-    owned: &HashSet<String>, g: &Game, dir: &Path, language: Option<&str>, cancel: &AtomicBool,
-    report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, String> {
+    owned: &HashSet<String>, g: &Game, dir: &Path, language: Option<&str>, installed: Option<(&Path, &Value)>, cancel: &Arc<AtomicBool>,
+    report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, Failure> {
     let (m, root, version) = selected;
     let languages = m.languages(&|p| owned.contains(p));
     let selected = manifest::pick_language(&languages, language, language.unwrap_or("en"));
-    if dir.join(gog_download::JOURNAL).is_file() && language.is_some_and(|previous|
+    // An update's stage starts from the installed files and their journal: there the language
+    // is only a preference, as it always was for updates.
+    if dir.join(gog_download::JOURNAL).is_file() && !crate::store_game_operations::is_update_stage(dir) && language.is_some_and(|previous|
         selected.as_deref().is_none_or(|selected| !previous.eq_ignore_ascii_case(selected))) {
         return Err("The language of this download is no longer available. Cancel the download and start again.".into());
     }
     let language = selected;
     let chosen = m.depots_for(language.as_deref(), &|p: &str| owned.contains(p));
-    if chosen.is_empty() { return Err("GOG has no Windows download for this game".into()); }
+    if chosen.is_empty() { return Err(Failure::fixed(Code::GogNoDownload, "GOG has no Windows download for this game")); }
+    // The DLC whose files this install holds, for the DLC list in the game's details.
+    let mut dlcs: Vec<String> = chosen.iter().map(|depot| depot.product_id.clone())
+        .filter(|product| *product != m.base_product_id).collect();
+    dlcs.sort();
+    dlcs.dedup();
     let (disk, _) = m.size_for(language.as_deref(), &|p: &str| owned.contains(p));
+    transfers::step(&g.id, Step::Depots);
     let selected = game_local_dependencies(http, &m.dependencies).await?;
     let disk = selected.iter().fold(disk, |size, (_, extra)| size.saturating_add(*extra));
-    crate::store_game_operations::ensure_space(dir, disk)?;
-
     let mut depots = read_depots(http, &root, chosen).await?;
     let dependencies = read_dependency_depots(http, &selected, cancel).await?;
     validate_depot_paths(dir, &depots, &dependencies)?;
     depots.extend(dependencies);
+    // What the folder already has is checked first, and what isn't this build's leaves it: the
+    // space count then credits only files that stay, so an update is asked for room for what
+    // changes and never for less than it will write. Only file lists were fetched so far.
+    let planned = gog_download::check_existing(&depots, dir, cancel).await?;
+    transfers::step(&g.id, Step::Space);
+    let _space = crate::store_game_operations::disk_space::ensure_space(dir, disk).await?;
     let mut files: Vec<_> = payload_files(&depots).map(|item| item.name()).collect();
 
     // Secure links are asked for with a fresh token each time: a long download outlives one.
@@ -648,12 +874,30 @@ async fn install_selected(state: &AppState, http: &Client, selected: (BuildManif
         report(p.percent().min(99.0), p.downloaded, p.total);
         payload_progress = p;
     };
-    gog_download::install(http, &depots, secure_link.clone(), dir, cancel, &mut forward).await?;
+    transfers::step(&g.id, Step::Payload);
+    gog_download::install_checked(http, &depots, secure_link.clone(), dir, Some(planned), installed.map(|(folder, _)| folder), cancel, &mut forward).await?;
+    // The setup programs Galaxy would run for this game: beside the install, never part of its outcome.
+    #[cfg(windows)]
+    if installed.is_none() {
+        tauri::async_runtime::spawn(run_redistributables(state.dir().to_path_buf(), g.id.clone(), m.dependencies.clone()));
+    }
 
     let info = std::fs::read_to_string(dir.join(format!("goggame-{}.info", m.base_product_id))).unwrap_or_default();
-    let task = manifest::play_task(&info).ok_or("The download finished but the game's program wasn't found")?;
-    crate::store_game_operations::checked_exe(dir, &task.path)
-        .ok_or("The download finished but the game's program wasn't found")?;
+    // The play task GOG ships, or the program the player picked after a download without one.
+    let program = |path: &str| crate::store_game_operations::checked_exe(dir, path).is_some();
+    let task = manifest::play_task(&info).filter(|task| program(&task.path)).or_else(|| {
+        // An update keeps the program the installed copy starts with, when the new build still has it.
+        let kept = installed.and_then(|(_, row)| row["executable"].as_str()).map(str::to_owned);
+        let picked = crate::store_game_operations::chosen_program(state.dir(), &g.id).or(kept).filter(|path| program(path))?;
+        Some(manifest::PlayTask { path: picked, arguments: String::new(), working_dir: String::new() })
+    });
+    let Some(task) = task else {
+        // Everything is downloaded and verified: list it again, so the next try checks the
+        // files instead of fetching them, and leave them where they are.
+        gog_download::remember_finished(dir, &files);
+        crate::failure::warn(Code::StoreProgramMissing, &format!("install {}: goggame-{}.info names no program the download has", g.id, m.base_product_id));
+        return Err(crate::store_game_operations::PROGRAM_MISSING);
+    };
     let needed = dosbox_config_paths(&task.path, &task.working_dir, &task.arguments)?;
     let scummvm = scummvm_config_paths(&task.path, &task.working_dir, &task.arguments)?;
     let mut configured = support_configs(&depots, &needed, &files)?;
@@ -664,6 +908,7 @@ async fn install_selected(state: &AppState, http: &Client, selected: (BuildManif
     }
     let mut total_progress = payload_progress;
     if !configured.is_empty() {
+        transfers::step(&g.id, Step::Support);
         validate_depot_paths(dir, &depots, &configured)?;
         let mut forward = |p: gog_download::Progress| {
             let all = gog_download::Progress {
@@ -678,8 +923,9 @@ async fn install_selected(state: &AppState, http: &Client, selected: (BuildManif
     }
     if missing_config(dir, &needed) { return Err(MISSING_CONFIG.into()); }
     let generated_config = ensure_scummvm_config(dir, &scummvm, &m.base_product_id, language.as_deref())?;
-    crate::store_game_operations::record_inventory(dir, &files, cancel)?;
     report(100.0, total_progress.downloaded, total_progress.total);
+    transfers::step(&g.id, Step::Inventory);
+    crate::store_game_operations::record_inventory(dir, files, cancel).await?;
     let title = m.products.iter().find(|(id, _)| *id == m.base_product_id).map(|(_, name)| name.as_str())
         .filter(|name| !name.is_empty()).unwrap_or(&g.name);
     Ok(json!({
@@ -687,6 +933,7 @@ async fn install_selected(state: &AppState, http: &Client, selected: (BuildManif
         "install_path": dir.to_string_lossy(), "executable": task.path.replace('\\', "/"),
         "arguments": task.arguments, "working_dir": task.working_dir.replace('\\', "/"),
         "language": language, "install_size": disk, "platform": "windows", "generated_config": generated_config,
+        "dlcs": dlcs,
     }))
 }
 
@@ -715,6 +962,29 @@ pub(crate) fn launch(dir: &Path, exe: &Path, row: &Value, extra: &[std::ffi::OsS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repair_downloads_only_the_named_game_files() {
+        let item = |path: &str, kind: manifest::Kind, support: bool| manifest::Item {
+            path: path.split('/').map(str::to_owned).collect(), kind, chunks: vec![], md5: None, sha256: None, support, sfc: None,
+        };
+        let small = manifest::Chunk { md5: "a".repeat(32), size: 4, compressed_md5: "b".repeat(32), compressed_size: 3 };
+        let depots = vec![
+            Depot { product: "1".into(), files: manifest::DepotManifest { small_files: vec![small.clone()], items: vec![
+                item("Game.exe", manifest::Kind::File, false), item("Data", manifest::Kind::Directory, false),
+                item("Data/Level.pak", manifest::Kind::File, false), item("Data/Other.pak", manifest::Kind::File, false),
+                item("setup.ini", manifest::Kind::File, true),
+            ] } },
+            Depot { product: "2".into(), files: manifest::DepotManifest { small_files: vec![], items: vec![item("Extra.pak", manifest::Kind::File, false)] } },
+        ];
+        let wanted = HashSet::from(["game.exe", "data", "data/level.pak", "setup.ini", "missing.pak"].map(str::to_owned));
+        let part = depots_of(depots, &wanted);
+        assert_eq!(part.len(), 1, "a depot with nothing to fetch is left out");
+        assert_eq!(part[0].product, "1");
+        assert_eq!(part[0].files.small_files, [small]);
+        assert_eq!(payload_files(&part).map(|item| item.name()).collect::<Vec<_>>(), ["Game.exe", "Data/Level.pak"]);
+        assert_eq!(part[0].files.items.len(), 2, "no folder and no installer file");
+    }
 
     #[test]
     fn runtime_repository_accepts_only_the_official_cdn_and_exact_digest_path() {

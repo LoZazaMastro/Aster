@@ -1,95 +1,26 @@
-//! A temporary system power request, backed by fresh Steam download bytes.
-use std::collections::HashMap;
-use std::fs;
+//! Hold one system request while the main WebView reports active downloads.
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use sysinfo::System;
+use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-use windows_sys::Win32::System::Power::{PowerClearRequest, PowerCreateRequest, PowerRequestSystemRequired, PowerSetRequest};
+use windows_sys::Win32::System::Power::{
+    PowerClearRequest, PowerCreateRequest, PowerRequestSystemRequired, PowerSetRequest,
+};
 use windows_sys::Win32::System::Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT};
 
-use crate::library::steam::{self, Manifest};
-use crate::steam_install::steam_running;
 use crate::store::AppState;
 
-const POLL: Duration = Duration::from_secs(3);
-const STALE_AFTER: Duration = Duration::from_secs(12);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Bytes {
-    downloaded: u64,
-    total: u64,
-}
-
-impl Bytes {
-    fn from_manifest(manifest: Manifest) -> Option<Self> {
-        let downloaded = manifest.downloaded?;
-        let total = manifest.to_download;
-        (manifest.transfer_phase() == Some("downloading") && downloaded < total)
-            .then_some(Self { downloaded, total })
-    }
-}
-
-struct Observation {
-    bytes: Bytes,
-    advanced_at: Option<Instant>,
-}
-
-#[derive(Default)]
-struct TransferActivity(HashMap<PathBuf, Observation>);
-
-impl TransferActivity {
-    fn observe(&mut self, at: Instant, samples: impl Iterator<Item = (PathBuf, Bytes)>) -> Option<Instant> {
-        let previous = std::mem::take(&mut self.0);
-        let mut latest_deadline = None;
-        for (path, bytes) in samples {
-            let advanced_at = previous.get(&path).and_then(|old| {
-                if old.bytes.total != bytes.total || old.bytes.downloaded > bytes.downloaded { return None; }
-                if old.bytes.downloaded < bytes.downloaded { Some(at) } else { old.advanced_at }
-            });
-            self.0.insert(path, Observation { bytes, advanced_at });
-            if let Some(deadline) = advanced_at.map(|time| time + STALE_AFTER).filter(|time| *time > at) {
-                latest_deadline = latest_deadline.max(Some(deadline));
-            }
-        }
-        latest_deadline
-    }
-}
-
-struct ManifestSample {
-    stamp: Option<(SystemTime, u64)>,
-    bytes: Option<Bytes>,
-}
-
-#[derive(Default)]
-struct SteamManifests(HashMap<PathBuf, ManifestSample>);
-
-impl SteamManifests {
-    fn sample(&mut self) -> Vec<(PathBuf, Bytes)> {
-        let previous = std::mem::take(&mut self.0);
-        steam::app_manifest_locations().into_iter().filter_map(|(_, path)| {
-            let metadata = fs::metadata(&path).ok()?;
-            let stamp = metadata.modified().ok().map(|time| (time, metadata.len()));
-            let bytes = match previous.get(&path) {
-                Some(sample) if stamp.is_some() && sample.stamp == stamp => sample.bytes,
-                _ => steam::read_manifest(&path).and_then(Bytes::from_manifest),
-            };
-            self.0.insert(path.clone(), ManifestSample { stamp, bytes });
-            bytes.map(|bytes| (path, bytes))
-        }).collect()
-    }
-}
+// The main page renews every 10 s. Chromium can batch background timers once per minute.
+const LEASE: Duration = Duration::from_secs(75);
 
 struct SystemRequest(OwnedHandle);
 
 impl SystemRequest {
     fn acquire() -> Option<Self> {
-        let mut reason: Vec<u16> = "Aster is monitoring an active Steam download\0".encode_utf16().collect();
+        let mut reason: Vec<u16> = "Aster is downloading content\0".encode_utf16().collect();
         // The current REASON_CONTEXT version is zero.
         let mut context = REASON_CONTEXT { Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING, ..Default::default() };
         context.Reason.SimpleReasonString = reason.as_mut_ptr();
@@ -108,35 +39,31 @@ impl Drop for SystemRequest {
 }
 
 enum Message {
+    Enabled(bool),
     Activity(Option<Instant>),
     Stop,
 }
 
-enum Sampler { Refresh, Stop }
-
 struct SenderState {
-    lease: Sender<Message>,
-    sampler: Sender<Sampler>,
-    enabled: AtomicBool,
+    messages: Sender<Message>,
 }
 
-fn wait_for_sample(messages: &Receiver<Sampler>, polling: bool) -> bool {
-    if polling {
-        matches!(messages.recv_timeout(POLL), Ok(Sampler::Refresh) | Err(RecvTimeoutError::Timeout))
-    } else {
-        matches!(messages.recv(), Ok(Sampler::Refresh))
-    }
+fn preference(settings: &Value) -> bool {
+    settings.get("keepAwakeForDownloads").filter(|value| !value.is_null())
+        .or_else(|| settings.get("keepAwakeForSteamDownloads"))
+        .and_then(Value::as_bool)
+        // On unless the person turned it off: a download should never stop because the PC fell asleep.
+        .unwrap_or(true)
 }
 
 fn enabled(app: &AppHandle) -> bool {
     app.state::<AppState>().user.lock().is_ok_and(|user| {
-        user.settings.aster.as_ref().and_then(|settings| settings.get("keepAwakeForSteamDownloads"))
-            .and_then(|setting| setting.as_bool()).unwrap_or(false)
+        user.settings.aster.as_ref().is_some_and(preference)
     })
 }
 
-// Own expiry on a separate thread so a slow Steam library drive cannot keep Windows awake.
-fn hold_requests<R>(messages: Receiver<Message>, enabled: impl Fn() -> bool, acquire: impl Fn() -> Option<R>) {
+// Expiry must not depend on disk access, the settings lock or a responsive WebView.
+fn hold_requests<R>(messages: Receiver<Message>, mut enabled: bool, acquire: impl Fn() -> Option<R>) {
     let mut request = None;
     let mut deadline: Option<Instant> = None;
     loop {
@@ -145,140 +72,146 @@ fn hold_requests<R>(messages: Receiver<Message>, enabled: impl Fn() -> bool, acq
             None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match message {
-            Ok(Message::Activity(Some(until))) if until > Instant::now() && enabled() => {
-                if request.is_none() { request = acquire(); }
-                deadline = request.as_ref().map(|_| until);
+            Ok(Message::Enabled(on)) => {
+                enabled = on;
+                if !on { deadline = None; }
             }
-            Ok(Message::Activity(_)) | Err(RecvTimeoutError::Timeout) => {
-                request = None;
-                deadline = None;
-            }
+            Ok(Message::Activity(until)) => deadline = until,
+            Err(RecvTimeoutError::Timeout) => deadline = None,
             Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+        }
+        // Activity can arrive just before the preference is saved. It never grants
+        // a request on its own and disabling the preference forgets the old signal.
+        deadline = deadline.filter(|until| *until > Instant::now());
+        if enabled && deadline.is_some() {
+            if request.is_none() { request = acquire(); }
+        } else {
+            request = None;
         }
     }
 }
 
 pub(crate) fn watch(app: &AppHandle) {
     let (sender, messages) = mpsc::channel();
-    let (sampler, controls) = mpsc::channel();
-    app.manage(SenderState { lease: sender.clone(), sampler, enabled: AtomicBool::new(enabled(app)) });
-    let request_app = app.clone();
-    std::thread::spawn(move || hold_requests(messages, || enabled(&request_app), SystemRequest::acquire));
-
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let mut sys = System::new();
-        let mut manifests = SteamManifests::default();
-        let mut activity = TransferActivity::default();
-        loop {
-            let polling = enabled(&app);
-            let deadline = if polling && steam_running(&mut sys) {
-                let started = Instant::now();
-                let samples = manifests.sample();
-                activity.observe(started, samples.into_iter())
-            } else {
-                manifests.0.clear();
-                activity.0.clear();
-                None
-            };
-            if sender.send(Message::Activity(deadline)).is_err() || !wait_for_sample(&controls, polling) { break; }
-        }
-    });
+    let on = enabled(app);
+    if app.manage(SenderState { messages: sender }) {
+        std::thread::spawn(move || hold_requests(messages, on, SystemRequest::acquire));
+    }
 }
 
 pub(crate) fn sync(app: &AppHandle) {
     if let Some(state) = app.try_state::<SenderState>() {
-        let on = enabled(app);
-        if state.enabled.swap(on, Ordering::AcqRel) == on { return; }
-        if !on { let _ = state.lease.send(Message::Activity(None)); }
-        let _ = state.sampler.send(Sampler::Refresh);
+        let _ = state.messages.send(Message::Enabled(enabled(app)));
+    }
+}
+
+pub(crate) fn activity(app: &AppHandle, active: bool) {
+    if let Some(state) = app.try_state::<SenderState>() {
+        let until = active.then(|| Instant::now() + LEASE);
+        let _ = state.messages.send(Message::Activity(until));
     }
 }
 
 pub(crate) fn stop(app: &AppHandle) {
     if let Some(state) = app.try_state::<SenderState>() {
-        let _ = state.sampler.send(Sampler::Stop);
-        let _ = state.lease.send(Message::Stop);
+        let _ = state.messages.send(Message::Stop);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
-    fn disabled_sampler_wakes_on_preference_and_both_states_stop_on_shutdown() {
-        let (send, controls) = mpsc::channel();
-        send.send(Sampler::Refresh).unwrap();
-        assert!(wait_for_sample(&controls, false));
-        send.send(Sampler::Stop).unwrap();
-        assert!(!wait_for_sample(&controls, true));
-        send.send(Sampler::Stop).unwrap();
-        assert!(!wait_for_sample(&controls, false));
-        drop(send);
-        assert!(!wait_for_sample(&controls, false));
+    fn download_preference_defaults_on_and_explicit_choice_overrides_legacy() {
+        assert!(preference(&json!({})));
+        assert!(preference(&json!({"keepAwakeForSteamDownloads":true})));
+        assert!(preference(&json!({"keepAwakeForSteamDownloads":false,"keepAwakeForDownloads":true})));
+        assert!(preference(&json!({"keepAwakeForSteamDownloads":true,"keepAwakeForDownloads":null})));
+        assert!(!preference(&json!({"keepAwakeForSteamDownloads":true,"keepAwakeForDownloads":false})));
+        assert!(!preference(&json!({"keepAwakeForDownloads":null,"keepAwakeForSteamDownloads":false})));
+        assert!(preference(&json!({"keepAwakeForDownloads":"yes"})));
     }
 
-    const ACTIVE: Manifest = Manifest { flags: 1_048_576, build_id: None, downloaded: Some(20), to_download: 100, staged: 0, to_stage: 0 };
+    struct FakeRequest(Sender<&'static str>);
 
-    #[test]
-    fn ignores_queued_paused_missing_and_completed_transfers() {
-        for manifest in [
-            Manifest { flags: 2, ..ACTIVE },
-            Manifest { flags: ACTIVE.flags | 512, ..ACTIVE },
-            Manifest { flags: ACTIVE.flags | 8_388_608, ..ACTIVE },
-            Manifest { flags: 2_097_152, ..ACTIVE },
-            Manifest { downloaded: None, ..ACTIVE },
-            Manifest { downloaded: Some(100), ..ACTIVE },
-        ] {
-            assert!(Bytes::from_manifest(manifest).is_none());
-        }
-        assert!(Bytes::from_manifest(ACTIVE).is_some());
+    impl Drop for FakeRequest {
+        fn drop(&mut self) { self.0.send("cleared").unwrap(); }
     }
 
-    #[test]
-    fn only_recent_growth_in_the_same_transfer_can_hold_a_request() {
-        let mut activity = TransferActivity::default();
-        let now = Instant::now();
-        let sample = |downloaded, total| [(PathBuf::from("appmanifest_42.acf"), Bytes { downloaded, total })].into_iter();
-        assert_eq!(activity.observe(now, sample(20, 100)), None);
-        assert_eq!(activity.observe(now + POLL, sample(20, 100)), None);
-        let growth = now + POLL * 2;
-        assert_eq!(activity.observe(growth, sample(30, 100)), Some(growth + STALE_AFTER));
-        assert_eq!(activity.observe(growth + POLL, sample(30, 100)), Some(growth + STALE_AFTER));
-        assert_eq!(activity.observe(growth + STALE_AFTER, sample(30, 100)), None);
-        let resumed = growth + STALE_AFTER + POLL;
-        assert!(activity.observe(resumed, sample(40, 100)).is_some());
-        assert_eq!(activity.observe(resumed + POLL, sample(45, 200)), None);
-        assert!(activity.observe(resumed + POLL * 2, sample(50, 200)).is_some());
-        assert_eq!(activity.observe(resumed + POLL * 3, std::iter::empty()), None);
-        assert_eq!(activity.observe(resumed + POLL * 4, sample(60, 200)), None);
+    fn observe(on: bool, sequence: impl FnOnce(&Sender<Message>)) -> Vec<&'static str> {
+        let (sender, messages) = mpsc::channel();
+        sequence(&sender);
+        drop(sender);
+        let (events, results) = mpsc::channel();
+        hold_requests(messages, on, || {
+            events.send("held").unwrap();
+            Some(FakeRequest(events.clone()))
+        });
+        results.try_iter().collect()
+    }
+
+    fn active() -> Message {
+        Message::Activity(Some(Instant::now() + LEASE))
     }
 
     #[test]
-    fn request_expires_even_if_sampling_stalls_and_stop_releases_it() {
-        struct FakeRequest(Sender<&'static str>);
-        impl Drop for FakeRequest {
-            fn drop(&mut self) { self.0.send("cleared").unwrap(); }
-        }
+    fn download_renewals_share_one_request_and_idle_releases_it() {
+        let events = observe(true, |s| {
+            s.send(active()).unwrap();
+            s.send(active()).unwrap();
+            s.send(Message::Enabled(true)).unwrap();
+            s.send(Message::Activity(None)).unwrap();
+            s.send(active()).unwrap();
+            s.send(Message::Stop).unwrap();
+            s.send(active()).unwrap();
+        });
+        assert_eq!(events, ["held", "cleared", "held", "cleared"]);
+    }
+
+    #[test]
+    fn download_signal_waits_for_preference_and_disabling_revokes_it() {
+        assert!(observe(false, |s| s.send(active()).unwrap()).is_empty());
+        let events = observe(false, |s| {
+            s.send(active()).unwrap();
+            s.send(Message::Enabled(true)).unwrap();
+            s.send(Message::Enabled(false)).unwrap();
+            s.send(Message::Enabled(true)).unwrap();
+        });
+        assert_eq!(events, ["held", "cleared"]);
+        assert_eq!(observe(true, |s| s.send(active()).unwrap()), ["held", "cleared"]);
+    }
+
+    #[test]
+    fn expired_download_signals_are_ignored_and_failed_requests_retry_on_renewal() {
+        let (s, messages) = mpsc::channel();
+        s.send(Message::Activity(Some(Instant::now()))).unwrap();
+        s.send(active()).unwrap();
+        s.send(active()).unwrap();
+        s.send(active()).unwrap();
+        s.send(Message::Stop).unwrap();
+        let attempts = std::cell::Cell::new(0);
+        hold_requests(messages, true, || {
+            attempts.set(attempts.get() + 1);
+            (attempts.get() > 1).then_some(())
+        });
+        assert_eq!(attempts.get(), 2);
+        assert!(observe(true, |s| s.send(Message::Activity(Some(Instant::now()))).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn stalled_webview_releases_request_without_another_message() {
         let (sender, messages) = mpsc::channel();
         let (events, results) = mpsc::channel();
-        let worker = std::thread::spawn(move || hold_requests(messages, || true, || {
+        let worker = std::thread::spawn(move || hold_requests(messages, true, || {
             events.send("held").unwrap();
             Some(FakeRequest(events.clone()))
         }));
-        let expect = |event| assert_eq!(results.recv_timeout(Duration::from_secs(2)), Ok(event));
         sender.send(Message::Activity(Some(Instant::now() + Duration::from_millis(500)))).unwrap();
-        expect("held");
-        expect("cleared");
-        sender.send(Message::Activity(Some(Instant::now() + Duration::from_secs(30)))).unwrap();
-        expect("held");
-        sender.send(Message::Activity(None)).unwrap();
-        expect("cleared");
-        sender.send(Message::Activity(Some(Instant::now() + Duration::from_secs(30)))).unwrap();
-        expect("held");
+        assert_eq!(results.recv_timeout(Duration::from_secs(3)), Ok("held"));
+        assert_eq!(results.recv_timeout(Duration::from_secs(3)), Ok("cleared"));
         sender.send(Message::Stop).unwrap();
-        expect("cleared");
         worker.join().unwrap();
     }
 }

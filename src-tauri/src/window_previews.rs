@@ -80,8 +80,16 @@ pub struct Target {
     pub from: Option<Rect>,
     #[serde(default, rename = "startedMs")]
     pub started_ms: Option<f64>,
+    /// Where the preview's opacity ends, 1 when left out. A linked window folding back into its
+    /// main card fades on its way there instead of vanishing at the end.
+    #[serde(default)]
+    pub opacity: Option<f64>,
     #[serde(flatten)]
     pub area: Rect,
+}
+
+impl Target {
+    fn shown(&self) -> f64 { self.opacity.filter(|o| o.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0) }
 }
 
 // Only account for the short trip through IPC and window validation. A wall
@@ -430,7 +438,7 @@ mod native {
                     if preview.hosted.is_some() && hosted.is_none() { return false; }
                     preview.hosted = hosted;
                     preview.bounds = target.area;
-                    preview.motion = preview.motion.retarget(now, placed(preview.source, target.area, hosted), 1.0);
+                    preview.motion = preview.motion.retarget(now, placed(preview.source, target.area, hosted), target.shown());
                     if let Some(from) = target.from { preview.motion.from = placed(preview.source, from, hosted); }
                     preview.leaving = false;
                 }
@@ -448,7 +456,7 @@ mod native {
             let hosted = hosted_crop(target.handle);
             let at = placed(target.handle, target.area, hosted);
             let from = target.from.map_or(at, |bounds| placed(target.handle, bounds, hosted));
-            let motion = Motion { from, to: at, opacity_from: 0.0, opacity_to: 1.0 };
+            let motion = Motion { from, to: at, opacity_from: 0.0, opacity_to: target.shown() };
             state.previews.push(Preview { thumbnail, source: target.handle, explicit_source: needs_source(target.handle),
                 configuration_origin: configuration_origin(target.handle), hosted,
                 bounds: target.area, client_size: None, motion, leaving: false });

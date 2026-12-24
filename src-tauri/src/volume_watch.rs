@@ -17,6 +17,15 @@ pub fn own_change() {
     *OWN.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(Instant::now());
 }
 
+/// Set when Windows reports a new default output, so the next key press goes to the new one
+/// instead of the device that was just unplugged.
+static OUTPUT_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The default output changed (a headset unplugged, a TV turned on): look it up again at once.
+pub fn output_changed() {
+    OUTPUT_CHANGED.store(true, std::sync::atomic::Ordering::Release);
+}
+
 fn own_recent(now: Instant, own: Option<Instant>) -> bool {
     own.is_some_and(|at| now.saturating_duration_since(at) < OWN_WINDOW)
 }
@@ -52,7 +61,7 @@ mod live {
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP};
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_HOTKEY};
@@ -73,6 +82,26 @@ mod live {
             let _ = volume.SetMasterVolumeLevelScalar(f32::from(level) / 100.0, null());
             if now.muted && points > 0 { let _ = volume.SetMute(false, null()); }
         }
+    }
+
+    /// Andrea, 22 Dec: with Explorer open the pad's volume shows nothing, the keyboard's shows Windows' own
+    /// level. So the pad presses the keyboard's volume keys there: Windows changes the level and shows it,
+    /// exactly as for the keyboard. False when Windows did not take the keys (a window run as administrator
+    /// is in front): the level is then changed directly, as before.
+    fn windows_keys(points: i32) -> bool {
+        let code: u16 = if points > 0 { 0xAF } else { 0xAE };
+        // One press of the key is two points, as Windows steps.
+        let presses = ((points.unsigned_abs() + 1) / 2).clamp(1, 10) as usize;
+        let key = |up: bool| {
+            let mut input: INPUT = unsafe { std::mem::zeroed() };
+            input.r#type = INPUT_KEYBOARD;
+            input.Anonymous.ki.wVk = code;
+            input.Anonymous.ki.dwFlags = if up { KEYEVENTF_KEYUP } else { 0 };
+            input
+        };
+        let inputs: Vec<INPUT> = (0..presses).flat_map(|_| [key(false), key(true)]).collect();
+        let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+        sent as usize == inputs.len()
     }
 
     use super::{own_recent, stepped, OWN};
@@ -142,6 +171,7 @@ mod live {
         let mut current: Option<Output> = None;
         let mut resolved = Instant::now();
         let mut last: Option<Level> = None;
+        let mut pad_by_keys: Option<bool> = None;
         loop {
             // Andrea, 15 Dec: with Explorer's desktop open Windows answers the keys and shows the level itself,
             // whichever mode Aster is in. Aster's keys and notice exist only while Explorer is away.
@@ -162,8 +192,18 @@ mod live {
                 if message.message == NUDGE { points = points.saturating_add(message.wParam as isize as i32); }
             }
             if !alone && points == 0 { continue; }
+            if !alone {
+                let by_keys = windows_keys(points);
+                if pad_by_keys != Some(by_keys) {
+                    pad_by_keys = Some(by_keys);
+                    crate::log::info(if by_keys { "volume: the pad presses Windows' volume keys, Windows shows the level" }
+                        else { "volume: Windows did not take the pad's volume keys, the level is changed directly" });
+                }
+                if by_keys { continue; }
+            }
             // The default output can change at any moment: followed every two seconds, and at once after an error.
-            if current.is_none() || resolved.elapsed() >= Duration::from_secs(2) {
+            let moved_output = super::OUTPUT_CHANGED.swap(false, Ordering::AcqRel);
+            if current.is_none() || moved_output || resolved.elapsed() >= Duration::from_secs(2) {
                 resolved = Instant::now();
                 let found = output(&devices);
                 if found.as_ref().map(|output| &output.id) != current.as_ref().map(|output| &output.id) { last = None; }

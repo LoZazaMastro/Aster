@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import type { Achievements, InstallProgress } from "../types";
-import { size, speedText, timeLeft } from "../util";
+import { installSizeStat, speedText, timeLeft } from "../util";
 
 export function Stat({ value, unit, label }: { value: string; unit?: string; label: string }) {
   return (
@@ -16,13 +16,11 @@ export function Stat({ value, unit, label }: { value: string; unit?: string; lab
 
 /** How much of an install has come down. */
 export function InstallStat({ install, total }: { install: InstallProgress; total?: number | null }) {
-  // Windows says 1 while it's still working the size out.
-  const all = install.total > 1 ? install.total : total;
-  const label = all ? t("of {size}", { size: size(all) }) : install.downloaded ? t("Downloaded") : t("Download size");
+  const { shown, all } = installSizeStat(install, total);
   const left = all && install.speed && all > install.downloaded ? (all - install.downloaded) / install.speed : 0;
   return (
     <>
-      <Stat value={size(install.downloaded)} label={label} />
+      {shown && <Stat value={shown.value} label={shown.label} />}
       {install.state === "downloading" && !!install.speed && <Stat value={speedText(install.speed)} label={left ? timeLeft(left) : t("Downloading")} />}
     </>
   );

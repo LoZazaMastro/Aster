@@ -224,6 +224,29 @@ pub fn fuel(text: &str) -> Option<Fuel> {
     })
 }
 
+/// The programs fuel.json lists to be run once after the install (Visual C++, DirectX…), with their
+/// arguments: «PostInstall», as nile and Heroic read it.
+pub fn post_install(text: &str) -> Vec<(String, Vec<String>)> {
+    let Some(v) = relaxed_json(text) else { return Vec::new() };
+    v.get("PostInstall").and_then(|steps| steps.as_array()).into_iter().flatten().filter_map(|step| {
+        let command = step.get("Command")?.as_str().filter(|command| !command.trim().is_empty())?.to_owned();
+        let args = step.get("Args").and_then(|a| a.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        Some((command, args))
+    }).take(8).collect()
+}
+
+#[cfg(test)]
+mod post_install_tests {
+    #[test]
+    fn the_steps_after_an_install_are_read_with_their_arguments() {
+        let text = r#"{ "Main": { "Command": "game.exe" }, // launch
+            "PostInstall": [ { "Command": "redist\\vc.exe", "Args": ["/quiet", "/norestart"] }, { "Command": "" }, ], }"#;
+        assert_eq!(super::post_install(text), vec![("redist\\vc.exe".to_owned(), vec!["/quiet".to_owned(), "/norestart".to_owned()])]);
+        assert!(super::post_install(r#"{ "Main": { "Command": "game.exe" } }"#).is_empty());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

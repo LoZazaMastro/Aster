@@ -282,7 +282,6 @@ impl Item {
     pub fn size(&self) -> u64 {
         if self.chunks.is_empty() { self.sfc.map_or(0, |(_, s)| s) } else { self.chunks.iter().map(|c| c.size).sum() }
     }
-    pub fn compressed_size(&self) -> u64 { self.chunks.iter().map(|c| c.compressed_size).sum() }
     pub fn name(&self) -> String { self.path.join("/") }
 }
 

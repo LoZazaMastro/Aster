@@ -118,7 +118,16 @@ export function PreferenceDropdown({ id, label, detail, leading, selected, optio
     clips.forEach((clip) => observer.observe(clip.element));
     window.addEventListener("resize", measure);
     window.addEventListener("scroll", measure, true);
+    // Andrea, 22 Dec: while the RS menu changes width the open list follows its row, frame by frame. A row
+    // that only moves (the menu around it growing or shrinking) is reported by none of the observers above.
+    let at = anchor.getBoundingClientRect();
+    let frame = requestAnimationFrame(function follow() {
+      const now = anchor.getBoundingClientRect();
+      if (now.left !== at.left || now.top !== at.top || now.width !== at.width || now.height !== at.height) { at = now; measure(); }
+      frame = requestAnimationFrame(follow);
+    });
     return () => {
+      cancelAnimationFrame(frame);
       observer.disconnect();
       window.removeEventListener("resize", measure);
       window.removeEventListener("scroll", measure, true);

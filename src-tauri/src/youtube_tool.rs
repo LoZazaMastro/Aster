@@ -37,7 +37,7 @@ fn valid_version(tag: &str) -> bool {
 fn dir(_app: &AppHandle) -> PathBuf {
     crate::paths::get().tools().join("youtube-tools")
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct BinaryPin {
     version: String,
     url: String,
@@ -77,28 +77,93 @@ fn verifies(path: &Path, pin: &BinaryPin) -> bool {
 
 pub(super) struct Candidate {
     path: PathBuf,
-    pin: &'static BinaryPin,
+    pin: BinaryPin,
 }
 
 impl Candidate {
+    /// The hash of a file already checked is not read again while its size and time stay the same:
+    /// hashing the whole extractor before every search and preview cost a noticeable pause.
     pub(super) async fn verified(self) -> Option<PathBuf> {
-        tokio::task::spawn_blocking(move || verifies(&self.path, self.pin).then_some(self.path))
-            .await.ok().flatten()
+        type Checked = (PathBuf, String, (u64, std::time::SystemTime));
+        static CHECKED: Mutex<Vec<Checked>> = Mutex::new(Vec::new());
+        let before = file_stamp(&self.path)?;
+        if CHECKED.lock().unwrap().iter().any(|(path, hash, stamp)|
+            *path == self.path && *hash == self.pin.sha256 && *stamp == before) {
+            return Some(self.path);
+        }
+        let Candidate { path, pin } = self;
+        let (path, pin) = tokio::task::spawn_blocking(move || verifies(&path, &pin).then_some((path, pin)))
+            .await.ok().flatten()?;
+        // Remembered only if the file did not change while it was being read.
+        if file_stamp(&path) == Some(before) {
+            let mut list = CHECKED.lock().unwrap();
+            list.retain(|(known, ..)| *known != path);
+            list.push((path.clone(), pin.sha256, before));
+        }
+        Some(path)
     }
 }
 
+fn file_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let metadata = std::fs::symlink_metadata(path).ok().filter(|metadata| metadata.is_file())?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
+/// `current` names the installed update: the nightly's version, size and SHA-256 as checked when it was
+/// downloaded. Before the nightlies it held only the pinned release's version, which is still accepted.
 fn installed_candidate(dir: &Path) -> Option<Candidate> {
-    let pin = youtube_pin("yt-dlp")?;
-    let version = std::fs::read_to_string(dir.join("current")).ok()?;
-    if version != pin.version { return None; }
+    let current = std::fs::read_to_string(dir.join("current")).ok()?;
+    let pin = match serde_json::from_str::<BinaryPin>(&current) {
+        Ok(pin) if valid_version(&pin.version) && pin.sha256.len() == 64 => pin,
+        Ok(_) => return None,
+        Err(_) => youtube_pin("yt-dlp").filter(|pin| pin.version == current)?.clone(),
+    };
     let path = dir.join(format!("yt-dlp-{}.exe", pin.version));
     Some(Candidate { path, pin })
 }
 
 fn bundled(app: &AppHandle) -> Option<Candidate> {
-    let pin = youtube_pin("yt-dlp-bundled")?;
+    let pin = youtube_pin("yt-dlp-bundled")?.clone();
     let path = app.path().resource_dir().ok()?.join("aster-yt-dlp.exe");
     Some(Candidate { path, pin })
+}
+
+/// Andrea, 19 Dec: the extractor follows yt-dlp's nightly builds, where fixes for YouTube's changes land first
+/// (https://github.com/yt-dlp/yt-dlp-nightly-builds/releases). Each release publishes `SHA2-256SUMS` next to
+/// `yt-dlp.exe`, the same file `yt-dlp -U` checks: the download must match its size and that hash.
+const NIGHTLY_REPO: &str = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/";
+
+#[derive(Deserialize)]
+struct Release { tag_name: String, assets: Vec<Asset> }
+#[derive(Deserialize)]
+struct Asset { name: String, size: u64, browser_download_url: String }
+
+fn nightly_asset<'a>(release: &'a Release, name: &str) -> Option<&'a Asset> {
+    let url = format!("{NIGHTLY_REPO}{}/{name}", release.tag_name);
+    release.assets.iter().find(|asset| asset.name == name && asset.browser_download_url == url)
+}
+
+/// The hash `SHA2-256SUMS` gives for `yt-dlp.exe` (lines are `<hash>  <file>`).
+fn listed_hash(sums: &str) -> Option<String> {
+    sums.lines().find_map(|line| {
+        let (hash, file) = line.trim().split_once(char::is_whitespace)?;
+        (file.trim().trim_start_matches('*') == "yt-dlp.exe" && hash.len() == 64
+            && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hash.to_ascii_lowercase())
+    })
+}
+
+async fn latest_nightly(client: &Client) -> Result<BinaryPin, &'static str> {
+    let release: Release = client.get("https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .send().await.map_err(|_| FAIL)?.error_for_status().map_err(|_| FAIL)?
+        .json().await.map_err(|_| FAIL)?;
+    if !valid_version(&release.tag_name) { return Err(FAIL); }
+    let exe = nightly_asset(&release, "yt-dlp.exe").filter(|asset| (1..=128 * 1024 * 1024).contains(&asset.size)).ok_or(FAIL)?;
+    let sums = nightly_asset(&release, "SHA2-256SUMS").filter(|asset| asset.size <= 64 * 1024).ok_or(FAIL)?;
+    let sums = client.get(&sums.browser_download_url).send().await.map_err(|_| FAIL)?
+        .error_for_status().map_err(|_| FAIL)?.text().await.map_err(|_| FAIL)?;
+    Ok(BinaryPin { version: release.tag_name.clone(), url: exe.browser_download_url.clone(), size: exe.size,
+        sha256: listed_hash(&sums).ok_or(FAIL)? })
 }
 
 async fn executable(app: &AppHandle) -> Option<PathBuf> {
@@ -163,10 +228,14 @@ async fn update(dir: &Path, active: Option<PathBuf>) -> Result<(), &'static str>
         .timeout(Duration::from_secs(150))
         .build()
         .map_err(|_| FAIL)?;
-    let pin = youtube_pin("yt-dlp").ok_or(FAIL)?;
+    // The newest nightly; the pinned release only if GitHub can't be asked for it.
+    let pin = match latest_nightly(&client).await {
+        Ok(pin) => pin,
+        Err(_) => youtube_pin("yt-dlp").ok_or(FAIL)?.clone(),
+    };
     let tag = pin.version.as_str();
     if let Some(active) = active.as_deref() {
-        if verifies(active, pin) {
+        if active.parent() == Some(dir) && verifies(active, &pin) {
             progress("complete", 100, tag);
             return Ok(());
         }
@@ -211,7 +280,7 @@ async fn update(dir: &Path, active: Option<PathBuf>) -> Result<(), &'static str>
             .await
             .map_err(|_| FAIL)?;
         let pointer = dir.join(format!("current.{}.tmp", std::process::id()));
-        tokio::fs::write(&pointer, tag).await.map_err(|_| FAIL)?;
+        tokio::fs::write(&pointer, serde_json::to_string(&pin).map_err(|_| FAIL)?).await.map_err(|_| FAIL)?;
         tokio::fs::rename(pointer, dir.join("current"))
             .await
             .map_err(|_| FAIL)?;
@@ -233,7 +302,34 @@ mod tests {
 
     fn installed(dir: &Path) -> Option<PathBuf> {
         let candidate = installed_candidate(dir)?;
-        verifies(&candidate.path, candidate.pin).then_some(candidate.path)
+        verifies(&candidate.path, &candidate.pin).then_some(candidate.path)
+    }
+
+    #[test]
+    fn nightly_hash_is_read_only_for_the_windows_executable() {
+        let hash = "a".repeat(64);
+        let sums = format!("{}  yt-dlp\n{hash}  yt-dlp.exe\n{}  yt-dlp_x86.exe\n", "b".repeat(64), "c".repeat(64));
+        assert_eq!(listed_hash(&sums), Some(hash));
+        assert_eq!(listed_hash("short  yt-dlp.exe"), None);
+        let release = Release { tag_name: "2026.12.18.232715".into(), assets: vec![
+            Asset { name: "yt-dlp.exe".into(), size: 1, browser_download_url: "https://example.com/yt-dlp.exe".into() },
+        ] };
+        assert!(nightly_asset(&release, "yt-dlp.exe").is_none());
+    }
+
+    #[test]
+    fn installed_nightly_is_recognised_by_its_recorded_hash() {
+        let dir = std::env::temp_dir().join(format!("aster-youtube-nightly-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let body = b"nightly fixture";
+        let pin = BinaryPin { version: "2026.12.18.232715".into(), url: String::new(), size: body.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(body)) };
+        std::fs::write(dir.join("current"), serde_json::to_string(&pin).unwrap()).unwrap();
+        std::fs::write(dir.join("yt-dlp-2026.12.18.232715.exe"), body).unwrap();
+        assert!(installed(&dir).is_some());
+        std::fs::write(dir.join("yt-dlp-2026.12.18.232715.exe"), b"changed fixture").unwrap();
+        assert!(installed(&dir).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[tokio::test]
     #[ignore = "downloads the pinned official executable into a disposable directory"]

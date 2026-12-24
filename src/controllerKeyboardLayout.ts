@@ -2,7 +2,7 @@ const layouts: Record<string, [string, string, string, string]> = {
   en: ["1234567890", "qwertyuiop", "asdfghjkl:", "zxcvbnm-'."],
   it: ["1234567890", "qwertyuiop", "asdfghjkl@", "zxcvbnm,.-"],
   de: ["1234567890", "qwertzuiop", "asdfghjkl@", "yxcvbnm,.-"],
-  fr: ["1234567890", "azertyuiop", "qsdfghjklm", "wxcvbn,;:!"],
+  fr: ["1234567890", "azertyuiop", "qsdfghjklm", "wxcvbn,;:."],
   es: ["1234567890", "qwertyuiop", "asdfghjkl@", "zxcvbnm,.-"],
   ru: ["1234567890", "йцукенгшщз", "фывапролдж", "ячсмитьбюё"],
 };
@@ -53,8 +53,19 @@ const first: Record<string, Record<string, string>> = {
   es: { a: "á", e: "é", i: "í", n: "ñ", o: "ó", u: "úü" },
 };
 
-export function keyboardRows(language: string): string[][] {
-  return (layouts[language] ?? layouts.en).map((row) => Array.from(row));
+/** The key arrangements a player can choose whatever the interface language, each under the layout's own name. */
+export const KEYBOARD_LAYOUTS = [["qwerty", "QWERTY"], ["azerty", "AZERTY"], ["qwertz", "QWERTZ"], ["jcuken", "ЙЦУКЕН"]] as const;
+export type KeyboardLayout = typeof KEYBOARD_LAYOUTS[number][0];
+const arrangements: Record<KeyboardLayout, string> = { qwerty: "en", azerty: "fr", qwertz: "de", jcuken: "ru" };
+
+/** The rows of the layout chosen in Settings; without a choice, the layout of the interface language.
+ *  Only the arrangement changes: the accented letters under each key still follow the language. */
+export function keyboardRows(language: string, layout?: string): string[][] {
+  const own = layouts[language] ?? layouts.en;
+  const chosen = layout && Object.prototype.hasOwnProperty.call(arrangements, layout) ? layouts[arrangements[layout as KeyboardLayout]] : own;
+  // A language that already types on QWERTY keeps its own punctuation keys.
+  const rows = layout === "qwerty" && own[1] === layouts.en[1] ? own : chosen;
+  return rows.map((row) => Array.from(row));
 }
 
 export function keyboardVariants(base: string, language: string): string[] {

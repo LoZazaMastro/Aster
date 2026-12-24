@@ -34,6 +34,17 @@ static ROCKSTAR: LazyLock<Vec<String>> = LazyLock::new(|| {
     paths
 });
 
+// Rockstar's cloud and account prompts run outside Launcher.exe.
+static SOCIAL_CLUB: LazyLock<Vec<String>> = LazyLock::new(|| {
+    ["ProgramFiles", "ProgramFiles(x86)"].iter()
+        .filter_map(|base| standard(base, r"Rockstar Games\Social Club\SocialClubHelper.exe"))
+        .collect()
+});
+
+pub(super) fn social_club_image(exe: &str) -> bool {
+    key(Path::new(exe)).is_some_and(|path| SOCIAL_CLUB.contains(&path))
+}
+
 // SetINSTALL_ROOT from the REDlauncher package distributed with The Witcher 3.
 static RED: LazyLock<Option<String>> = LazyLock::new(||
     standard("LOCALAPPDATA", r"Programs\CD Projekt RED\REDlauncher\REDlauncher.exe"));
@@ -74,15 +85,76 @@ fn shared_folder(dir: &Path, id: u32) -> Option<String> {
     Some(format!("{}\\", key(&root)?))
 }
 
+fn ubisoft_loader(dir: &Path) -> bool {
+    let bin = dir.join("bin");
+    let local_bin = std::fs::symlink_metadata(&bin)
+        .is_ok_and(|meta| meta.is_dir() && !crate::replaced_media::reparse_point(&meta));
+    ["uplay_r1_loader.dll", "uplay_r1_loader64.dll", "uplay_r2_loader.dll", "uplay_r2_loader64.dll",
+        "upc_r2_loader.dll", "upc_r2_loader64.dll"].iter()
+        .any(|name| dir.join(name).is_file() || local_bin && std::fs::symlink_metadata(bin.join(name))
+            .is_ok_and(|meta| meta.is_file() && !crate::replaced_media::reparse_point(&meta)))
+}
+
+pub(crate) fn uses_ubisoft(game: &Game) -> bool {
+    if game.source == "ubisoft" { return true; }
+    let Some(dir) = game.install_dir.as_deref().map(Path::new).filter(|dir| key(dir).is_some()) else {
+        return false;
+    };
+    ["UbisoftConnectInstaller.exe", r"GameLauncher\UbisoftConnectInstaller.exe", r"Support\GameLauncher\UbisoftConnectInstaller.exe"]
+        .iter().any(|name| dir.join(name).is_file()) || ubisoft_loader(dir)
+}
+
+fn rockstar_steam_game(id: u32) -> bool {
+    matches!(id,
+        12210 | 271590 | 3240220 | 1546970 | 1546990 | 1547000 // GTA IV, V and the three Definitive Editions
+        | 110800 | 204100 // L.A. Noire and Max Payne 3
+        | 2668510 | 1174180 | 1404210) // Red Dead Redemption, RDR2 and Red Dead Online
+}
+
+fn rockstar_bootstrap(present: impl Fn(&str) -> bool) -> Option<&'static str> {
+    if present("PlayGTAV.exe") && (present("GTA5.exe") || present("GTA5_Enhanced.exe")) {
+        return Some("PlayGTAV.exe");
+    }
+    (present("PlayRDR2.exe") && present("RDR2.exe")).then_some("PlayRDR2.exe")
+}
+
 impl Linked {
     pub(super) fn new(game: &Game) -> Self {
         let mut linked = Self::default();
         if game.is_app() || game.emulation_platform.is_some() || game.source_id.starts_with("emu-") {
             return linked;
         }
-        let Some(dir) = game.install_dir.as_deref().map(Path::new).filter(|dir| key(dir).is_some()) else {
-            return linked;
-        };
+        // Game Pass resolves to the installed partner's launch record. An install
+        // directory is optional for clients registered as Windows URI handlers.
+        let install = game.install_dir.as_deref().map(Path::new).filter(|dir| key(dir).is_some());
+        if uses_ubisoft(game) {
+            let registered = reg::hklm_str(r"SOFTWARE\WOW6432Node\Ubisoft\Launcher", "InstallDir");
+            let standard = standard("ProgramFiles(x86)", r"Ubisoft\Ubisoft Game Launcher");
+            for root in registered.into_iter().chain(standard) {
+                linked.add_client(Path::new(&root), &["UbisoftConnect.exe", "upc.exe", "Uplay.exe", "UplayWebCore.exe"]);
+            }
+        }
+        if game.source == "ea" || install.is_some_and(|dir|
+            ["EAappInstaller_installScript.vdf", "EASteamProxy.dll", r"__Installer\EAappInstaller.exe",
+                r"__Installer\Origin\redist\internal\EAappInstaller.exe"].iter().any(|name| dir.join(name).is_file())) {
+            // The folder the EA app registers, wherever it was installed; the usual one when the entry is missing.
+            let registered = [r"SOFTWARE\Electronic Arts\EA Desktop", r"SOFTWARE\WOW6432Node\Electronic Arts\EA Desktop"].iter()
+                .find_map(|location| reg::hklm_str(location, "DesktopAppPath"))
+                .and_then(|path| Path::new(&path).parent().and_then(key));
+            for root in registered.into_iter().chain(standard("ProgramFiles", r"Electronic Arts\EA Desktop\EA Desktop")) {
+                let names = ["EADesktop.exe", "EALauncher.exe", "EAConnect_microsoft.exe", "Link2EA.exe",
+                    "EASteamLauncher.exe", "EASteamAuthHelper.exe", "EAEgsLauncher.exe"];
+                let dir = Path::new(&root);
+                linked.add_client(dir, &names);
+                if let Ok(actual) = dir.canonicalize() { linked.add_client(&actual, &names); }
+            }
+        }
+        if let Launch::Exe { path, .. } = &game.launch {
+            if game.source == "battlenet" && crate::launcher::file_name(path).eq_ignore_ascii_case("Battle.net.exe") {
+                linked.images.extend(key(Path::new(path)));
+            }
+        }
+        let Some(dir) = install else { return linked; };
         let steam_id = match &game.launch {
             Launch::Uri { uri } => crate::launch_arguments::steam_id(game, uri)
                 .filter(|&id| game.source_id.parse::<u32>() == Ok(id) && id != 0),
@@ -90,28 +162,19 @@ impl Linked {
         };
         if let Some(id) = steam_id { linked.redist = shared_folder(dir, id); }
 
-        if matches!(steam_id, Some(1174180 | 3240220 | 271590)) ||
-            dir.join(r"Redistributables\Rockstar-Games-Launcher.exe").is_file() {
+        let bootstrap = match game.source.as_str() {
+            "xbox" | "epic" => rockstar_bootstrap(|name| std::fs::symlink_metadata(dir.join(name))
+                .is_ok_and(|meta| meta.is_file() && meta.len() > 0 && !crate::replaced_media::reparse_point(&meta))),
+            _ => None,
+        };
+        if let Some(name) = bootstrap { linked.add_client(dir, &[name]); }
+        if steam_id.is_some_and(rockstar_steam_game) || bootstrap.is_some()
+            || dir.join(r"Redistributables\Rockstar-Games-Launcher.exe").is_file() {
             linked.images.extend(ROCKSTAR.iter().cloned());
+            linked.images.extend(SOCIAL_CLUB.iter().cloned());
         }
         if matches!(steam_id, Some(292030 | 1091500)) || dir.join("REDprelauncher.exe").is_file() {
             linked.images.extend(RED.iter().cloned());
-        }
-        if game.source == "ubisoft" || dir.join("UbisoftConnectInstaller.exe").is_file()
-            || dir.join(r"GameLauncher\UbisoftConnectInstaller.exe").is_file() {
-            let registered = reg::hklm_str(r"SOFTWARE\WOW6432Node\Ubisoft\Launcher", "InstallDir");
-            let standard = standard("ProgramFiles(x86)", r"Ubisoft\Ubisoft Game Launcher");
-            for root in registered.into_iter().chain(standard) {
-                linked.add_client(Path::new(&root), &["UbisoftConnect.exe", "upc.exe", "Uplay.exe"]);
-            }
-        }
-        if game.source == "ea" || dir.join("EAappInstaller_installScript.vdf").is_file() {
-            if let Some(root) = standard("ProgramFiles", r"Electronic Arts\EA Desktop\EA Desktop") {
-                let dir = Path::new(&root);
-                linked.add_client(dir, &["EADesktop.exe"]);
-                // EA points this folder at a new version after each update.
-                if let Ok(actual) = dir.canonicalize() { linked.add_client(&actual, &["EADesktop.exe"]); }
-            }
         }
         linked
     }
@@ -119,6 +182,31 @@ impl Linked {
     fn add_client(&mut self, root: &Path, names: &[&str]) {
         self.images.extend(names.iter().filter_map(|name| key(&root.join(name))));
     }
+
+    // Redistributables alone don't imply a second launcher.
+    // Only classify the client paths this launch resolved. The label is
+    // deliberately absent when more than one provider could be involved.
+    pub(super) fn partner(&self) -> Option<crate::diagnostics::launch_timeline::Partner> {
+        use crate::diagnostics::launch_timeline::Partner;
+        let mut found = None;
+        for path in &self.images {
+            let client = match crate::launcher::file_name(path) {
+                "ubisoftconnect.exe" | "upc.exe" | "uplay.exe" | "uplaywebcore.exe" => Partner::Ubisoft,
+                "eadesktop.exe" | "ealauncher.exe" | "eaconnect_microsoft.exe" | "link2ea.exe"
+                    | "easteamlauncher.exe" | "easteamauthhelper.exe" | "eaegslauncher.exe" => Partner::Ea,
+                "launcher.exe" if ROCKSTAR.contains(path) => Partner::Rockstar,
+                "socialclubhelper.exe" | "playrdr2.exe" | "playgtav.exe" => Partner::Rockstar,
+                "redlauncher.exe" | "redprelauncher.exe" => Partner::Red,
+                "battle.net.exe" => Partner::BattleNet,
+                _ => continue,
+            };
+            if found.is_some_and(|other| other != client) { return None; }
+            found = Some(client);
+        }
+        found
+    }
+
+    pub(super) fn has_client(&self) -> bool { !self.images.is_empty() }
 
     pub(super) fn matches(&self, exe: &str) -> bool {
         if self.images.is_empty() && self.redist.is_none() { return false; }
@@ -148,6 +236,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_single_configured_partner_is_reported() {
+        use crate::diagnostics::launch_timeline::Partner;
+        let mut linked = Linked::default();
+        linked.images.push("c:/unknown/launcher.exe".into());
+        assert_eq!(linked.partner(), None);
+        linked.images.extend(["c:/user/eadesktop.exe".into(), "c:/user/link2ea.exe".into()]);
+        assert_eq!(linked.partner(), Some(Partner::Ea));
+        linked.images.push("c:/user/upc.exe".into());
+        assert_eq!(linked.partner(), None);
+    }
+
+    #[test]
+    fn steam_partner_clients_are_known_before_launch() {
+        let linked = |id: &str| {
+            let mut game = Game::new("steam", id, "Test", Launch::Uri { uri: format!("steam://rungameid/{id}") });
+            game.install_dir = Some(std::env::temp_dir().join(format!("aster-partner-{}-{id}", std::process::id())).to_string_lossy().into_owned());
+            Linked::new(&game).has_client()
+        };
+        for id in ["12210", "271590", "3240220", "1546970", "1546990", "1547000", "110800", "204100",
+            "2668510", "1174180", "1404210"] {
+            assert!(linked(id), "{id}");
+        }
+        assert!(linked("1091500"));
+        assert!(!linked("620"));
+    }
+
+    #[test]
+    fn rockstar_link_requires_matching_steam_launch_or_both_local_images() {
+        for (source, id) in [("steam", "620"), ("xbox", "12210"), ("custom", "12210")] {
+            let mut game = Game::new(source, id, "Test", Launch::Uri { uri: "steam://rungameid/12210".into() });
+            game.install_dir = Some(std::env::temp_dir().join(format!("aster-mismatch-{}", std::process::id())).to_string_lossy().into_owned());
+            assert!(!Linked::new(&game).has_client());
+        }
+        for (first, second) in [("PlayGTAV.exe", "GTA5.exe"), ("PlayGTAV.exe", "GTA5_Enhanced.exe"),
+            ("PlayRDR2.exe", "RDR2.exe")] {
+            assert_eq!(rockstar_bootstrap(|name| name == first || name == second), Some(first));
+            assert!(rockstar_bootstrap(|name| name == first).is_none());
+            assert!(rockstar_bootstrap(|name| name == second).is_none());
+        }
+        assert!(rockstar_bootstrap(|name| matches!(name, "PlayGTAV.exe" | "RDR2.exe")).is_none());
+    }
+
+    #[test]
+    fn ubisoft_loaders_may_live_next_to_the_binary() {
+        let root = std::env::temp_dir().join(format!("aster-ubisoft-loader-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let bin = root.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let unrelated = bin.join("steam_api64.dll");
+        std::fs::write(&unrelated, []).unwrap();
+        assert!(!ubisoft_loader(&root));
+        for dir in [&root, &bin] {
+            for name in ["uplay_r1_loader.dll", "uplay_r1_loader64.dll", "uplay_r2_loader64.dll", "upc_r2_loader64.dll"] {
+                let path = dir.join(name);
+                std::fs::write(&path, []).unwrap();
+                assert!(ubisoft_loader(&root), "{name}");
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        std::fs::remove_file(unrelated).unwrap();
+        std::fs::remove_dir(bin).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn launcher_role_is_not_inferred_from_launcher_in_a_filename() {
         assert!(launcher_image(r"G:\SteamLibrary\steamapps\common\The Witcher 3\REDprelauncher.exe"));
         assert!(launcher_image(r"G:\Games\Red Dead Redemption 2\PlayRDR2.exe"));
@@ -170,6 +323,11 @@ mod tests {
         assert!(launcher_image(exe) && launcher_image(launcher));
         assert!(rockstar.matches(exe) && !red.matches(exe));
         assert!(red.matches(launcher) && !rockstar.matches(launcher));
+        let helper = standard("ProgramFiles", r"Rockstar Games\Social Club\SocialClubHelper.exe").unwrap();
+        assert!(social_club_image(&helper));
+        assert!(!social_club_image(r"C:\Temp\SocialClubHelper.exe"));
+        assert!(rockstar.matches(&helper) && !red.matches(&helper));
+        assert!(!rockstar.matches(r"C:\Temp\SocialClubHelper.exe"));
         assert!(!rockstar.matches(&exe.replace("launcher.exe", "rockstarservice.exe")));
         assert!(!red.matches(&launcher.replace("redlauncher.exe", "redupdater.exe")));
         assert!(!red.matches(r"C:\Temp\REDlauncher.exe"));

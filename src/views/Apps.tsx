@@ -13,6 +13,9 @@ import { Layer, useInput } from "../input";
 import { spring, useRem } from "../motion";
 import { closeRunning, launch, removeAppFromAster, setFocus, setSelected, useStore } from "../store";
 import type { Game } from "../types";
+import { compareGames } from "../gameOrder";
+import { appStarting, compareAppsByUse } from "../appOrder";
+import { AsterLoader } from "../components/AsterLoader";
 
 type Tile = { kind: "add" } | { kind: "app"; app: Game };
 
@@ -27,8 +30,8 @@ const PLUS = (
     <path d="M12 5v14M5 12h14" />
   </svg>
 );
-function AppTile({ app, focused, nearby, running, armed, closing, onClick, onOptions }: {
-  app: Game; focused: boolean; nearby: boolean; running: boolean; armed: boolean; closing: boolean; onClick: () => void; onOptions: () => void;
+function AppTile({ app, focused, nearby, running, starting, armed, closing, onClick, onOptions }: {
+  app: Game; focused: boolean; nearby: boolean; running: boolean; starting: boolean; armed: boolean; closing: boolean; onClick: () => void; onOptions: () => void;
 }) {
   const faceLabel = useFaceLabels();
   return (
@@ -43,7 +46,10 @@ function AppTile({ app, focused, nearby, running, armed, closing, onClick, onOpt
               fallback={<Img srcs={app.art.icon} className="app-tile-icon" trim fallback={<span className="app-tile-letter">{app.name.slice(0, 1)}</span>} />} />
           : <Img srcs={app.art.icon} className="app-tile-icon" lazy={!nearby} trim showLoading fallback={<span className="app-tile-letter">{app.name.slice(0, 1)}</span>} />}
         {/* Open, as a dock marks it: a dot, no clock. */}
-        {running && !armed && !closing && <span className="app-tile-open" />}
+        {/* Andrea, 21 Dec: an app on its way up shows it on its cover, until its program is there or the
+            opening fails; the dot of an open app follows. */}
+        {starting && !closing && <span className="app-tile-starting" aria-hidden="true"><AsterLoader decorative size="2.2rem" delay={0} /></span>}
+        {running && !starting && !armed && !closing && <span className="app-tile-open" />}
         {(armed || closing) && <span className={`app-tile-ask ${closing ? "is-busy" : ""}`}>{closing ? t("Closing…") : t("Press {button} again", { button: faceLabel("x") })}</span>}
       </span>
     </button>
@@ -78,7 +84,7 @@ export function Apps({ active }: { active: boolean }) {
     return games
       .filter((g) => g.kind === "app" && !g.hidden)
       .filter((g) => words.every((word) => fold(g.name + " " + (g.site ?? "")).includes(word)))
-      .sort((a, b) => (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0) || a.name.localeCompare(b.name, locale()));
+      .sort((a, b) => compareAppsByUse(a, b, (x, y) => compareGames(x, y, locale())));
   }, [games, query]);
   const tiles = useMemo<Tile[]>(() => [...apps.map((app) => ({ kind: "app" as const, app })), { kind: "add" }], [apps]);
   const [selection, setSelection] = useState<{ id?: string | null; index: number }>({ index: 0 });
@@ -188,6 +194,7 @@ export function Apps({ active }: { active: boolean }) {
         focused={n === i}
         nearby={n >= i - 1 && xOf(n) <= 150 * rem}
         running={running.some((r) => r.id === x.app.id)}
+        starting={appStarting(running, x.app.id)}
         armed={armed === x.app.id}
         closing={closingIds.includes(x.app.id)}
         onClick={() => { setIndex(n); open(n); }}

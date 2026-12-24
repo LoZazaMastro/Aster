@@ -207,8 +207,8 @@ impl ArtworkProviders<'_> {
         !self.steam_key.is_empty() && !self.steam_unavailable.load(Ordering::Relaxed)
     }
 
-    fn steam_result<T>(&self, result: Result<T, String>) -> Option<T> {
-        if result.as_ref().is_err_and(|error| matches!(error.as_str(), crate::art::SGDB_KEY_REJECTED | "SteamGridDB request limit reached")) {
+    fn steam_result<T>(&self, result: Result<T, crate::failure::Failure>) -> Option<T> {
+        if result.as_ref().is_err_and(crate::art::sgdb_stops_for_now) {
             self.steam_unavailable.store(true, Ordering::Relaxed);
         }
         result.ok()
@@ -334,6 +334,11 @@ fn original_box_range(console: &str, japan: bool) -> (f64, f64) {
     }
 }
 
+/// The catalog's regions whose boxes follow the Japanese shape.
+fn eastern_region(region: &str) -> bool {
+    ["Japan", "Asia", "Korea", "China", "Taiwan", "Hong Kong"].iter().any(|name| region.trim().eq_ignore_ascii_case(name))
+}
+
 fn original_box_for_console(info: ImageInfo, range: (f64, f64), longbox: bool) -> bool {
     info.width >= 96 && info.height >= 96 && ((range.0..=range.1).contains(&info.aspect())
         || longbox && (0.56..=0.74).contains(&info.aspect()))
@@ -347,20 +352,32 @@ fn explicitly_special(source: &str) -> bool {
         .iter().any(|label| name.contains(label))
 }
 
-async fn original_launchbox_cover(
+async fn launchbox_front(
     http: &reqwest::Client, dir: &Path, metadata: &ReviewMetadata, console: &str,
     region: Option<&str>, failures: &AtomicUsize,
-) -> Option<String> {
+) -> Option<(usize, String)> {
     let markets = region.and_then(crate::emulation_metadata::region_order).unwrap_or_default();
     let catalog_id = metadata.database_id;
     if metadata.covers.is_empty() { return None; }
     let id = catalog_id.to_string();
     crate::log::emulation("INFO", "cover", &id, format_args!(
         "console={console} LaunchBox region order={markets:?} candidates={}", metadata.covers.len()));
-    let range = original_box_range(console, markets.first() == Some(&"Japan"));
+    let japan_market = markets.first() == Some(&"Japan");
     let longbox = console == "ps1" && matches!(metadata.year, Some(1995..=1997))
         && (markets.is_empty() || markets.first() == Some(&"North America"));
-    for (index, source) in metadata.covers.iter().enumerate() {
+    // Point 200: a Super Famicom or Japanese N64 box stands upright, the western ones lie on their side. The
+    // shape follows the picture's own region, so a game LaunchBox only has in its Japanese box keeps it
+    // (976 SNES and 84 N64 games on 18 Dec). Boxes of the market's own shape still come first, in the
+    // market's order, so a game that had an original box keeps the same one; without a market, the West's.
+    let eastern = |index: usize| metadata.cover_region(index).map_or(japan_market, eastern_region);
+    let mut order: Vec<usize> = (0..metadata.covers.len()).collect();
+    // Only where the two shapes differ (N64, SNES): elsewhere the catalog's order is kept as it was.
+    if original_box_range(console, true) != original_box_range(console, false) {
+        order.sort_by_key(|&index| eastern(index) != japan_market);
+    }
+    for index in order {
+        let source = &metadata.covers[index];
+        let range = original_box_range(console, eastern(index));
         let candidate = index + 1;
         let wanted = move |info: ImageInfo| {
             let accepted = original_box_for_console(info, range, longbox);
@@ -373,7 +390,7 @@ async fn original_launchbox_cover(
         };
         if let Some((_, path)) = load_image(http, dir, source, wanted, failures).await {
             crate::log::emulation("INFO", "cover", &id, format_args!("LaunchBox selected candidate={candidate}"));
-            return Some(path);
+            return Some((index, path));
         }
     }
     None
@@ -383,23 +400,24 @@ async fn prepare_game(
     http: &reqwest::Client, dir: &Path, mut metadata: ReviewMetadata, console: &str,
     region: Option<&str>, providers: &ArtworkProviders<'_>, failures: &AtomicUsize,
 ) -> ReviewMetadata {
-    metadata.covers.retain(|source| !explicitly_special(source) || {
-        crate::log::emulation("INFO", "cover", &metadata.database_id.to_string(), format_args!(
-            "LaunchBox candidate rejected: labeled edition"));
+    let id = metadata.database_id.to_string();
+    // Regions stay with their covers: the shape check reads each cover's own region.
+    metadata.retain_covers(|source| !explicitly_special(source) || {
+        crate::log::emulation("INFO", "cover", &id, format_args!("LaunchBox candidate rejected: labeled edition"));
         false
     });
-    let (original, square) = tokio::join!(
-        original_launchbox_cover(http, dir, &metadata, console, region, failures),
-        missing_artwork(http, dir, providers, &metadata.title, console, ArtworkSlot::SquareCover),
+    let (front, square) = tokio::join!(
+        launchbox_front(http, dir, &metadata, console, region, failures),
+        missing_artwork(http, dir, providers, metadata.lookup_title(), console, ArtworkSlot::SquareCover),
     );
-    metadata.square_covers = square.filter(|path| original.as_ref() != Some(path)).into_iter().collect();
-    metadata.covers = original.into_iter().collect();
-    metadata.backgrounds = preferred_background(http, dir, &metadata.backgrounds, &metadata.title, console, providers, failures)
+    metadata.set_prepared_cover(console, front);
+    metadata.square_covers = square.filter(|path| metadata.covers.first() != Some(path)).into_iter().collect();
+    metadata.backgrounds = preferred_background(http, dir, &metadata.backgrounds, metadata.lookup_title(), console, providers, failures)
         .await.into_iter().collect();
     let logo = ArtworkSlot::Logo;
     let logo_path = match first_image(http, dir, &metadata.logos, logo.filter(), failures).await {
         Some(path) => Some(path),
-        None => missing_artwork(http, dir, providers, &metadata.title, console, logo).await,
+        None => missing_artwork(http, dir, providers, metadata.lookup_title(), console, logo).await,
     };
     metadata.logos = logo_path.into_iter().collect();
     metadata
@@ -457,7 +475,6 @@ pub(crate) async fn download(
 pub(crate) async fn emulation_association_metadata(
     app: tauri::AppHandle, platform: String, database_id: u64, region: Option<String>,
 ) -> Result<ReviewMetadata, String> {
-    use tauri::Manager;
     let console = crate::emulation_catalog::console_by_id(&platform).ok_or("Unknown emulation console")?.id;
     if database_id == 0 { return Err("Invalid value".into()); }
     let isolated = crate::isolated_data_dir().is_some();
@@ -466,12 +483,23 @@ pub(crate) async fn emulation_association_metadata(
     let archive = crate::emulation_metadata::catalog_archive(&dir, &cancelled, isolated).await
         .ok_or("The emulation catalog is unavailable")?;
     let reading = cancelled.clone();
-    let mut metadata = tauri::async_runtime::spawn_blocking(move || {
+    let metadata = tauri::async_runtime::spawn_blocking(move || {
         let selected = std::collections::HashSet::from([(console, database_id)]);
         crate::emulation_metadata::exact_ids(&archive, &selected, &reading)
             .and_then(|mut found| found.remove(&(console, database_id)))
     }).await.ok().flatten().ok_or("The emulation catalog could not be read")?;
-    if let Some(region) = region.as_deref().filter(|region| region.len() <= 64) { metadata.prefer_region(region); }
+    Ok(prepared_record(&app, metadata, console, region.as_deref()).await)
+}
+
+/// The record's pictures, checked and saved as at review: its original box first. Without the network
+/// (or in an isolated instance) only the facts come back, never a picture that was not checked and saved.
+pub(crate) async fn prepared_record(
+    app: &tauri::AppHandle, mut metadata: ReviewMetadata, console: &'static str, region: Option<&str>,
+) -> ReviewMetadata {
+    use tauri::Manager;
+    let isolated = crate::isolated_data_dir().is_some();
+    let dir = crate::paths::get().cache().join("emulation");
+    if let Some(region) = region.filter(|region| region.len() <= 64) { metadata.prefer_region(region); }
     let artwork_dir = dir.join("artwork");
     let http = reqwest::Client::builder()
         .user_agent(concat!("Aster/", env!("CARGO_PKG_VERSION"), " (emulation artwork)"))
@@ -485,17 +513,17 @@ pub(crate) async fn emulation_association_metadata(
         && app.asset_protocol_scope().allow_directory(&artwork_dir, true).is_ok();
     let Some(http) = http.filter(|_| ready) else {
         // As in a scan without the network: the facts, and no picture that was not checked and saved.
-        metadata.covers.clear();
+        metadata.retain_covers(|_| false);
         metadata.backgrounds.clear();
         metadata.logos.clear();
-        return Ok(metadata);
+        return metadata;
     };
     let state = app.state::<crate::store::AppState>();
     let providers = ArtworkProviders {
         state: &state, steam_key: state.user.lock().unwrap().settings.steamgriddb_key.trim().to_owned(),
         steam_unavailable: AtomicBool::new(false),
     };
-    Ok(prepare_game(&http, &artwork_dir, metadata, console, region.as_deref(), &providers, &AtomicUsize::new(0)).await)
+    prepare_game(&http, &artwork_dir, metadata, console, region, &providers, &AtomicUsize::new(0)).await
 }
 
 /// Request 150: the onboarding's «Square» example is the game's own IGN square cover (as the library
@@ -559,6 +587,8 @@ pub(crate) fn prepared_directory() -> PathBuf {
     crate::paths::get().cache().join("emulation").join("artwork")
 }
 
+/// A full, uncropped catalog front takes precedence over generated crops.
+/// The file name alone does not distinguish an arcade flyer or fanart from a box.
 pub(crate) fn has_original_cover(art: &crate::model::Art) -> bool {
     art.cover.first().is_some_and(|source| launchbox_filename(source) && is_prepared_file(&prepared_directory(), source))
 }
@@ -608,6 +638,18 @@ pub(crate) fn retain_prepared_art(art: &mut crate::model::Art, directory: &Path)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_japanese_box_is_judged_by_its_own_region() {
+        let jp = ImageInfo { width: 1608, height: 2231 };
+        let usa = ImageInfo { width: 1373, height: 1000 };
+        for region in ["Japan", "asia ", "Korea"] { assert!(eastern_region(region)); }
+        for region in ["North America", "Europe", "World", ""] { assert!(!eastern_region(region)); }
+        // A dump without a market: the Japanese box is accepted as Japanese, the western one as western.
+        assert!(original_box_for_console(jp, original_box_range("snes", eastern_region("Japan")), false));
+        assert!(original_box_for_console(usa, original_box_range("snes", eastern_region("North America")), false));
+        assert!(!original_box_for_console(usa, original_box_range("n64", eastern_region("Japan")), false));
+    }
 
     #[test]
     fn original_box_shape_allows_western_n64_and_playstation_longboxes() {

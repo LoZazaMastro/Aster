@@ -317,6 +317,7 @@ pub(crate) fn select(
     if !matches!(official, Ok(Some(marker)) if marker.trim() == pin.official_archive_sha256)
         || !verified(stock, None, &pin.official_exe_sha256, &VERIFIED_STOCK)
     {
+        crate::log::info("Cemu: installed version differs from the one the TV-frame runtime was made for, starting Cemu itself");
         return Ok(None);
     }
     let sidecar = root.join(SIDECAR);
@@ -333,6 +334,7 @@ pub(crate) fn select(
         &pin.candidate.sha256,
         &VERIFIED_SIDECAR,
     ) {
+        crate::log::warn("Cemu: the TV-frame runtime is missing or changed, starting Cemu itself");
         return Ok(None);
     }
     if super::managed_binary_running(stock).unwrap_or(true) {

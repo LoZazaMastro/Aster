@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::State;
 
+use crate::failure::{Code, Failure};
 use crate::store::{secret, AppState};
 
 const API: &str = "https://api.strem.io/api/";
@@ -140,7 +141,10 @@ fn account_key(app: &AppState) -> Option<String> {
     secret::open_sealed(&sealed).filter(|key| !key.is_empty())
 }
 
-async fn poll_device(code: &str) -> Result<Option<DeviceSession>, String> {
+// A refused exchange ends the attempt as expired, so it carries a code.
+const EXCHANGE_FAILED: Failure = Failure::fixed(Code::StremioExchangeFailed, "Could not exchange the Stremio sign-in code");
+
+async fn poll_device(code: &str) -> Result<Option<DeviceSession>, Failure> {
     let response = read_json(client()?.get(format!("{LINK}read"))
         .query(&[("type", "Read"), ("code", code)])).await?;
     let approval = response.pointer("/result/authKey").and_then(Value::as_str).filter(|key| !key.is_empty());
@@ -152,9 +156,9 @@ async fn poll_device(code: &str) -> Result<Option<DeviceSession>, String> {
         return Err("Stremio could not check the sign-in code".into());
     };
     let session = api("loginWithToken", json!({"type":"LoginWithToken","token":approval})).await
-        .map_err(|_| "Could not exchange the Stremio sign-in code")?;
+        .map_err(|_| EXCHANGE_FAILED)?;
     let key = session.get("authKey").and_then(Value::as_str).filter(|key| !key.is_empty())
-        .ok_or("Could not exchange the Stremio sign-in code")?;
+        .ok_or(EXCHANGE_FAILED)?;
     Ok(Some(DeviceSession { key: key.into(), separate: key != approval }))
 }
 
@@ -240,11 +244,11 @@ pub async fn stremio_link_poll(app: State<'_, AppState>, link: State<'_, Stremio
                     Err("Could not protect the Stremio session on this PC".into())
                 }
                 (Ok(None), _) => Ok(LinkStatus::Pending),
-                (Err(error), _) if error == "Could not exchange the Stremio sign-in code" => {
+                (Err(error), _) if error.is(Code::StremioExchangeFailed) => {
                     flow.cancel();
                     Ok(LinkStatus::Expired)
                 }
-                (Err(error), _) => Err(error.clone()),
+                (Err(error), _) => Err(error.message().to_owned()),
             }
         }
     };

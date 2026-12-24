@@ -36,17 +36,23 @@ fn median(mut values: Vec<f64>) -> Option<f64> {
 }
 
 /// Console ids and the covers to measure for each: the first original cover of up to [`SAMPLES`] games,
-/// only files Aster saved itself.
-fn samples(games: &[crate::model::Game]) -> BTreeMap<String, Vec<String>> {
-    let mut found = BTreeMap::<String, Vec<String>>::new();
+/// only files Aster saved itself. A console with none of those (its boxes came from another provider, were
+/// chosen by hand or were saved by an older build under another name) is measured on the covers it shows,
+/// so its tiles still take the shape of its boxes instead of the 2:3 default (issue #14).
+fn samples(games: &[crate::model::Game]) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
+    let mut found = BTreeMap::<String, (Vec<String>, Vec<String>)>::new();
     for game in games {
         let Some(console) = game.emulation_platform.as_deref().filter(|id| !id.is_empty()) else { continue };
-        if !crate::emulation_review_artwork::has_original_cover(&game.art) { continue; }
         let Some(cover) = game.art.cover.first() else { continue };
-        let list = found.entry(console.to_owned()).or_default();
+        let (original, shown) = found.entry(console.to_owned()).or_default();
+        let list = if crate::emulation_review_artwork::has_original_cover(&game.art) { original } else { shown };
         if list.len() < SAMPLES { list.push(cover.clone()); }
     }
     found
+}
+
+fn measure(covers: &[String]) -> Option<f64> {
+    median(covers.iter().filter_map(|path| ratio(path)).collect())
 }
 
 #[tauri::command]
@@ -54,8 +60,8 @@ pub(crate) async fn emulation_cover_aspects(app: AppHandle) -> Result<BTreeMap<S
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let wanted = samples(&crate::snapshot_inner(&state, false));
-        wanted.into_iter().filter_map(|(console, covers)| {
-            let ratio = median(covers.iter().filter_map(|path| ratio(path)).collect())?;
+        wanted.into_iter().filter_map(|(console, (original, shown))| {
+            let ratio = measure(&original).or_else(|| measure(&shown))?;
             Some((console, (ratio * 1000.0).round() / 1000.0))
         }).collect()
     }).await.map_err(|_| "Could not read the covers".to_owned())

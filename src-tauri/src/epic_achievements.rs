@@ -8,7 +8,7 @@ use std::{
 use reqwest::{header::{HeaderMap, RETRY_AFTER}, Client, StatusCode, Url};
 use serde_json::{json, Value};
 
-use crate::{accounts::parse_iso, model::Achievement};
+use crate::{accounts::parse_iso, failure::Code, model::Achievement};
 
 pub(super) const UNAVAILABLE: &str = "Epic achievements are temporarily unavailable";
 /// Legacy hidden WebView profile, retained for account disconnection cleanup.
@@ -40,9 +40,19 @@ pub(super) enum ReadError {
 }
 
 impl ReadError {
+    /// The code the log and the achievement page share for this reason.
+    pub(super) fn code(self) -> Code {
+        match self {
+            Self::MissingCatalog => Code::EpicCatalogMissing,
+            Self::SessionRejected | Self::Blocked => Code::EpicAchievementsRefused,
+            _ => Code::EpicAchievementsUnavailable,
+        }
+    }
+
     fn host_delay(self) -> Option<Duration> {
         let delay = match self {
-            Self::Challenge => Duration::from_secs(15 * 60),
+            // The first pause; it grows when the challenge comes back (Backoff).
+            Self::Challenge => Backoff::FIRST,
             Self::RateLimited(delay) => delay.unwrap_or(Duration::from_secs(90)),
             Self::ServiceUnavailable(delay) => delay.unwrap_or(Duration::from_secs(60)),
             _ => return None,
@@ -154,12 +164,22 @@ async fn private_list(http: &Client, access: &str, account: &str, namespace: &st
     let now = Instant::now();
     let mut cache = cache.lock().unwrap();
     if let Err(error) = &result {
-        if let Some(delay) = error.host_delay() {
+        // A challenge that reached this point came from every way Aster has to ask: the host is
+        // left alone for a pause that grows each time it happens again.
+        let delay = if *error == ReadError::Challenge {
+            HOST_CHALLENGED.lock().unwrap().begin(now).or_else(|| error.host_delay())
+        } else { error.host_delay() };
+        if let Some(delay) = delay {
             // Use a monotonic deadline. A server-supplied duration may overflow the platform clock.
             let until = now.checked_add(delay).unwrap_or(now + Duration::from_secs(24 * 60 * 60));
             cache.cooldown = Some((until, *error));
+            if *error == ReadError::Challenge {
+                crate::failure::warn(error.code(), &format!("[epic achievements] the store challenged every request: nothing asked for {} minutes", delay.as_secs() / 60));
+            }
         }
         crate::log::info(&format!("[epic achievements] Personal progress unavailable ({error:?})"));
+    } else {
+        HOST_CHALLENGED.lock().unwrap().end();
     }
     if generation != cache.generation { return Err(ReadError::SessionRejected); }
     let ttl = match &result { Ok(_) => Some(LIST_TTL), Err(error) => error.title_delay() };
@@ -298,10 +318,43 @@ fn response_status(status: StatusCode, headers: &HeaderMap) -> Result<(), ReadEr
     }
 }
 
+/// A pause that grows each time it has to start again: 30 minutes, then an hour, up to 8 hours.
+/// Kept in memory for the session; a request that goes through ends it.
+#[derive(Default)]
+struct Backoff { until: Option<Instant>, strikes: u32 }
+
+impl Backoff {
+    const FIRST: Duration = Duration::from_secs(30 * 60);
+    const LONGEST: Duration = Duration::from_secs(8 * 60 * 60);
+
+    fn active(&self, now: Instant) -> bool { self.until.is_some_and(|until| now < until) }
+
+    /// Starts the pause and tells how long it is. Nothing while one is already running, so two
+    /// requests refused together count once.
+    fn begin(&mut self, now: Instant) -> Option<Duration> {
+        if self.active(now) { return None; }
+        let delay = Self::FIRST.saturating_mul(1 << self.strikes.min(8)).min(Self::LONGEST);
+        self.strikes = self.strikes.saturating_add(1);
+        self.until = Some(now.checked_add(delay).unwrap_or(now));
+        Some(delay)
+    }
+
+    fn end(&mut self) { *self = Self::default(); }
+}
+
+/// Cloudflare challenged Aster's own connection to the store's GraphQL: it is left alone for the
+/// pause, and requests go straight through the system's transport, which the store accepts.
+static DIRECT_CHALLENGED: Mutex<Backoff> = Mutex::new(Backoff { until: None, strikes: 0 });
+/// Both ways were challenged: nothing at all is asked of the host for the pause.
+static HOST_CHALLENGED: Mutex<Backoff> = Mutex::new(Backoff { until: None, strikes: 0 });
+
 async fn store_query(http: &Client, access: &str, request: &Value) -> Result<Value, ReadError> {
     // The shared store client is HTTPS-only and never follows redirects. Override its
     // user agent for this endpoint only. Both transports send the same JSON bytes.
     let payload = request.to_string();
+    if DIRECT_CHALLENGED.lock().unwrap().active(Instant::now()) {
+        return curl_query(access, &payload).await;
+    }
     let mut response = http.post(STORE_GRAPHQL).bearer_auth(access)
         .header(reqwest::header::USER_AGENT, ACHIEVEMENTS_AGENT)
         .header(reqwest::header::ACCEPT, "application/json")
@@ -315,9 +368,19 @@ async fn store_query(http: &Client, access: &str, request: &Value) -> Result<Val
                 error = refusal(&bytes);
             }
         }
-        crate::log::warn(&format!("[epic achievements] Store GraphQL HTTP {} ({error:?})", status.as_u16()));
+        if error == ReadError::Challenge {
+            // One line when the pause starts, not one per request: this used to be written twice
+            // every half minute for as long as a game ran.
+            if let Some(pause) = DIRECT_CHALLENGED.lock().unwrap().begin(Instant::now()) {
+                crate::failure::warn(error.code(), &format!("[epic achievements] Store GraphQL HTTP {} (Challenge): direct requests paused for {} minutes",
+                    status.as_u16(), pause.as_secs() / 60));
+            }
+        } else {
+            crate::failure::warn(error.code(), &format!("[epic achievements] Store GraphQL HTTP {} ({error:?})", status.as_u16()));
+        }
         return after_http_error(status, error, || curl_query(access, &payload)).await;
     }
+    DIRECT_CHALLENGED.lock().unwrap().end();
     let bytes = crate::external_stores::response_bytes(&mut response, RESPONSE_LIMIT).await
         .map_err(|_| ReadError::Unavailable)?;
     graphql_body(&bytes)
@@ -433,7 +496,7 @@ fn curl_response(output: &[u8]) -> Result<Value, ReadError> {
     let body = parts.next().filter(|body| body.len() <= RESPONSE_LIMIT).ok_or(ReadError::Unavailable)?;
     if let Err(mut error) = response_status(status, &headers) {
         if error == ReadError::Blocked { error = refusal(body); }
-        crate::log::warn(&format!("[epic achievements] Store GraphQL HTTP {} via curl ({error:?})", status.as_u16()));
+        crate::failure::warn(error.code(), &format!("[epic achievements] Store GraphQL HTTP {} via curl ({error:?})", status.as_u16()));
         return Err(error);
     }
     graphql_body(body)
@@ -841,6 +904,26 @@ mod tests {
         assert!(!session_rejected(&denied));
         assert_eq!(graphql_denial(&fixture("not_found")), None);
         assert!(!session_rejected(&fixture("not_found")));
+    }
+
+    #[test]
+    fn a_challenge_pauses_for_longer_each_time_and_counts_once() {
+        let start = Instant::now();
+        let minutes = |m: u64| Duration::from_secs(m * 60);
+        let mut pause = Backoff::default();
+        assert!(!pause.active(start));
+        assert_eq!(pause.begin(start), Some(minutes(30)));
+        assert_eq!(pause.begin(start + minutes(1)), None, "a second refusal during the pause starts nothing");
+        assert!(pause.active(start + minutes(29)) && !pause.active(start + minutes(30)));
+        let mut now = start + minutes(30);
+        for expected in [60, 120, 240, 480, 480, 480] {
+            assert_eq!(pause.begin(now), Some(minutes(expected)));
+            now += minutes(expected);
+        }
+        pause.end();
+        assert!(!pause.active(now));
+        assert_eq!(pause.begin(now), Some(minutes(30)), "an answer that went through starts the count again");
+        assert_eq!(ReadError::Challenge.host_delay(), Some(minutes(30)));
     }
 
     #[test]

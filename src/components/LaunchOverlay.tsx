@@ -5,10 +5,10 @@ import { useGameAudio } from "../gameMedia";
 import { useUserMusicBlocks } from "../userMusicPlayback";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { api, dismissNativeCurtain, isTauri } from "../api";
+import { dismissNativeCurtain, isTauri } from "../api";
 import { Layer, onInputOwnerLost, useInput, type Device } from "../input";
-import { errorText, t } from "../i18n";
-import { gameById, toast, useStore } from "../store";
+import { t } from "../i18n";
+import { gameById, useStore } from "../store";
 import { installLabel } from "../util";
 import { LaunchScene, HIDE_HOLD_MS, hideResidual, type HideHold } from "./LaunchScene";
 import { SteamDialogFrame } from "./SteamDialogFrame";
@@ -24,6 +24,7 @@ export function LaunchOverlay() {
   const settings = useStore((s) => launching ? s.settings?.aster?.gameMedia?.[launching.id]?.curtain : undefined);
   const masterVolume = useStore((s) => s.settings?.aster?.launchSoundbiteVolume);
   const visible = !!launching && !settings?.hidden;
+  const covered = useStore(s => s.overlay === "menu");
   const clientHandoff = visible && launching?.phase === "timeout" && game?.source === "battlenet" && isTauri;
   const starting = visible && launching?.phase === "starting" && !!settings?.track;
   const userMusic = useUserMusicBlocks(starting);
@@ -50,9 +51,9 @@ export function LaunchOverlay() {
     return () => window.clearTimeout(timer);
   }, [transition]);
   const atContact = !transition || (impact === transition && transition.hasTrack);
-  useGameAudio(settings?.track, starting && atContact && !userMusic && !launching?.revealed, masterVolume, failed, reportLength);
+  useGameAudio(settings?.track, starting && atContact && !userMusic && !launching?.revealed && !launching?.page, masterVolume, failed, reportLength);
 
-  const canHide = visible && launching.phase === "starting" && !launching.revealed;
+  const canHide = visible && !covered && launching.phase === "starting" && !launching.revealed;
   const request = launching?.request;
   const [hold, setHold] = useState<HideHold>();
   const pressing = useRef<HideHold | undefined>(undefined);
@@ -122,19 +123,28 @@ export function LaunchOverlay() {
       } else if (launching?.phase === "timeout" || launching?.phase === "error") return dismiss();
       return "silent";
     }
-    if (action === "x" && managingSteam) {
-      return void api.openSteamDownloads().catch((error) => toast(errorText(error), "warn"));
-    }
     return "silent";
-  }, Layer.modal, visible, (action) => !isTauri && canHide && action === "b");
+  }, Layer.modal, visible && !covered, (action) => !isTauri && canHide && action === "b");
 
-  // Home or the fullscreen recovery has already released the native curtain.
+  // Native recovery or the end of the launch released this specific curtain.
   useEffect(() => {
     if (!isTauri) return;
     let stop = () => {};
     let ended = false;
     void listen<string | null>("game-launch-dismiss", ({ payload }) => useStore.setState((s) => ({
       launching: payload == null || s.launching?.id === payload ? null : s.launching,
+    })))
+      .then((unlisten) => { if (ended) unlisten(); else stop = unlisten; });
+    return () => { ended = true; stop(); };
+  }, []);
+
+  // A launcher's own window is in use: the sound ends, the scene waits underneath for the game.
+  useEffect(() => {
+    if (!isTauri) return;
+    let stop = () => {};
+    let ended = false;
+    void listen<string>("game-launch-page", ({ payload }) => useStore.setState((s) => ({
+      launching: s.launching?.id === payload ? { ...s.launching, page: true } : s.launching,
     })))
       .then((unlisten) => { if (ended) unlisten(); else stop = unlisten; });
     return () => { ended = true; stop(); };
@@ -151,10 +161,13 @@ export function LaunchOverlay() {
 
   // Never a hard cut: the curtain fades away whether it ends by itself or is dismissed with B.
   const shown = !!launching && !!game && visible;
+  // The native fade has finished. Keep the backdrop under the panel while the
+  // watcher confirms the game, without replaying the title or hiding dialogs.
+  const released = launching?.revealed && (launching.phase === "starting" || launching.phase === "started");
   return <AnimatePresence>
-    {shown && <motion.div key={game.id} className="launch-fade" initial={{ opacity: 1 }} exit={{ opacity: 0 }}
+    {shown && <motion.div key={game.id} className="launch-fade" data-released={released || undefined} inert={covered} initial={{ opacity: 1 }} exit={{ opacity: 0 }}
       transition={{ duration: reduced ? .2 : .55, ease: [.4, 0, .2, 1] }}>
-      {!clientHandoff && <LaunchScene game={game} settings={settings} phase={launching.phase} transition={transition} hold={canHide ? launching.hideHold ?? hold : undefined}
+      {!clientHandoff && !released && <LaunchScene game={game} settings={settings} covered={covered} phase={launching.phase} transition={transition} hold={canHide ? launching.hideHold ?? hold : undefined}
         message={managingSteam && status ? installLabel(status) : launching.message} />}
       {(game.source === "steam" || game.emulationPlatform === "xbox360") && launching.phase === "starting" &&
         <SteamDialogFrame id={game.id} provider={game.source === "steam" ? "steam" : "xenia"} />}

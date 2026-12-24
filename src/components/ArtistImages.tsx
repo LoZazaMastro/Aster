@@ -13,7 +13,7 @@ import "./curtain-backdrop.css";
 type Kind = "portrait" | "background";
 type Images = Partial<Record<Kind, string>>;
 type Stored = { key: string; portrait?: Blob; background?: Blob };
-type Choice = { image: string; thumbnail: string; google: boolean; publisher?: string };
+type Choice = { image: string; thumbnail: string };
 export const artistImageKey = (artist: string) => artist.normalize("NFKC").trim().toLowerCase();
 let images: Record<string, Images> = Object.create(null);
 let db: Promise<IDBDatabase> | undefined;
@@ -87,8 +87,19 @@ async function bitmap(file: Blob, kind: Kind) {
   } finally { source.close(); }
 }
 
-function ArtistImageGrid({ artist, kind, choices, busy, failure, onSelect, onClose }: {
-  artist: string; kind: Kind; choices: Choice[]; busy: boolean; failure: boolean;
+/** Whether a found picture really opens. One still on its way after a moment is shown, and leaves if it fails. */
+const opens = (url: string) => new Promise<boolean>((resolve) => {
+  const picture = new Image();
+  const settle = (answer: boolean) => { window.clearTimeout(timer); resolve(answer); };
+  const timer = window.setTimeout(() => settle(true), 3000);
+  picture.referrerPolicy = "no-referrer";
+  picture.onload = () => settle(true);
+  picture.onerror = () => settle(false);
+  picture.src = url;
+});
+
+function ArtistImageGrid({ artist, kind, choices, busy, failure, onSelect, onClose, onBroken }: {
+  onBroken: (choice: Choice) => void; artist: string; kind: Kind; choices: Choice[]; busy: boolean; failure: boolean;
   onSelect: (choice: Choice) => void; onClose: () => void;
 }) {
   const [index, setIndex] = useState(0);
@@ -96,6 +107,7 @@ function ArtistImageGrid({ artist, kind, choices, busy, failure, onSelect, onClo
   const columns = useGridColumns(grid);
   const label = t(kind === "portrait" ? "Search artist portraits" : "Search artist backgrounds");
   useScrollFocus(grid, index);
+  useEffect(() => { if (index >= choices.length && choices.length) setIndex(choices.length - 1); }, [index, choices.length]);
   useEffect(() => { grid.current?.querySelector<HTMLButtonElement>(".is-focused")?.focus({ preventScroll: true }); }, [index]);
   useInput(action => {
     if (action === "b") return onClose();
@@ -117,12 +129,9 @@ function ArtistImageGrid({ artist, kind, choices, busy, failure, onSelect, onClo
       <SetupScroll label={label} viewportRef={grid} className="curtain-backdrop-grid" frameClassName="is-panel-list">
         {choices.map((choice, n) => <button key={choice.image} type="button" className={"setting curtain-backdrop-tile" + (index === n ? " is-focused" : "")}
           style={{ aspectRatio: kind === "portrait" ? "1" : "16 / 9" }}
-          aria-label={[`${label} ${n + 1}`, choice.google ? t("Google Images") : "", choice.publisher].filter(Boolean).join(" · ")}
-          title={choice.google ? t("Google Images") : undefined}
+          aria-label={`${label} ${n + 1}`}
           tabIndex={index === n ? 0 : -1} onFocus={() => setIndex(n)} aria-disabled={busy}
-          onClick={() => { if (!busy) onSelect(choice); }}><img src={choice.thumbnail} alt="" loading="lazy"
-            referrerPolicy={choice.google ? "no-referrer" : undefined} />
-          {choice.publisher && <span aria-hidden="true">{choice.publisher}</span>}
+          onClick={() => { if (!busy) onSelect(choice); }}><img src={choice.thumbnail} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => onBroken(choice)} />
         </button>)}
       </SetupScroll>
       {failure && <p role="alert">{t("Could not save the image")}</p>}
@@ -130,8 +139,8 @@ function ArtistImageGrid({ artist, kind, choices, busy, failure, onSelect, onClo
   </div>;
 }
 
-export function ArtistImagesDialog({ artist, googlePortraits = false, onClose }: {
-  artist: string; googlePortraits?: boolean; onClose: () => void;
+export function ArtistImagesDialog({ artist, onClose }: {
+  artist: string; onClose: () => void;
 }) {
   const [failure, setFailure] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -160,10 +169,11 @@ export function ArtistImagesDialog({ artist, googlePortraits = false, onClose }:
     const id = ++request.current;
     setBusy(true); setFailure(false); setSearchMessage("");
     try {
-      const choices = googlePortraits && slot === "portrait"
-        ? await invoke<Choice[]>("artist_portrait_search", { artist })
-        : (await invoke<string[]>("artist_artwork_search", { artist, kind: slot }))
-          .map(image => ({ image, thumbnail: image, google: false }));
+      const found = await invoke<string[]>("artist_artwork_search", { artist, kind: slot });
+      if (request.current !== id) return;
+      // Sources still list pictures they have since taken down: those are not offered.
+      const good = await Promise.all(found.map(opens));
+      const choices = found.filter((_, n) => good[n]).map(image => ({ image, thumbnail: image }));
       if (request.current !== id) return;
       if (choices.length) setPicker({ slot, choices });
       else setSearchMessage(t("No artist images found"));
@@ -176,8 +186,7 @@ export function ArtistImagesDialog({ artist, googlePortraits = false, onClose }:
     const id = ++request.current;
     setBusy(true); setFailure(false);
     try {
-      const command = choice.google ? "artist_portrait_download" : "artist_artwork_download";
-      const bytes = await invoke<ArrayBuffer>(command, { image: choice.image });
+      const bytes = await invoke<ArrayBuffer>("artist_artwork_download", { image: choice.image });
       const blob = await bitmap(new Blob([bytes]), picker.slot);
       if (id !== request.current) return;
       committing.current = true;
@@ -202,7 +211,11 @@ export function ArtistImagesDialog({ artist, googlePortraits = false, onClose }:
       setFailure(false);
     };
     return <ArtistImageGrid artist={artist} kind={picker.slot} choices={picker.choices} busy={busy} failure={failure}
-      onClose={back} onSelect={choice => void applyResult(choice)} />;
+      onClose={back} onSelect={choice => void applyResult(choice)} onBroken={broken => {
+        const choices = picker.choices.filter(choice => choice.image !== broken.image);
+        if (choices.length) setPicker({ ...picker, choices });
+        else if (!committing.current) { back(); setSearchMessage(t("No artist images found")); }
+      }} />;
   }
   const actions: AccountAction[] = [];
   for (const slot of ["portrait", "background"] as const) {

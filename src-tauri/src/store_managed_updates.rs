@@ -10,8 +10,12 @@ const INVENTORY: &str = ".aster-install-files.json";
 const CHANGED: &str = "The available update changed. Check for updates again.";
 const LOCAL_FILES: &str = "This update would replace a file changed on this PC. Aster kept your installation.";
 const RUNNING: &str = "Close the game before updating it";
-const WRITE: &str = "Aster couldn't prepare this game update";
+const WRITE: Failure = Failure::fixed(Code::StoreUpdateWriteFailed, "Aster couldn't prepare this game update");
 type Inventory = BTreeMap<String, String>;
+
+#[path = "store_file_check.rs"]
+mod file_check;
+pub(crate) use file_check::{can_check_files, start_file_check};
 
 #[derive(serde::Serialize)]
 pub(crate) struct AvailableUpdate {
@@ -78,17 +82,25 @@ impl Drop for Staging {
     }
 }
 
-fn owns_tree(dir: &Path, id: &str) -> bool {
+pub(super) fn owns_tree(dir: &Path, id: &str) -> bool {
     ordinary(dir) && safe_tree(dir) && fs::read_to_string(dir.join(PREFIX)).ok().as_deref() == Some(id)
 }
 
-fn digest_with<H: Digest>(path: &Path, cancel: &AtomicBool) -> Result<String, String>
+/// Lists the files of a finished download in its journal again, from the inventory taken of
+/// them, so a later try checks each one against the store's manifest instead of fetching it.
+pub(super) fn journal_from_inventory(dir: &Path) -> Result<(), String> {
+    let files = read_inventory(dir).ok_or(BAD)?;
+    let journal: String = files.keys().map(|name| format!("{name}\n")).collect();
+    fs::write(dir.join(crate::epic_download::JOURNAL), journal).map_err(|_| WRITE.into())
+}
+
+fn digest_with<H: Digest>(path: &Path, cancel: &AtomicBool) -> Result<String, Failure>
 where sha2::digest::Output<H>: std::fmt::LowerHex {
     let mut file = BufReader::with_capacity(256 * 1024, fs::File::open(path).map_err(|_| WRITE)?);
     let mut hash = H::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
-        if cancel.load(Ordering::Acquire) { return Err("canceled".into()); }
+        if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
         let read = file.read(&mut buf).map_err(|_| WRITE)?;
         if read == 0 { break; }
         hash.update(&buf[..read]);
@@ -107,11 +119,21 @@ fn relative(dir: &Path, path: &Path) -> Result<(String, String), String> {
     Ok((name, key))
 }
 
+/// Await the file reader even on cancellation. Cleanup may remove the staging
+/// directory as soon as this function returns.
+pub(crate) async fn record_inventory(dir: &Path, files: Vec<String>, cancel: &Arc<AtomicBool>) -> Result<(), Failure> {
+    let dir = dir.to_owned();
+    let cancel = Arc::clone(cancel);
+    tokio::task::spawn_blocking(move || record_inventory_blocking(&dir, &files, &cancel))
+        .await.map_err(|_| WRITE)?
+}
+
 /// Records only provider manifest paths. A file already present from a game run, mod,
 /// or incomplete transfer is never accepted as a provider-owned path just because it exists.
-pub(crate) fn record_inventory(dir: &Path, files: &[String], cancel: &AtomicBool) -> Result<(), String> {
+fn record_inventory_blocking(dir: &Path, files: &[String], cancel: &AtomicBool) -> Result<(), Failure> {
     let mut hashes = Inventory::new();
     for file in files {
+        if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
         let path = dir.join(file.replace('\\', "/"));
         let (_, key) = relative(dir, &path)?;
         if key == PREFIX || key == INVENTORY || !ordinary(&path) || !path.is_file() {
@@ -119,16 +141,22 @@ pub(crate) fn record_inventory(dir: &Path, files: &[String], cancel: &AtomicBool
         }
         if !hashes.contains_key(&key) { hashes.insert(key, digest_with::<Sha256>(&path, cancel)?); }
     }
-    write_inventory(dir, &hashes)
+    if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
+    Ok(write_inventory(dir, &hashes)?)
 }
 
 fn write_inventory(dir: &Path, hashes: &Inventory) -> Result<(), String> {
     if hashes.is_empty() { return Err(BAD.into()); }
-    let data = serde_json::to_vec(hashes).map_err(|_| WRITE)?;
-    let path = dir.join(INVENTORY);
-    if path.try_exists().map_err(|_| WRITE)? {
+    if dir.join(INVENTORY).try_exists().map_err(|_| WRITE)? {
         return (read_inventory(dir).as_ref() == Some(hashes)).then_some(()).ok_or_else(|| BAD.into());
     }
+    put_inventory(dir, hashes)
+}
+
+/// Writes the inventory whole, in the place of the one there may be.
+fn put_inventory(dir: &Path, hashes: &Inventory) -> Result<(), String> {
+    let data = serde_json::to_vec(hashes).map_err(|_| WRITE)?;
+    let path = dir.join(INVENTORY);
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| WRITE)?.as_nanos();
     let temporary = dir.join(format!("{INVENTORY}.{stamp:x}.new"));
     let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temporary).map_err(|_| WRITE)?;
@@ -141,6 +169,36 @@ fn write_inventory(dir: &Path, hashes: &Inventory) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether files about to join a stage (path and SHA-1) leave what its inventory lists as it is:
+/// a path both have must be the very same file.
+pub(crate) async fn fits_beside(dir: &Path, files: BTreeMap<String, String>, cancel: &Arc<AtomicBool>) -> Result<bool, Failure> {
+    let (dir, cancel) = (dir.to_owned(), Arc::clone(cancel));
+    tokio::task::spawn_blocking(move || {
+        let listed = read_inventory(&dir).ok_or(BAD)?;
+        for (name, hash) in files.iter().filter(|(name, _)| listed.contains_key(*name)) {
+            let path = dir.join(name);
+            if !ordinary(&path) || !path.is_file() || !digest_with::<sha1::Sha1>(&path, &cancel)?.eq_ignore_ascii_case(hash) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }).await.map_err(|_| WRITE)?
+}
+
+/// Adds files a DLC brought to the inventory of the stage they were put in.
+pub(crate) async fn extend_inventory(dir: &Path, files: Vec<String>, cancel: &Arc<AtomicBool>) -> Result<(), Failure> {
+    let (dir, cancel) = (dir.to_owned(), Arc::clone(cancel));
+    tokio::task::spawn_blocking(move || {
+        let mut listed = read_inventory(&dir).ok_or(BAD)?;
+        for file in &files {
+            let path = dir.join(file.replace('\\', "/"));
+            let (_, key) = relative(&dir, &path)?;
+            if key == PREFIX || key == INVENTORY || !ordinary(&path) || !path.is_file() { return Err(BAD.into()); }
+            listed.insert(key, digest_with::<Sha256>(&path, &cancel)?);
+        }
+        Ok(put_inventory(&dir, &listed)?)
+    }).await.map_err(|_| WRITE)?
+}
 
 pub(crate) fn validate_inventory_paths<'a>(dir: &Path, files: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     for file in files {
@@ -170,7 +228,7 @@ fn read_inventory(dir: &Path) -> Option<Inventory> {
 
 /// Inventory is keyed by Windows-insensitive path. Keep unowned files and edits with no
 /// conflict. A changed file in the new payload's way must be resolved outside this update.
-fn preserve_files(from: &Path, to: &Path, generated_config: Option<&str>, cancel: &AtomicBool) -> Result<bool, String> {
+fn preserve_files(from: &Path, to: &Path, generated_config: Option<&str>, cancel: &AtomicBool) -> Result<bool, Failure> {
     let old_files = read_inventory(from).ok_or(BAD)?;
     let new_files = read_inventory(to).ok_or(BAD)?;
     let mut pending = vec![from.to_owned()];
@@ -178,7 +236,7 @@ fn preserve_files(from: &Path, to: &Path, generated_config: Option<&str>, cancel
     let mut replaced_generated = false;
     while let Some(dir) = pending.pop() {
         for entry in fs::read_dir(dir).map_err(|_| BAD)? {
-            if cancel.load(Ordering::Acquire) { return Err("canceled".into()); }
+            if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
             let path = entry.map_err(|_| BAD)?.path();
             if !ordinary(&path) { return Err(BAD.into()); }
             let (name, key) = relative(from, &path)?;
@@ -191,12 +249,31 @@ fn preserve_files(from: &Path, to: &Path, generated_config: Option<&str>, cancel
                     else { digest_with::<Sha256>(&path, cancel)? };
                 if actual == *expected { continue; }
             }
-            if new_files.contains_key(&key) { return Err(LOCAL_FILES.into()); }
+            // A file of the game that was changed on this PC and that the new build carries too. It used to
+            // stop the update for good, with nothing the player could do from Aster. Now, as Legendary does:
+            // where the build did not change that file the player's copy stays; where it did, the new
+            // file is the one the game needs, and the player's copy is kept beside it.
+            if let Some(new) = new_files.get(&key) {
+                let target = to.join(&name);
+                if !ordinary(&target) || !target.is_file() { return Err(LOCAL_FILES.into()); }
+                if old_files.get(&key) == Some(new) {
+                    fs::remove_file(&target).map_err(|_| WRITE)?;
+                    fs::copy(&path, &target).map_err(|_| WRITE)?;
+                } else {
+                    let mut kept = target.into_os_string();
+                    kept.push(".before-update");
+                    let kept = PathBuf::from(kept);
+                    if !kept.try_exists().map_err(|_| WRITE)? { fs::copy(&path, &kept).map_err(|_| WRITE)?; }
+                }
+                continue;
+            }
             let target = to.join(name);
             if let Some(parent) = target.parent() { fs::create_dir_all(parent).map_err(|_| LOCAL_FILES)?; }
             if target.try_exists().map_err(|_| WRITE)? {
                 if generated_config != Some(key.as_str()) || !ordinary(&target) || !target.is_file() { return Err(LOCAL_FILES.into()); }
                 replaced_generated = true;
+                // Never write through a name the stage may share with the installed copy.
+                fs::remove_file(&target).map_err(|_| WRITE)?;
             }
             fs::copy(&path, target).map_err(|_| WRITE)?;
         }
@@ -218,6 +295,7 @@ fn primary_registry(app: &AppHandle, store: Store) -> Result<(PathBuf, HashMap<S
 
 fn save_update(app: &AppHandle, game: &Game, store: Store, previous: &Value, new: Value,
     generation: &str) -> Result<(), String> {
+    let _writer = REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (registry, rows) = primary_registry(app, store)?;
     write_updated_row(&registry, rows, &game.source_id, previous, new, generation)
 }
@@ -240,7 +318,8 @@ fn write_updated_row(registry: &Path, mut rows: HashMap<String, Value>, id: &str
 
 fn update_candidate(app: &AppHandle, game: &Game) -> Option<(Store, PathBuf, Value)> {
     let store = provider(game)?;
-    if !game.installed || !game.managed_install || store == Store::Amazon || !signed_in(app, game) { return None; }
+    // Amazon and Ubisoft update in place, in store_amazon_updates.rs and store_ubisoft.rs.
+    if !game.installed || !game.managed_install || matches!(store, Store::Amazon | Store::Ubisoft) || !signed_in(app, game) { return None; }
     let (_, mut rows) = primary_registry(app, store).ok()?;
     let row = rows.remove(&game.source_id)?;
     latest_version(&row, store)?;
@@ -532,6 +611,9 @@ async fn confirm_same_epic_update(app: &AppHandle, game: &Game, dir: &Path, row:
 }
 
 pub(crate) async fn available_updates(app: &AppHandle, sources: &[String]) -> Vec<AvailableUpdate> {
+    // Each check for updates (the first comes soon after Aster starts) also clears what earlier
+    // updates and removals had to leave behind.
+    sweep_retired(app);
     let games = app.state::<AppState>().cache.lock().unwrap().library.clone();
     let candidates: Vec<_> = games.into_iter().filter_map(|game| {
         if !sources.contains(&game.source) { return None; }
@@ -546,11 +628,12 @@ pub(crate) async fn available_updates(app: &AppHandle, sources: &[String]) -> Ve
     use futures::{stream, StreamExt};
     stream::iter(candidates).map(|(game, store, dir, row)| {
         let epic_version = epic.get(&game.source_id).cloned();
+        let newer_dlc = (store == Store::Epic).then(|| crate::epic_dlc::update_target(&row, &epic)).flatten();
         async move {
             let mut version = match store {
                 Store::Epic => epic_version?,
                 Store::Gog => crate::gog_install::latest_build_id(&game.source_id).await.ok()?,
-                Store::Amazon => return None,
+                Store::Amazon | Store::Ubisoft => return None,
             };
             let installed = latest_version(&row, store)?;
             if store == Store::Epic && !ordinary(&dir.join(INVENTORY)) {
@@ -558,44 +641,177 @@ pub(crate) async fn available_updates(app: &AppHandle, sources: &[String]) -> Ve
                 return None;
             }
             if store == Store::Epic && installed == version {
-                version = same_epic_update(app, &game, &dir, &row, installed).await?;
+                version = match same_epic_update(app, &game, &dir, &row, installed).await {
+                    Some(version) => version,
+                    None => newer_dlc?,
+                };
             }
             let repair = store == Store::Gog && (crate::gog_install::needs_dosbox_repair(&dir, &row)
                 || crate::gog_install::needs_scummvm_repair(&dir, &row));
             (!version.is_empty() && (installed != version || repair)).then_some(AvailableUpdate { id: game.id, version })
         }
-    }).buffer_unordered(4).filter_map(std::future::ready).collect().await
+    }).buffer_unordered(4).filter_map(std::future::ready).collect::<Vec<_>>().await
+        .into_iter()
+        .chain(if sources.iter().any(|source| source == "ubisoft") {
+            super::ubisoft::available_updates(app).await.into_iter()
+                .map(|(id, version)| AvailableUpdate { id, version }).collect()
+        } else { Vec::new() })
+        .chain(if sources.iter().any(|source| source == "amazon") {
+            super::amazon_updates::available_updates(app).await.into_iter()
+                .map(|(id, version)| AvailableUpdate { id, version }).collect()
+        } else { Vec::new() })
+        .collect()
 }
 
-fn game_running(app: &AppHandle, game: &Game, dir: &Path) -> bool {
+pub(super) fn game_running(app: &AppHandle, game: &Game, dir: &Path) -> bool {
     if app.state::<AppState>().running.lock().unwrap().iter().any(|r| r.id == game.id) {
         return true;
     }
+    runs_from(&program_paths(), dir)
+}
+
+/// The programs running now, by normalized path.
+fn program_paths() -> Vec<String> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut processes = System::new();
     processes.refresh_processes_specifics(ProcessesToUpdate::All, true,
         ProcessRefreshKind::nothing().with_exe(UpdateKind::Always));
-    let root = crate::launcher::normalize_dir(&dir.to_string_lossy());
     processes.processes().values().filter_map(|p| p.exe())
-        .map(|p| crate::launcher::normalize_path(&p.to_string_lossy()))
-        .any(|path| path.starts_with(&root))
+        .map(|p| crate::launcher::normalize_path(&p.to_string_lossy())).collect()
 }
 
-async fn download_update(app: &AppHandle, game: &Game, expected: &str, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+fn runs_from(programs: &[String], dir: &Path) -> bool {
+    let root = crate::launcher::normalize_dir(&dir.to_string_lossy());
+    programs.iter().any(|path| path.starts_with(&root))
+}
+
+static SWEEPING: AtomicBool = AtomicBool::new(false);
+
+/// Clears what updates and removals left on the disk: the copies an update retired while
+/// something still held them, the stage of an update a crash interrupted, folders a removal
+/// couldn't finish. A game that is running, or that has an install, update or move under way,
+/// is skipped whole and waits for the next sweep. Runs off the caller's thread, one at a time.
+pub(super) fn sweep_retired(app: &AppHandle) {
+    if SWEEPING.swap(true, Ordering::AcqRel) { return; }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let roots = install_roots(&app);
+        let mut programs = None;
+        let mut removed = 0;
+        for (store, name) in [(Store::Epic, "epic"), (Store::Gog, "gog"), (Store::Ubisoft, "ubisoft")] {
+            for root in &roots { removed += sweep_set_aside(&root.join(name), name); }
+            if store == Store::Ubisoft { continue; }
+            for (id, row) in read_registry(&app, store) {
+                let title = row["title"].as_str().unwrap_or(&id);
+                let Some(game) = crate::external_stores::entry(name, id.clone(), title, None) else { continue };
+                let Some(root) = roots.iter().find(|base| checked_path(base, &game, &row).is_some()) else { continue };
+                let Some(active) = checked_path(root, &game, &row) else { continue };
+                let store_dir = root.join(name);
+                if !has_retired(&game, &store_dir, &active) { continue; }
+                // Reserved like any other operation on the game, so an update's stage is never
+                // mistaken for a leftover.
+                let Ok(_operation) = GameOperation::claim(&game.id) else { continue };
+                if row_for(&app, &game).as_ref() != Some(&row) { continue; }
+                let programs = programs.get_or_insert_with(program_paths);
+                let busy = app.state::<AppState>().running.lock().unwrap().iter().any(|r| r.id == game.id)
+                    || retired_copies(&game, &store_dir, &active).iter().chain([&active]).any(|copy| runs_from(programs, copy));
+                if busy { continue; }
+                removed += remove_retired(&game, &store_dir, &active);
+            }
+        }
+        if removed > 0 {
+            crate::failure::log("INFO", Code::StoreRetiredCopyRemoved, &format!("removed {removed} retired game folder(s)"));
+        }
+        SWEEPING.store(false, Ordering::Release);
+    });
+}
+
+// Report cleanup separately from the transfer outcome. An absent path is
+// the only positive confirmation of cleanup after the staging guard drops.
+fn stage_removed(stage: Option<&Path>) -> bool {
+    stage.is_none_or(|path| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
+}
+
+/// What the player changed on an installed GOG or Epic game: another language (GOG), or DLC bought
+/// since the install. It goes through the same staged update as a new build.
+#[derive(Clone, Default)]
+pub(crate) struct Change {
+    pub language: Option<String>,
+    /// The Epic DLC to add, by catalog item (epic_dlc.rs). GOG brings in all the account owns.
+    pub dlcs: Vec<String>,
+}
+
+/// Brings the installed generation's own files into the stage and lists them in the download
+/// journal, so the download checks each against the new manifest and fetches only what differs:
+/// an update, a language or a DLC change downloads its own files, not the whole game again
+/// (what Legendary, gogdl and the stores' launchers do by patching in place; here the installed
+/// copy stays whole until the new one is verified). Files the player added are left to
+/// `preserve_files`. Returns the names seeded.
+///
+/// Each file is a hard link where the drive allows it: a second name for the same data, at
+/// once and without taking room, so an update needs space only for what changed. The download
+/// never writes into a seeded file; one that differs is removed from the stage and written
+/// anew (epic_download.rs, gog_download.rs), which leaves the installed copy as it was. Drives
+/// without hard links (exFAT) get a plain copy.
+fn seed_stage(from: &Path, to: &Path, cancel: &AtomicBool) -> Result<Vec<String>, Failure> {
+    let owned = read_inventory(from).ok_or(BAD)?;
+    let mut seeded = Vec::new();
+    let mut pending = vec![from.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).map_err(|_| BAD)? {
+            if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
+            let path = entry.map_err(|_| BAD)?.path();
+            if !ordinary(&path) { return Err(BAD.into()); }
+            if path.is_dir() { pending.push(path); continue; }
+            let (name, key) = relative(from, &path)?;
+            if !owned.contains_key(&key) { continue; }
+            let target = to.join(&name);
+            if let Some(parent) = target.parent() { fs::create_dir_all(parent).map_err(|_| WRITE)?; }
+            if fs::hard_link(&path, &target).is_err() { fs::copy(&path, &target).map_err(|_| WRITE)?; }
+            seeded.push(name);
+        }
+    }
+    let journal: String = seeded.iter().map(|name| format!("{name}\n")).collect();
+    fs::write(to.join(crate::gog_download::JOURNAL), journal).map_err(|_| WRITE)?;
+    Ok(seeded)
+}
+
+/// Seeded files the new build no longer has (the old language's) leave the stage before it goes in.
+fn drop_unlisted(stage: &Path, seeded: &[String]) -> Result<(), String> {
+    let listed = read_inventory(stage).ok_or(BAD)?;
+    for name in seeded {
+        let path = stage.join(name);
+        let (_, key) = relative(stage, &path)?;
+        if !listed.contains_key(&key) && ordinary(&path) && path.is_file() {
+            fs::remove_file(&path).map_err(|_| WRITE)?;
+            // Folders the removal emptied go too; a folder still holding anything stays.
+            let mut parent = path.parent();
+            while let Some(dir) = parent.filter(|dir| *dir != stage) {
+                if fs::remove_dir(dir).is_err() { break; }
+                parent = dir.parent();
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn download_update(app: &AppHandle, game: &Game, expected: &str, change: Option<&Change>, cancel: &Arc<AtomicBool>,
+    staged: &mut Option<PathBuf>) -> Result<(), Failure> {
     let store = provider(game).ok_or(BAD)?;
-    let _operation = store.lock().lock().await;
-    if cancel.load(Ordering::Acquire) { return Err("canceled".into()); }
+    let _operation = store.wait(cancel, &game.id).await?;
+    if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
     let (_, current, old_row) = update_candidate(app, game).ok_or(BAD)?;
     if game_running(app, game, &current) { return Err(RUNNING.into()); }
+    if change.is_some_and(|change| change.language.is_some()) && store != Store::Gog { return Err(BAD.into()); }
     let repair_scummvm = store == Store::Gog && crate::gog_install::needs_scummvm_repair(&current, &old_row);
     let repair = repair_scummvm || store == Store::Gog && crate::gog_install::needs_dosbox_repair(&current, &old_row);
     let installed_version = latest_version(&old_row, store).ok_or(BAD)?;
-    if expected.is_empty() || installed_version == expected && !repair { return Err(CHANGED.into()); }
+    if expected.is_empty() || installed_version == expected && !repair && change.is_none() { return Err(CHANGED.into()); }
     let root = install_roots(app).into_iter().find(|base| {
         checked_path(base, game, &old_row).as_ref() == Some(&current)
     }).ok_or(BAD)?;
     if !owns_tree(&current, &game.id) { return Err(BAD.into()); }
-    if installed_version == expected && repair_scummvm
+    if change.is_none() && installed_version == expected && repair_scummvm
         && crate::gog_install::repair_scummvm_offline(&current, &old_row).is_ok_and(|config| config.is_some()) {
         return Ok(());
     }
@@ -608,26 +824,42 @@ async fn download_update(app: &AppHandle, game: &Game, expected: &str, cancel: &
     let epic_manifest = (store == Store::Epic).then(|| crate::epic_install::update_manifest_hash(expected)).flatten();
     if let Some(hash) = epic_manifest {
         if !confirm_same_epic_update(app, game, &current, &old_row, installed_version, hash, cancel).await {
-            if cancel.load(Ordering::Acquire) { return Err("canceled".into()); }
+            if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
             return Err(CHANGED.into());
         }
     }
-    if cancel.load(Ordering::Acquire) { return Err("canceled".into()); }
+    if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
     let (mut stage, generation) = Staging::new(game, &root)?;
+    *staged = Some(stage.dir.clone());
     let mut last = Instant::now();
     progress(app, game, "downloading", 0.0, 0, 0, None);
+    // Every update starts from the installed copy: only what the new build changes is downloaded.
+    let seeded = {
+        let (from, to, stopped) = (current.clone(), stage.dir.clone(), Arc::clone(cancel));
+        tauri::async_runtime::spawn_blocking(move || seed_stage(&from, &to, &stopped)).await.map_err(|_| WRITE)??
+    };
+    transfers::step(&game.id, Step::Account);
     let mut report = |p: f32, count: u64, total: u64| {
-        if last.elapsed().as_millis() >= 250 || p >= 100.0 {
+        if let Some((phase, value)) = payload_report(store, p, count, total, last.elapsed().as_millis() >= 250) {
             last = Instant::now();
-            progress(app, game, "downloading", p.min(99.9), count, total, None);
+            progress(app, game, phase, value, count, total, None);
+            if store == Store::Epic && phase == "installing" { transfers::step(&game.id, Step::Payload); }
         }
     };
-    let language = old_row.get("language").and_then(Value::as_str);
-    let mut row = match store {
-        Store::Epic => crate::epic_install::install_version(app, game, &stage.dir, language, Some(expected), cancel, &mut report).await?,
-        Store::Gog => crate::gog_install::install_version(app, game, &stage.dir, language, Some(expected), cancel, &mut report).await?,
-        Store::Amazon => return Err(BAD.into()),
-    };
+    let language = change.and_then(|change| change.language.as_deref())
+        .or_else(|| old_row.get("language").and_then(Value::as_str));
+    let mut row = install::for_transfer(app, &game.id, async {
+        Ok::<_, Failure>(match store {
+            Store::Epic => {
+                let mut row = crate::epic_install::install_version(app, game, &stage.dir, language, Some(expected), Some((&current, &old_row)), cancel, &mut report).await?;
+                let wanted = change.map(|change| change.dlcs.as_slice()).unwrap_or_default();
+                crate::epic_dlc::complete(app, &stage.dir, &mut row, &old_row, wanted, cancel, &mut report).await?;
+                row
+            }
+            Store::Gog => crate::gog_install::install_version(app, game, &stage.dir, language, Some(expected), Some((&current, &old_row)), cancel, &mut report).await?,
+            Store::Amazon | Store::Ubisoft => return Err(BAD.into()),
+        })
+    }).await?;
     let matches_target = if let Some(hash) = epic_manifest {
         crate::epic_install::matches_manifest_hash(row["epic_manifest_sha1"].as_str(), hash)
             && latest_version(&row, store) == Some(installed_version)
@@ -635,9 +867,16 @@ async fn download_update(app: &AppHandle, game: &Game, expected: &str, cancel: &
         latest_version(&row, store) == Some(expected)
     };
     if !matches_target { return Err(CHANGED.into()); }
+    if !seeded.is_empty() { drop_unlisted(&stage.dir, &seeded)?; }
+    // A game whose program the player picked keeps it, when the store's own still isn't there.
+    if row["executable"].as_str().is_none_or(|exe| checked_exe(&stage.dir, exe).is_none()) {
+        if let Some(kept) = old_row["executable"].as_str().filter(|exe| checked_exe(&stage.dir, exe).is_some()) {
+            row["executable"] = Value::String(kept.to_owned());
+        }
+    }
     let exe = row.get("executable").and_then(Value::as_str).ok_or(BAD)?;
     if checked_exe(&stage.dir, exe).is_none() || !owns_tree(&stage.dir, &game.id) { return Err(BAD.into()); }
-    if cancel.load(Ordering::Acquire) { return Err("canceled".into()); }
+    if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
     progress(app, game, "installing", 100.0, 0, 0, None);
     if game_running(app, game, &current) { return Err(RUNNING.into()); }
     if !owns_tree(&current, &game.id) { return Err(BAD.into()); }
@@ -647,71 +886,139 @@ async fn download_update(app: &AppHandle, game: &Game, expected: &str, cancel: &
     let generated = row["generated_config"].as_str().map(str::to_owned);
     let restored_local = tauri::async_runtime::spawn_blocking(move || preserve_files(&from, &to, generated.as_deref(), &stopped))
         .await.map_err(|_| WRITE)??;
-    if cancel.load(Ordering::Acquire) { return Err("canceled".into()); }
+    if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
     if restored_local { row["generated_config"] = Value::Null; }
     row["managed_generation"] = Value::String(generation.clone());
     if checked_path(&root, game, &row).as_ref() != Some(&stage.dir) { return Err(BAD.into()); }
+    transfers::step(&game.id, Step::Registry);
     save_update(app, game, store, &old_row, row, &generation)?;
     stage.committed = true;
     update(app, game, true);
-    // The old folder may be in use, or a program may write to it during this operation.
-    // Keep it recoverable until the player uninstalls this Aster-managed game.
+    // The registry now names the new copy, verified file by file: the previous one goes at
+    // once, so an update leaves no second game on the disk. If something still holds it (the
+    // game started meanwhile, a file open elsewhere) it stays for the sweep at a later start.
+    if game_running(app, game, &current) {
+        crate::failure::warn(Code::StoreRetiredCopyKept, &format!("install {} updated while its old copy is in use; it goes at a later start", game.id));
+    } else {
+        let (retired, store_dir, active) = (game.clone(), root.join(&game.source), stage.dir.clone());
+        let _ = tauri::async_runtime::spawn_blocking(move || remove_retired(&retired, &store_dir, &active)).await;
+    }
     Ok(())
 }
 
 pub(crate) fn start_update(app: &AppHandle, game: &Game, expected_version: String) -> Result<(), String> {
+    if provider(game) == Some(Store::Epic) && crate::epic_dlc::is_update_target(&expected_version) {
+        // The game's own build is current: the same one again, with its DLC's newer files.
+        let (store, _, row) = update_candidate(app, game).ok_or(BAD)?;
+        let installed = latest_version(&row, store).ok_or(BAD)?.to_owned();
+        return start_job(app, game, installed, Some(Change::default()));
+    }
+    start_job(app, game, expected_version, None)
+}
+
+/// A language or DLC change on an installed GOG game, or new DLC for an Epic one: the newest build,
+/// with the change, through the same queue as updates (progress and cancel in the RS menu).
+pub(crate) async fn start_change(app: &AppHandle, game: &Game, change: Change) -> Result<(), String> {
+    let store = provider(game).filter(|store| matches!(store, Store::Gog | Store::Epic)).ok_or(BAD)?;
+    let (_, _, row) = update_candidate(app, game).ok_or(BAD)?;
+    if let Some(language) = &change.language {
+        if row.get("language").and_then(Value::as_str).is_some_and(|now| now.eq_ignore_ascii_case(language)) { return Ok(()); }
+    }
+    let expected = if store == Store::Epic {
+        crate::epic_install::windows_versions(app).await?.remove(&game.source_id).ok_or(BAD)?
+    } else {
+        crate::gog_install::latest_build_id(&game.source_id).await?
+    };
+    start_job(app, game, expected, Some(change))
+}
+
+fn start_job(app: &AppHandle, game: &Game, expected_version: String, change: Option<Change>) -> Result<(), String> {
+    if provider(game) == Some(Store::Amazon) { return super::amazon_updates::start_update(app, game, expected_version); }
+    if provider(game) == Some(Store::Ubisoft) { return super::ubisoft::start_update(app, game, expected_version); }
     let (store, current, _) = update_candidate(app, game).ok_or(BAD)?;
-    let source = match store { Store::Epic => "epic", Store::Gog => "gog", Store::Amazon => return Err(BAD.into()) };
+    let source = match store { Store::Epic => "epic", Store::Gog => "gog", Store::Amazon | Store::Ubisoft => return Err(BAD.into()) };
     if store == Store::Epic && !ordinary(&current.join(INVENTORY)) { return Err(BAD.into()); }
     if app.state::<AppState>().running.lock().unwrap().iter().any(|r| r.id == game.id) {
         return Err(RUNNING.into());
     }
     if expected_version.is_empty() || expected_version.len() > 512 { return Err(CHANGED.into()); }
     let token = Arc::new(AtomicBool::new(false));
-    {
+    let adds_dlc = change.as_ref().is_some_and(|change| !change.dlcs.is_empty());
+    let (ticket, label) = {
         let mut jobs = JOBS.lock().unwrap();
         if jobs.contains_key(&game.id) {
-            return if install::updating(&game.id) { Ok(()) } else { Err(install::TRANSFER_BUSY.into()) };
+            return if install::updating(&game.id) && !adds_dlc { Ok(()) } else { Err(install::TRANSFER_BUSY.into()) };
         }
         jobs.insert(game.id.clone(), token.clone());
-        install::publish_update(app, Progress { id: game.id.clone(), state: "pending".into(), ..Default::default() }, source);
-    }
+        // The row reads as a DLC from its first moment to its last.
+        let label = adds_dlc.then(|| install::ContentMark::new(&game.id, "dlc"));
+        (StoreTicket::enqueue(app, store, &game.id, Some(source)), label)
+    };
     let (app, game) = (app.clone(), game.clone());
     tauri::async_runtime::spawn(async move {
-        let result = download_update(&app, &game, &expected_version, &token).await;
+        let _job = GameOperation(Some(game.id.clone()));
+        let _label = label;
+        let mut staged = None;
+        let mut result = match ticket.wait(&token).await {
+            Ok(()) => download_update(&app, &game, &expected_version, change.as_ref(), &token, &mut staged).await,
+            Err(error) => Err(error),
+        };
+        if result.is_err() && !stage_removed(staged.as_deref()) {
+            crate::failure::warn(Code::StoreCleanupFailed, &format!("install {} update staging cleanup unconfirmed", game.id));
+            if matches!(&result, Err(e) if e.is(Code::StoreCanceled)) { result = Err(WRITE); }
+        }
         match result {
             Ok(()) => progress(&app, &game, "done", 100.0, 0, 0, None),
-            Err(error) if error == "canceled" => progress(&app, &game, "canceled", 0.0, 0, 0, None),
-            Err(error) => progress(&app, &game, "error", 0.0, 0, 0, Some(error)),
+            Err(error) if error.is(Code::StoreCanceled) => progress(&app, &game, "canceled", 0.0, 0, 0, None),
+            Err(error) => {
+                crate::failure::warn(error.code.or(Code::StoreUpdateFailed), &format!("install {} update failed: {error}", game.id));
+                progress_failure(&app, &game, "error", 0.0, 0, 0, &error)
+            }
         }
-        JOBS.lock().unwrap().remove(&game.id);
+        drop(ticket);
     });
     Ok(())
 }
 
 /// Uninstall the current folder using the existing path checks. Retired folders are only
 /// removed when they carry the identical Aster install marker and contain no links.
-pub(super) fn remove_retired(game: &Game, store_dir: &Path, active: &Path) {
-    let base = store_dir.join(&game.source_id);
-    let remove = |path: &Path| {
-        if path != active && owns_tree(path, &game.id) {
-            let _ = fs::remove_dir_all(path);
-        }
-    };
-    remove(&base);
-    let versions = store_dir.join(".aster-versions");
-    let game_versions = versions.join(&game.source_id);
-    if !ordinary(&versions) || !ordinary(&game_versions) { return; }
-    if let Ok(rows) = fs::read_dir(&game_versions) {
-        for entry in rows.flatten() {
-            let name = entry.file_name();
-            if name.to_str().is_some_and(|name| name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit())) {
-                remove(&entry.path());
+pub(super) fn remove_retired(game: &Game, store_dir: &Path, active: &Path) -> usize {
+    let mut removed = 0;
+    for copy in retired_copies(game, store_dir, active) {
+        if owns_tree(&copy, &game.id) {
+            if fs::remove_dir_all(&copy).is_ok() { removed += 1; } else {
+                crate::failure::warn(Code::StoreRetiredCopyKept, &format!("{}: a retired copy is still in use; it goes at a later start", game.id));
             }
         }
+    }
+    let versions = store_dir.join(".aster-versions");
+    let game_versions = versions.join(&game.source_id);
+    if ordinary(&versions) && ordinary(&game_versions) {
         let _ = fs::remove_dir(&game_versions);
         let _ = fs::remove_dir(&versions);
     }
+    removed
+}
+
+/// The folders that may hold an earlier copy of the game: its first folder and every update
+/// generation, all but the one in use. Whether each is Aster's to delete is checked on removal.
+fn retired_copies(game: &Game, store_dir: &Path, active: &Path) -> Vec<PathBuf> {
+    let mut copies = Vec::new();
+    let base = store_dir.join(&game.source_id);
+    if base != active && fs::symlink_metadata(&base).is_ok() { copies.push(base); }
+    let versions = store_dir.join(".aster-versions");
+    let game_versions = versions.join(&game.source_id);
+    if !ordinary(&versions) || !ordinary(&game_versions) { return copies; }
+    for entry in fs::read_dir(&game_versions).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let generation = name.to_str().is_some_and(|name| name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit()));
+        if generation && entry.path() != active { copies.push(entry.path()); }
+    }
+    copies
+}
+
+fn has_retired(game: &Game, store_dir: &Path, active: &Path) -> bool {
+    !retired_copies(game, store_dir, active).is_empty()
 }
 
 
@@ -729,7 +1036,28 @@ mod tests {
     fn seed(root: &Path, contents: &[(&str, &[u8])]) {
         fs::create_dir(root).unwrap();
         for (name, bytes) in contents { fs::write(root.join(name), bytes).unwrap(); }
-        record_inventory(root, &contents.iter().map(|(name, _)| name.to_string()).collect::<Vec<_>>(), &AtomicBool::new(false)).unwrap();
+        record_inventory_blocking(root, &contents.iter().map(|(name, _)| name.to_string()).collect::<Vec<_>>(), &AtomicBool::new(false)).unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn inventory_finishes_on_a_single_thread_runtime_before_cleanup() {
+        let root = test_dir();
+        fs::write(root.join("game.exe"), b"payload").unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        record_inventory(&root, vec!["game.exe".into()], &cancel).await.unwrap();
+        assert_eq!(read_inventory(&root).unwrap()["game.exe"], format!("{:x}", Sha256::digest(b"payload")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn canceled_inventory_never_publishes_files() {
+        let root = test_dir();
+        fs::write(root.join("game.exe"), b"payload").unwrap();
+        let cancel = Arc::new(AtomicBool::new(true));
+        let result = record_inventory(&root, vec!["game.exe".into()], &cancel).await;
+        assert_eq!(result, Err(Failure::canceled()));
+        assert!(!root.join(INVENTORY).exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn epic_sha1(contents: &[u8]) -> String {
@@ -926,27 +1254,25 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn live_gog_download_result(result: Result<Value, String>, phase: &str) -> Value {
+    fn live_gog_download_result(result: Result<Value, Failure>, phase: &str) -> Value {
         result.unwrap_or_else(|reason| {
-            let status = match reason.as_str() {
-                "qa-entitlement-missing" => "entitlement-missing",
-                "qa-baseline-build-missing" => "baseline-build-missing",
-                "qa-target-build-missing" | "qa-target-build-changed" | CHANGED => "target-build-changed",
-                "Sign in to GOG in Settings → General → Accounts to install this game"
-                    | "Sign in to GOG again in Settings → General → Accounts to install this game"
-                    | "Sign in to GOG in Settings → Accounts to install this game"
-                    | "Sign in to GOG again in Settings → Accounts to install this game" => "existing-session-rejected",
-                "GOG has no Windows download for this game" => "download-unavailable",
-                "Couldn't write the game files" => "payload-write-failed",
-                "The download finished but the game's program wasn't found" => "launch-task-missing",
-                message if message.starts_with("GOG's download servers didn't answer.") => "cdn-unavailable",
-                message if message.starts_with("GOG download failed verification") => "payload-verification-failed",
-                _ => "native-download-failed",
+            let status = match reason.code {
+                Code::StoreSignInNeeded | Code::GogSignInAgain | Code::GogLinkRequired => "existing-session-rejected",
+                Code::GogNoDownload => "download-unavailable",
+                Code::GogWriteFailed => "payload-write-failed",
+                Code::GogNetwork => "cdn-unavailable",
+                Code::GogVerificationFailed => "payload-verification-failed",
+                _ => match reason.message() {
+                    "qa-entitlement-missing" => "entitlement-missing",
+                    "qa-baseline-build-missing" => "baseline-build-missing",
+                    "qa-target-build-missing" | "qa-target-build-changed" | CHANGED => "target-build-changed",
+                    "The download finished but the game's program wasn't found" => "launch-task-missing",
+                    _ => "native-download-failed",
+                },
             };
             panic!("GOG Jill phase={phase} outcome={status}");
         })
     }
-
     #[cfg(windows)]
     #[tokio::test]
     #[ignore = "Downloads two official builds to a fresh test folder using the linked GOG account"]
@@ -1067,7 +1393,7 @@ mod tests {
         fs::create_dir(&staged).unwrap();
         fs::write(staged.join("game.exe"), b"v2").unwrap();
         fs::write(staged.join("beneath.ini"), b"generated configuration").unwrap();
-        record_inventory(&staged, &["game.exe".into()], &AtomicBool::new(false)).unwrap();
+        record_inventory_blocking(&staged, &["game.exe".into()], &AtomicBool::new(false)).unwrap();
         assert!(!read_inventory(&staged).unwrap().contains_key("beneath.ini"));
         fs::write(live.join("beneath.ini"), b"player configuration").unwrap();
         fs::create_dir(live.join("saves")).unwrap();
@@ -1083,16 +1409,36 @@ mod tests {
     }
 
     #[test]
-    fn same_length_local_modification_blocks_replacement() {
+    fn a_file_changed_on_this_pc_never_stops_the_update() {
         let root = test_dir();
         let (live, staged) = (root.join("live"), root.join("stage"));
-        seed(&live, &[("game.exe", b"v1"), ("config.ini", b"01")]);
-        seed(&staged, &[("game.exe", b"v2"), ("config.ini", b"02")]);
+        seed(&live, &[("game.exe", b"v1"), ("config.ini", b"01"), ("keys.ini", b"aa")]);
+        seed(&staged, &[("game.exe", b"v2"), ("config.ini", b"02"), ("keys.ini", b"aa")]);
         fs::write(live.join("config.ini"), b"44").unwrap();
-        assert_eq!(preserve_files(&live, &staged, None, &AtomicBool::new(false)), Err(LOCAL_FILES.into()));
+        fs::write(live.join("keys.ini"), b"zz").unwrap();
+        preserve_files(&live, &staged, None, &AtomicBool::new(false)).unwrap();
         assert_eq!(fs::read(live.join("config.ini")).unwrap(), b"44");
+        // The build changed this file: the new one goes in, the player's copy stays beside it.
         assert_eq!(fs::read(staged.join("config.ini")).unwrap(), b"02");
+        assert_eq!(fs::read(staged.join("config.ini.before-update")).unwrap(), b"44");
+        // The build did not: the player's copy stays.
+        assert_eq!(fs::read(staged.join("keys.ini")).unwrap(), b"zz");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stage_cleanup_requires_a_missing_directory() {
+        let root = test_dir();
+        let dir = root.join("stage");
+        assert!(stage_removed(None));
+        assert!(stage_removed(Some(&dir)));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(PREFIX), "gog:1").unwrap();
+        drop(Staging { dir: dir.clone(), id: "gog:2".into(), committed: false });
+        assert!(!stage_removed(Some(&dir)));
+        drop(Staging { dir: dir.clone(), id: "gog:1".into(), committed: false });
+        assert!(stage_removed(Some(&dir)));
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]
@@ -1101,7 +1447,7 @@ mod tests {
         let (live, staged) = (root.join("live"), root.join("stage"));
         seed(&live, &[("game.exe", b"v1")]);
         seed(&staged, &[("game.exe", b"v2")]);
-        assert_eq!(preserve_files(&live, &staged, None, &AtomicBool::new(true)), Err("canceled".into()));
+        assert_eq!(preserve_files(&live, &staged, None, &AtomicBool::new(true)), Err(Failure::canceled()));
         fs::remove_file(live.join(INVENTORY)).unwrap();
         assert_eq!(preserve_files(&live, &staged, None, &AtomicBool::new(false)), Err(BAD.into()));
         assert_eq!(fs::read(live.join("game.exe")).unwrap(), b"v1");

@@ -2,6 +2,9 @@ import type { Catalog } from "../i18n";
 
 /** The Library's sort and filter panel, and the hints and empty state that go with it. */
 const entries = [
+  ["Playing now", "In gioco", "En jeu", "Im Spiel", "Jugando ahora", "Сейчас играют"],
+  ["Steam Families", "Famiglie di Steam", "Familles Steam", "Steam-Familien", "Familias de Steam", "Семейные группы Steam"],
+  ["{name} is playing", "{name} sta giocando", "{name} joue", "{name} spielt", "{name} está jugando", "{name} играет"],
   ["Installed (collection)", "Installati", "Installés", "Installiert", "Instalados", "Установленные"],
   ["Downloadable", "Scaricabili", "Téléchargeables", "Herunterladbar", "Descargables", "Доступны для загрузки"],
   ["Sort and filter", "Ordina e filtra", "Trier et filtrer", "Sortieren und filtern", "Ordenar y filtrar", "Сортировка и фильтры"],

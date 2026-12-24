@@ -7,7 +7,7 @@ use serde_json::Value;
 use tauri::{AppHandle, State};
 use crate::connected_catalogs::Catalog;
 
-use crate::{model::{Achievement, Game, Launch}, store::{secret, AppState, Sources}};
+use crate::{failure::{Code, Failure}, model::{Achievement, Game, Launch}, store::{secret, AppState, Sources}};
 
 #[path = "gog_galaxy.rs"]
 mod galaxy;
@@ -30,12 +30,19 @@ const GOG_TOKEN: &str = "https://auth.gog.com/token";
 const GOG_CALLBACK: &str = "https://embed.gog.com/on_login_success?origin=client";
 const GOG_ACHIEVEMENT_ERROR: &str = "GOG achievements are temporarily unavailable";
 const GOG_LINK_REQUIRED: &str = "Link your GOG account to view achievements";
+const EPIC_LINK: Failure = Failure::fixed(Code::EpicLinkRequired, EPIC_LINK_REQUIRED);
+const EPIC_CATALOG: Failure = Failure::fixed(Code::EpicCatalogMissing, EPIC_CATALOG_REQUIRED);
+const EPIC_ACHIEVEMENTS_UNAVAILABLE: Failure = Failure::fixed(Code::EpicAchievementsUnavailable, EPIC_ACHIEVEMENT_ERROR);
+const EPIC_REFRESH_FAILED: Failure = Failure::fixed(Code::EpicRefreshFailed, "Could not refresh the Epic account");
+const EPIC_SAVE_FAILED: Failure = Failure::fixed(Code::EpicSaveFailed, "Could not save the Epic account");
+const GOG_LINK: Failure = Failure::fixed(Code::GogLinkRequired, "Link your GOG account");
 const REQUEST_LIMIT: usize = 12 * 1024 * 1024;
 
 static FLOWS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
 static MUTATIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static LIBRARY_REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static EPIC_SESSION: Mutex<Option<EpicSession>> = Mutex::new(None);
+static GOG_SESSION: Mutex<Option<GogSession>> = Mutex::new(None);
 static GOG_ACHIEVEMENT_APPS: OnceLock<Mutex<HashMap<String, Timed<Option<GogTitleApp>>>>> = OnceLock::new();
 static GOG_ACHIEVEMENT_SESSIONS: OnceLock<Mutex<HashMap<String, Timed<GogAchievementSession>>>> = OnceLock::new();
 
@@ -52,6 +59,13 @@ struct GogAchievementSession {
     sealed_refresh: String,
     access: String,
     user: String,
+}
+
+struct GogSession {
+    sealed_refresh: String,
+    access: String,
+    user: Option<String>,
+    expires: Instant,
 }
 
 #[derive(Clone)]
@@ -112,6 +126,9 @@ pub struct Status {
     available: bool,
     connected: bool,
     games: usize,
+    /// Ubisoft only: the account signed in to Aster for its own installs, by its display name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    install_account: Option<String>,
 }
 
 fn status(state: &AppState, provider: &str) -> Status {
@@ -129,7 +146,10 @@ fn status(state: &AppState, provider: &str) -> Status {
         available: matches!(provider, "amazon" | "epic" | "itch" | "ea" | "ubisoft" | "battlenet" | "gog") || config(provider).is_some(),
         connected,
         games: cache.owned_external.get(provider).filter(|_| connected).map_or(0, Vec::len),
-    }
+        install_account: (provider == "ubisoft").then(|| {
+            serde_json::from_str::<Value>(&user.accounts.ubisoft_session).ok()
+                .map(|session| session["nameOnPlatform"].as_str().unwrap_or_default().to_owned())
+        }).flatten(),    }
 }
 
 #[derive(Serialize)]
@@ -244,6 +264,93 @@ async fn link_gog_account(app: &AppHandle, state: &AppState) -> Result<Status, S
     store_authorized(state, "gog".into(), input, id, private).await
 }
 
+/// Signs a Ubisoft account in to Aster for its own installs (ubisoft_direct/): the player types
+/// on Ubisoft's own page, Aster keeps only the session it hands back. When no Ubisoft library is
+/// linked yet, the account's games become the library, read while Ubisoft Connect is closed.
+#[tauri::command]
+pub async fn link_ubisoft_account(app: AppHandle, state: State<'_, AppState>) -> Result<Status, String> {
+    static LOGIN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _login = LOGIN.try_lock().map_err(|_| "Sign-in already in progress")?;
+    crate::ubisoft_direct::init(&app);
+    if !crate::ubisoft_direct::signed_in(&state) {
+        crate::ubisoft_direct::sign_in(&app).await?;
+    }
+    let linked = Catalog::Ubisoft.linked(&state.user.lock().unwrap().accounts);
+    // The player has just asked for this: a Connect idle in the tray is closed so that the library can be read.
+    if !linked { let _ = tauri::async_runtime::spawn_blocking(crate::ubisoft_direct::close_idle_client).await; }
+    if !linked && !crate::ubisoft_direct::client_running() {
+        // A library that can't be read now comes with the next sign-in or a linked catalog.
+        if let Ok(games) = ubisoft_owned_games().await {
+            let _guard = MUTATIONS.lock().await;
+            let mut cache = state.cache.lock().unwrap();
+            cache.owned_external.insert("ubisoft".into(), games);
+            state.save_cache(&cache);
+        }
+    }
+    Ok(status(&state, "ubisoft"))
+}
+
+async fn ubisoft_owned_games() -> Result<Vec<Game>, String> {
+    let (mut demux, _) = crate::ubisoft_direct::connect_demux().await?;
+    let owned = demux.owned_games().await?;
+    Ok(ubisoft_account_games(&owned))
+}
+
+/// The library an account's rows make, with the count of each stage in the log.
+fn ubisoft_account_games(owned: &[crate::ubisoft_direct::codec::OwnedGame]) -> Vec<Game> {
+    let (rows, count) = crate::ubisoft_direct::owned_library_counted(owned);
+    crate::log::info(&format!(
+        "ubisoft account library: {} rows from Ubisoft, {} games kept ({} of them started by Ubisoft Connect only); dropped: {} not owned, {} add-ons, {} without a way to start, {} other store's copies, {} without a name, {} editions of a game already listed",
+        count.rows, count.games, count.client_only, count.not_owned, count.addons, count.no_start, count.other_store, count.unnamed, count.repeated));
+    rows.into_iter().map(|(id, name)| {
+        let launch = Launch::Uri { uri: format!("uplay://launch/{id}/0") };
+        let mut game = Game::new("ubisoft", id, name, launch);
+        game.installed = false;
+        game
+    }).collect()
+}
+
+/// Keeps the account's library current whenever Aster has just read the account's games for an
+/// install or an update check: the list is otherwise read only at sign-in. A library linked from
+/// Ubisoft Connect or Playnite is left alone.
+pub(crate) fn refresh_ubisoft_account_library(app: &AppHandle, owned: &[crate::ubisoft_direct::codec::OwnedGame]) {
+    use tauri::{Emitter, Manager};
+    let state = app.state::<AppState>();
+    if Catalog::Ubisoft.linked(&state.user.lock().unwrap().accounts) { return; }
+    let ids = |games: &[Game]| games.iter().map(|game| game.id.clone()).collect::<HashSet<_>>();
+    let before = state.cache.lock().unwrap().owned_external.get("ubisoft").map(|games| ids(games));
+    // Nothing to compare or log when the list is the one already shown.
+    let (rows, _) = crate::ubisoft_direct::owned_library_counted(owned);
+    let now: HashSet<String> = rows.iter().map(|(id, _)| format!("ubisoft:{id}")).collect();
+    if before.as_ref() == Some(&now) { return; }
+    let games = ubisoft_account_games(owned);
+    {
+        let mut cache = state.cache.lock().unwrap();
+        // Signed out, or a library linked, while the account's games were being read.
+        let user = state.user.lock().unwrap();
+        if user.accounts.ubisoft_session.is_empty() || Catalog::Ubisoft.linked(&user.accounts) { return; }
+        drop(user);
+        crate::log::info(&format!("ubisoft account library: {} games before, {} now", before.map_or(0, |ids| ids.len()), games.len()));
+        cache.owned_external.insert("ubisoft".into(), games);
+        state.save_cache(&cache);
+    }
+    let _ = app.emit("linked-library-refreshed", ());
+}
+
+/// Signs the Ubisoft account out of Aster. Games Aster installed stay and keep starting; new
+/// installs and updates go back to Ubisoft Connect until the next sign-in.
+#[tauri::command]
+pub async fn ubisoft_sign_out(state: State<'_, AppState>) -> Result<Status, String> {
+    let _guard = MUTATIONS.lock().await;
+    crate::ubisoft_direct::sign_out(&state)?;
+    if !Catalog::Ubisoft.linked(&state.user.lock().unwrap().accounts) {
+        let mut cache = state.cache.lock().unwrap();
+        if cache.owned_external.remove("ubisoft").is_some() { state.save_cache(&cache); }
+    }
+    crate::log::info("ubisoft account signed out");
+    Ok(status(&state, "ubisoft"))
+}
+
 #[tauri::command]
 pub fn external_store_begin(provider: String) -> Result<Link, String> {
     let (id, _) = config(&provider).ok_or("Account linking unavailable")?;
@@ -353,12 +460,16 @@ async fn epic_library(http: &Client, token: &str) -> Result<(Vec<Game>, bool), S
         item.get("appName")?.as_str()?.to_owned(),
         item.get("namespace")?.as_str()?.to_owned(),
         item.get("catalogItemId")?.as_str()?.to_owned(),
-    ))).filter(|(_, namespace, id)| [namespace, id].iter().all(|part| !part.is_empty() && part.len() < 100 &&
+    // Unreal Engine assets live in the namespace «ue»: never games (Legendary skips them the same way).
+    ))).filter(|(_, namespace, _)| namespace != "ue")
+        .filter(|(_, namespace, id)| [namespace, id].iter().all(|part| !part.is_empty() && part.len() < 100 &&
         part.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_'))).collect();
     let (games, complete) = stream::iter(entries.into_iter().map(|(app, namespace, item)| async move {
         let url = format!("https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace/{namespace}/bulk/items");
-        let value = json(http.get(url).bearer_auth(token)
-            .query(&[("id", item.as_str()), ("includeDLCDetails", "false"), ("includeMainGameDetails", "false")])).await?;
+        // One answer lost among hundreds must not throw the whole refresh away: asked once more.
+        let ask = || json(http.get(url.as_str()).bearer_auth(token)
+            .query(&[("id", item.as_str()), ("includeDLCDetails", "false"), ("includeMainGameDetails", "false")]));
+        let value = match ask().await { Ok(value) => value, Err(_) => ask().await? };
         let Some(data) = value.get(&item) else { return Ok(None) };
         if data.get("mainGameItem").is_some_and(|item| !item.is_null()) { return Ok(None); }
         let Some(title) = data.get("title").and_then(Value::as_str) else { return Ok(None) };
@@ -456,6 +567,7 @@ pub async fn external_store_disconnect(app: AppHandle, state: State<'_, AppState
             EPIC_SESSION.lock().unwrap().take();
             epic::forget();
         }
+        if provider == "gog" { gog_forget_access(); }
         cache.owned_external.remove(&provider);
         state.save_cache(&cache);
     }
@@ -474,7 +586,7 @@ fn token(value: &Value, field: &str) -> Option<String> {
         && value.bytes().all(|byte| byte.is_ascii_graphic())).map(str::to_owned)
 }
 
-async fn epic_session(state: &AppState, http: &Client) -> Result<EpicSession, String> {
+async fn epic_session(state: &AppState, http: &Client) -> Result<EpicSession, Failure> {
     refresh_epic_session(state, http, None).await
 }
 
@@ -484,10 +596,10 @@ fn epic_refresh_revoked(body: &Value) -> bool {
             .is_some_and(|code| code.ends_with(".invalid_refresh_token"))
 }
 
-async fn refresh_epic_session(state: &AppState, http: &Client, rejected: Option<&EpicSession>) -> Result<EpicSession, String> {
+async fn refresh_epic_session(state: &AppState, http: &Client, rejected: Option<&EpicSession>) -> Result<EpicSession, Failure> {
     let _guard = MUTATIONS.lock().await;
     let sealed_refresh = state.user.lock().unwrap().accounts.external_store_sessions.get("epic")
-        .cloned().ok_or(EPIC_LINK_REQUIRED)?;
+        .cloned().ok_or(EPIC_LINK)?;
     let (client_id, private) = config("epic").ok_or("Account linking unavailable")?;
     {
         let mut cache = EPIC_SESSION.lock().unwrap();
@@ -498,33 +610,33 @@ async fn refresh_epic_session(state: &AppState, http: &Client, rejected: Option<
             }
         }
         if rejected.is_some_and(|old| old.sealed_refresh != sealed_refresh) {
-            return Err(EPIC_LINK_REQUIRED.into());
+            return Err(EPIC_LINK);
         }
         if rejected.is_some() { cache.take(); }
     }
-    let refresh = secret::open_sealed(&sealed_refresh).ok_or(EPIC_LINK_REQUIRED)?;
+    let refresh = secret::open_sealed(&sealed_refresh).ok_or(EPIC_LINK)?;
     let mut reply = http.post(EPIC_TOKEN).basic_auth(client_id, Some(private))
         .form(&[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("token_type", "eg1")])
-        .send().await.map_err(|_| "Could not refresh the Epic account")?;
+        .send().await.map_err(|_| EPIC_REFRESH_FAILED)?;
     let status = reply.status();
     if !status.is_success() {
-        crate::log::warn(&format!("[epic session] Account refresh returned HTTP {}", status.as_u16()));
+        crate::failure::warn(Code::EpicRefreshFailed, &format!("[epic session] Account refresh returned HTTP {}", status.as_u16()));
         if matches!(status.as_u16(), 400 | 401 | 403)
             && response_bytes(&mut reply, 8192).await.ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).as_ref().is_some_and(epic_refresh_revoked)
         {
-            return Err(EPIC_LINK_REQUIRED.into());
+            return Err(EPIC_LINK);
         }
-        return Err("Could not refresh the Epic account".into());
+        return Err(EPIC_REFRESH_FAILED.with_http(status.as_u16()));
     }
-    let data = response_bytes(&mut reply, REQUEST_LIMIT).await.map_err(|_| "Could not refresh the Epic account")?;
-    let response: Value = serde_json::from_slice(&data).map_err(|_| "Could not refresh the Epic account")?;
-    let access = token(&response, "access_token").ok_or(EPIC_ACHIEVEMENT_ERROR)?;
+    let data = response_bytes(&mut reply, REQUEST_LIMIT).await.map_err(|_| EPIC_REFRESH_FAILED)?;
+    let response: Value = serde_json::from_slice(&data).map_err(|_| EPIC_REFRESH_FAILED)?;
+    let access = token(&response, "access_token").ok_or(EPIC_ACHIEVEMENTS_UNAVAILABLE)?;
     let account_id = response.get("account_id").and_then(Value::as_str).filter(|id| safe_id(id))
-        .ok_or(EPIC_ACHIEVEMENT_ERROR)?.to_owned();
+        .ok_or(EPIC_ACHIEVEMENTS_UNAVAILABLE)?.to_owned();
 
     let sealed_refresh = save_rotated_refresh(state, "epic", sealed_refresh, &refresh, &response)
-        .map_err(|_| "Could not save the Epic account")?;
+        .map_err(|_| EPIC_SAVE_FAILED)?;
     let validity = response.get("expires_in").and_then(Value::as_u64).unwrap_or(60);
     let display_name = response.get("displayName").and_then(Value::as_str).unwrap_or_default().to_owned();
     let session = EpicSession { access, account_id, display_name, sealed_refresh, expires: Instant::now() + Duration::from_secs(validity.saturating_sub(30).min(1800)) };
@@ -534,14 +646,22 @@ async fn refresh_epic_session(state: &AppState, http: &Client, rejected: Option<
 
 /// The signed-in Epic account for game downloads and launches: access token, account id
 /// and display name, refreshed with the session stored at sign-in.
-pub(crate) async fn epic_account(state: &AppState) -> Result<(String, String, String), String> {
+pub(crate) async fn epic_account(state: &AppState) -> Result<(String, String, String), Failure> {
     let session = epic_session(state, client()?).await.map_err(|error|
-        if error == EPIC_LINK_REQUIRED { "Sign in to Epic Games in Settings to install and play this game".to_owned() } else { error })?;
+        if error.is(Code::EpicLinkRequired) { Failure::fixed(Code::EpicLinkRequired, "Sign in to Epic Games in Settings to install and play this game") } else { error })?;
     Ok((session.access, session.account_id, session.display_name))
 }
 
 pub(crate) async fn epic_playtime_account(state: &AppState, rejected: Option<&EpicSession>) -> Result<EpicSession, String> {
-    refresh_epic_session(state, client()?, rejected).await
+    refresh_epic_session(state, client()?, rejected).await.map_err(String::from)
+}
+
+/// The account id and display name of this run's Epic session, without any request: for a
+/// launch while Epic cannot be reached. None when no session was made or the account changed.
+pub(crate) fn epic_known_account(state: &AppState) -> Option<(String, String)> {
+    let sealed = state.user.lock().unwrap().accounts.external_store_sessions.get("epic").cloned()?;
+    EPIC_SESSION.lock().unwrap().as_ref().filter(|saved| saved.sealed_refresh == sealed)
+        .map(|saved| (saved.account_id.clone(), saved.display_name.clone()))
 }
 
 pub(crate) fn epic_signed_in(state: &AppState) -> bool {
@@ -574,26 +694,43 @@ fn gog_user_id(response: &Value) -> Option<String> {
         .or_else(|| id.as_str().map(str::to_owned))).filter(|id| gog_number_id(id))
 }
 
-async fn gog_session(state: &AppState, http: &Client) -> Result<(String, String, Option<String>), String> {
+async fn gog_session(state: &AppState, http: &Client) -> Result<(String, String, Option<String>), Failure> {
     let _guard = MUTATIONS.lock().await;
     let sealed = state.user.lock().unwrap().accounts.external_store_sessions.get("gog")
-        .cloned().ok_or("Link your GOG account")?;
+        .cloned().ok_or(GOG_LINK)?;
     let (id, private) = config("gog").ok_or("Account linking unavailable")?;
-    let refresh = secret::open_sealed(&sealed).ok_or("Link your GOG account")?;
+    // Each refresh spends the stored token and rotates it: a still valid access token is used again.
+    if let Some(saved) = GOG_SESSION.lock().unwrap().as_ref()
+        .filter(|saved| saved.sealed_refresh == sealed && saved.expires > Instant::now()) {
+        return Ok((saved.access.clone(), sealed, saved.user.clone()));
+    }
+    let refresh = secret::open_sealed(&sealed).ok_or(GOG_LINK)?;
     let response = json(http.get(GOG_TOKEN).query(&[
         ("client_id", id), ("client_secret", private), ("grant_type", "refresh_token"),
         ("refresh_token", &refresh),
     ])).await?;
     let access = token(&response, "access_token").ok_or("Store status unavailable")?;
     let sealed = save_rotated_refresh(state, "gog", sealed, &refresh, &response)?;
-    Ok((access, sealed, gog_user_id(&response)))
+    let user = gog_user_id(&response);
+    // Without a stated lifetime the token is not kept.
+    let validity = response.get("expires_in").and_then(Value::as_u64).unwrap_or(0).saturating_sub(60).min(1800);
+    *GOG_SESSION.lock().unwrap() = (validity > 0).then(|| GogSession {
+        sealed_refresh: sealed.clone(), access: access.clone(), user: user.clone(), expires: Instant::now() + Duration::from_secs(validity),
+    });
+    Ok((access, sealed, user))
+}
+
+/// Drops the kept GOG access token, so the next request signs in afresh: for a token GOG refused.
+pub(crate) fn gog_forget_access() {
+    GOG_SESSION.lock().unwrap().take();
 }
 
 /// The signed-in GOG account's access token, for game downloads (refreshed with the session
 /// stored at sign-in).
-pub(crate) async fn gog_account(state: &AppState) -> Result<String, String> {
+pub(crate) async fn gog_account(state: &AppState) -> Result<String, Failure> {
     let (access, _, _) = gog_session(state, client()?).await.map_err(|error|
-        if error == "Link your GOG account" { "Sign in to GOG in Settings → General → Accounts to install this game".to_owned() } else { error })?;
+        // The same words as store_game_operations::sign_in_needed, so the install waits as a paused one.
+        if error.is(Code::GogLinkRequired) { Failure::fixed(Code::StoreSignInNeeded, "Sign in to GOG in Settings → General → Accounts to install this game") } else { error })?;
     Ok(access)
 }
 
@@ -644,7 +781,7 @@ async fn refresh_owned(state: &AppState, http: &Client, provider: &str) -> Resul
         (games, account.sealed_refresh)
     } else {
         let (access, sealed, _) = gog_session(state, http).await?;
-        (gog_library(http, &access).await?, sealed)
+        (gog_library(http, &access).await.inspect_err(|_| gog_forget_access())?, sealed)
     };
     let mut cache = state.cache.lock().unwrap();
     let user = state.user.lock().unwrap();
@@ -710,12 +847,12 @@ fn epic_launch_namespace(game: &Game) -> Option<String> {
     (app == game.source_id && safe_id(namespace) && safe_id(item)).then(|| namespace.to_owned())
 }
 
-fn epic_asset_namespace(assets: &Value, app: &str) -> Result<String, &'static str> {
-    let assets = assets.as_array().filter(|items| items.len() <= 4000).ok_or(EPIC_ACHIEVEMENT_ERROR)?;
+fn epic_asset_namespace(assets: &Value, app: &str) -> Result<String, epic::ReadError> {
+    let assets = assets.as_array().filter(|items| items.len() <= 4000).ok_or(epic::ReadError::Unavailable)?;
     let set: HashSet<&str> = assets.iter().filter(|item| item.get("appName").and_then(Value::as_str) == Some(app))
         .filter_map(|item| item.get("namespace").and_then(Value::as_str).filter(|namespace| safe_id(namespace))).collect();
-    if set.len() != 1 { return Err(EPIC_CATALOG_REQUIRED); }
-    set.into_iter().next().map(str::to_owned).ok_or(EPIC_CATALOG_REQUIRED)
+    if set.len() != 1 { return Err(epic::ReadError::MissingCatalog); }
+    set.into_iter().next().map(str::to_owned).ok_or(epic::ReadError::MissingCatalog)
 }
 
 fn text(value: &Value, field: &str, limit: usize) -> Option<String> {
@@ -786,7 +923,8 @@ async fn gog_achievement_session(state: &AppState, http: &Client, app: &GogTitle
     let refresh = secret::open_sealed(&sealed_refresh).ok_or(GOG_LINK_REQUIRED)?;
     let response = json(http.get(GOG_TOKEN).query(&[
         ("client_id", app.client.as_str()), ("client_secret", app.secret.as_str()), ("grant_type", "refresh_token"),
-        ("refresh_token", &refresh),
+        // As Galaxy and Comet ask for a game's token: the account's own sign-in stays as it is.
+        ("refresh_token", &refresh), ("without_new_session", "1"),
     ])).await.map_err(|_| GOG_ACHIEVEMENT_ERROR)?;
     // A game-scoped refresh token is unrelated to the library account's persisted session.
     let user = gog_user_id(&response).ok_or(GOG_ACHIEVEMENT_ERROR)?;
@@ -828,10 +966,22 @@ fn gog_achievement_icon(value: Option<&str>) -> Option<String> {
     Some(url.to_string())
 }
 
+/// GOG writes the unlock time with a zone that has no colon (`2019-07-21T17:17:59+0000`), which
+/// the shared reader doesn't take: every achievement then looked locked.
+fn gog_unlock_date(value: &str) -> Option<i64> {
+    let value = value.trim();
+    epic::unlock_date(value).or_else(|| {
+        if !value.is_ascii() { return None; }
+        let (stamp, zone) = value.split_at(value.len().checked_sub(5)?);
+        if !matches!(zone.as_bytes()[0], b'+' | b'-') || !zone[1..].bytes().all(|byte| byte.is_ascii_digit()) { return None; }
+        epic::unlock_date(&format!("{stamp}{}:{}", &zone[..3], &zone[3..]))
+    })
+}
+
 fn gog_achievement(row: &Value) -> Option<(String, Achievement)> {
     let id = text(row, "achievement_key", 256).or_else(|| text(row, "achievement_id", 256))?;
     let date = row.get("date_unlocked");
-    let unlocked_at = date.and_then(|value| value.as_str().and_then(epic::unlock_date).or_else(|| {
+    let unlocked_at = date.and_then(|value| value.as_str().and_then(gog_unlock_date).or_else(|| {
         let seconds = value.as_i64()?;
         let seconds = if seconds > 32_503_680_000 { seconds / 1000 } else { seconds };
         (978_307_200..=32_503_680_000).contains(&seconds).then_some(seconds)
@@ -866,7 +1016,11 @@ pub(crate) async fn watch_gog_achievements(account: &str, game: &str) -> Option<
 
 async fn gog_achievements(state: &AppState, game: &Game) -> Result<Vec<Achievement>, String> {
     let local = { let user = state.user.lock().unwrap(); user.accounts.gog_galaxy_account.clone().map(|account| (account, user.settings.language.clone())) };
-    if let Some((account, language)) = local { return galaxy::achievements(account, game.source_id.clone(), language).await; }
+    if let Some((account, language)) = local {
+        let list = galaxy::achievements(account, game.source_id.clone(), language).await?;
+        log_gog_achievements(&game.id, "GOG Galaxy on this PC", &list, 0);
+        return Ok(list);
+    }
     {
         let user = state.user.lock().unwrap();
         if user.accounts.linked_catalogs.contains("gog") { return Err("To view achievements, sign out of GOG and sign in again with your account.".into()); }
@@ -877,12 +1031,15 @@ async fn gog_achievements(state: &AppState, game: &Game) -> Result<Vec<Achieveme
     let Some(app) = gog_title_app(http, &game.source_id).await? else { return Ok(Vec::new()) };
     let session = gog_achievement_session(state, http, &app).await?;
     let address = format!("https://gameplay.gog.com/clients/{}/users/{}/achievements", app.client, session.user);
+    let locale = epic::locale(&state.user.lock().unwrap().settings.language);
     let mut results = Vec::new();
     let mut ids = HashSet::new();
     let mut pages = HashSet::new();
     let mut page: Option<String> = None;
+    let mut unread_dates = 0;
     for _ in 0..50 {
-        let mut request = http.get(&address).bearer_auth(&session.access);
+        // Names and descriptions in the player's language, through the locale header Comet uses.
+        let mut request = http.get(&address).bearer_auth(&session.access).header("X-Gog-Lc", locale);
         if let Some(token) = &page { request = request.query(&[("page_token", token)]); }
         let mut response = request.send().await.map_err(|_| GOG_ACHIEVEMENT_ERROR)?;
         if response.status() == reqwest::StatusCode::NOT_FOUND && page.is_none() { break; }
@@ -891,7 +1048,10 @@ async fn gog_achievements(state: &AppState, game: &Game) -> Result<Vec<Achieveme
         let payload: Value = serde_json::from_slice(&bytes).map_err(|_| GOG_ACHIEVEMENT_ERROR)?;
         let items = payload.get("items").and_then(Value::as_array).ok_or(GOG_ACHIEVEMENT_ERROR)?;
         if items.len() > MAX_ACHIEVEMENTS { return Err(GOG_ACHIEVEMENT_ERROR.into()); }
-        for (id, item) in items.iter().filter_map(gog_achievement) {
+        for row in items {
+            let Some((id, item)) = gog_achievement(row) else { continue };
+            // GOG gave an unlock time and Aster read none: the game would look locked again.
+            if !item.unlocked && row.get("date_unlocked").is_some_and(|date| !date.is_null() && date.as_str() != Some("")) { unread_dates += 1; }
             if ids.insert(id) { results.push(item); }
             if results.len() > MAX_ACHIEVEMENTS { return Err(GOG_ACHIEVEMENT_ERROR.into()); }
         }
@@ -901,7 +1061,22 @@ async fn gog_achievements(state: &AppState, game: &Game) -> Result<Vec<Achieveme
     }
     if page.is_some() { return Err(GOG_ACHIEVEMENT_ERROR.into()); }
     if !user_has_refresh(&state.user.lock().unwrap(), "gog", &session.sealed_refresh) { return Err(GOG_LINK_REQUIRED.into()); }
+    log_gog_achievements(&game.id, "GOG's site", &results, unread_dates);
     Ok(results)
+}
+
+/// One line per game with what was read, again only when the counts change: the list is read
+/// over and over while a game runs.
+fn log_gog_achievements(game: &str, from: &str, list: &[Achievement], unread_dates: usize) {
+    static LOGGED: OnceLock<Mutex<HashMap<String, (usize, usize, usize)>>> = OnceLock::new();
+    let counts = (list.len(), list.iter().filter(|item| item.unlocked).count(), unread_dates);
+    let mut logged = LOGGED.get_or_init(Default::default).lock().unwrap();
+    if logged.get(game) == Some(&counts) { return; }
+    if logged.len() >= 512 { logged.clear(); }
+    logged.insert(game.to_owned(), counts);
+    let line = format!("gog achievements {game} ({from}): {} read, {} unlocked, {} with an unlock time Aster couldn't read",
+        counts.0, counts.1, counts.2);
+    if unread_dates > 0 { crate::log::warn(&line) } else { crate::log::info(&line) }
 }
 
 fn known_epic_namespace(state: &AppState, game: &Game) -> Option<String> {
@@ -918,8 +1093,8 @@ pub async fn epic_achievement_catalog(state: &AppState, game: &Game) -> Result<V
             let http = client()?;
             let account = epic_session(state, http).await?;
             epic_catalog_namespace(http, game, &account).await.map_err(|reason| match reason {
-                epic::ReadError::MissingCatalog => EPIC_CATALOG_REQUIRED,
-                _ => EPIC_ACHIEVEMENT_ERROR,
+                epic::ReadError::MissingCatalog => EPIC_CATALOG,
+                _ => EPIC_ACHIEVEMENTS_UNAVAILABLE,
             })?
         }
     };
@@ -945,16 +1120,16 @@ pub async fn achievement_list(state: &AppState, game: &Game) -> Result<Vec<Achie
     match game.source.as_str() {
         "gog" => gog_achievements(state, game).await,
         "epic" => epic_achievement_snapshot(state, game).await
-            .map(|snapshot| snapshot.rows.into_iter().map(|row| row.item).collect()),
+            .map(|snapshot| snapshot.rows.into_iter().map(|row| row.item).collect()).map_err(String::from),
         _ => Err("Achievements are unavailable for this store".into()),
     }
 }
 
-pub(crate) async fn epic_achievement_snapshot(state: &AppState, game: &Game) -> Result<EpicAchievementSnapshot, String> {
-    if game.source != "epic" || !safe_id(&game.source_id) { return Err(EPIC_CATALOG_REQUIRED.into()); }
+pub(crate) async fn epic_achievement_snapshot(state: &AppState, game: &Game) -> Result<EpicAchievementSnapshot, Failure> {
+    if game.source != "epic" || !safe_id(&game.source_id) { return Err(EPIC_CATALOG); }
     if let Some(reason) = epic::connection_cooldown() {
         let linked = state.user.lock().unwrap().accounts.external_store_sessions.contains_key("epic");
-        return Err(if linked { epic_progress_error(reason) } else { EPIC_LINK_REQUIRED }.into());
+        return Err(if linked { epic_progress_error(reason) } else { EPIC_LINK });
     }
     let http = client()?;
     let (language, link, generation) = {
@@ -971,7 +1146,7 @@ pub(crate) async fn epic_achievement_snapshot(state: &AppState, game: &Game) -> 
                     || user.accounts.external_store_links.get("epic") != link.as_ref()
                     || epic::connection_generation() != generation
                 {
-                    return Err(EPIC_LINK_REQUIRED.into());
+                    return Err(EPIC_LINK);
                 }
                 let scope = EpicAchievementScope { game: game.id.clone(), namespace, account: account.account_id, generation, link };
                 return Ok(EpicAchievementSnapshot { scope, rows: progress.rows, complete: progress.complete });
@@ -979,18 +1154,18 @@ pub(crate) async fn epic_achievement_snapshot(state: &AppState, game: &Game) -> 
             Err(epic::ReadError::SessionRejected) if attempt == 0 => {
                 account = refresh_epic_session(state, http, Some(&account)).await?;
             }
-            Err(reason) => return Err(epic_progress_error(reason).into()),
+            Err(reason) => return Err(epic_progress_error(reason)),
         }
     }
-    Err(EPIC_ACHIEVEMENT_ERROR.into())
+    Err(EPIC_ACHIEVEMENTS_UNAVAILABLE)
 }
-fn epic_progress_error(reason: epic::ReadError) -> &'static str {
+fn epic_progress_error(reason: epic::ReadError) -> Failure {
     match reason {
-        epic::ReadError::MissingCatalog => EPIC_CATALOG_REQUIRED,
-        epic::ReadError::SessionRejected | epic::ReadError::Blocked => epic::BLOCKED,
-        epic::ReadError::Unavailable => EPIC_ACHIEVEMENT_ERROR,
+        epic::ReadError::MissingCatalog => EPIC_CATALOG,
+        epic::ReadError::SessionRejected | epic::ReadError::Blocked => Failure::fixed(Code::EpicAchievementsRefused, epic::BLOCKED),
+        epic::ReadError::Unavailable => EPIC_ACHIEVEMENTS_UNAVAILABLE,
         epic::ReadError::Challenge | epic::ReadError::RateLimited(_) | epic::ReadError::ServiceUnavailable(_)
-        | epic::ReadError::TimedOut => epic::PROGRESS_UNAVAILABLE,
+        | epic::ReadError::TimedOut => Failure::fixed(Code::EpicAchievementsUnavailable, epic::PROGRESS_UNAVAILABLE),
     }
 }
 
@@ -1009,14 +1184,15 @@ async fn epic_catalog_namespace(http: &Client, game: &Game, account: &EpicSessio
         .send().await.map_err(|_| ReadError::Unavailable)?;
     let status = reply.status();
     if !status.is_success() {
-        crate::log::warn(&format!("[epic achievements] Catalog returned HTTP {}", status.as_u16()));
-        return Err(if status.as_u16() == 401 { ReadError::SessionRejected } else { ReadError::Unavailable });
+        let error = if status.as_u16() == 401 { ReadError::SessionRejected } else { ReadError::Unavailable };
+        crate::failure::warn(error.code(), &format!("[epic achievements] Catalog returned HTTP {}", status.as_u16()));
+        return Err(error);
     }
     let data = response_bytes(&mut reply, REQUEST_LIMIT).await.map_err(|_| ReadError::Unavailable)?;
     let assets = serde_json::from_slice(&data).map_err(|_| ReadError::Unavailable)?;
     epic_asset_namespace(&assets, &game.source_id).map_err(|error| {
-        crate::log::warn("[epic achievements] Could not resolve a unique catalog namespace");
-        if error == EPIC_CATALOG_REQUIRED { ReadError::MissingCatalog } else { ReadError::Unavailable }
+        crate::failure::warn(error.code(), "[epic achievements] Could not resolve a unique catalog namespace");
+        error
     })
 }
 
@@ -1029,9 +1205,28 @@ pub(crate) fn ea_title_key(name: &str) -> String {
 /// EA's installer names an installed game by its content id and the account by its offer id:
 /// the account's offer for an installed game, found by title.
 pub(crate) fn ea_owned_offer<'a>(installed: &Game, owned: &'a [Game]) -> Option<&'a str> {
+    // EA's catalogue names the content id behind each offer: an exact pair beats a title match.
+    if let Some(offer) = crate::ea_offers::offer_for(&crate::ea_offers::load(), &installed.source_id) {
+        if let Some(game) = owned.iter().find(|game| game.source_id == offer) { return Some(game.source_id.as_str()); }
+    }
     let key = ea_title_key(&installed.name);
     if key.is_empty() { return None }
     owned.iter().find(|game| ea_title_key(&game.name) == key).map(|game| game.source_id.as_str())
+}
+
+/// An installed Epic game named after its install folder takes the account's title, and its art when it has none.
+fn fill_epic_from_account(games: &mut [Game], owned: &[Game]) {
+    let owned: HashMap<&str, &Game> = owned.iter().map(|game| (game.id.as_str(), game)).collect();
+    for game in games.iter_mut().filter(|game| game.source == "epic") {
+        let Some(account) = owned.get(game.id.as_str()) else { continue };
+        let folder = game.install_dir.as_deref().and_then(|dir| std::path::Path::new(dir).file_name()).and_then(|name| name.to_str());
+        if folder == Some(game.name.as_str()) && !account.name.is_empty() {
+            game.name = account.name.clone();
+        }
+        if game.art.cover.is_empty() && game.art.hero.is_empty() {
+            game.art = account.art.clone();
+        }
+    }
 }
 
 pub fn merge(games: &mut Vec<Game>, library: &HashMap<String, Vec<Game>>, accounts: &crate::store::Accounts, sources: &Sources) {
@@ -1044,8 +1239,19 @@ pub fn merge(games: &mut Vec<Game>, library: &HashMap<String, Vec<Game>>, accoun
         if !linked || !match provider.as_str() {
             "epic" => sources.epic, "gog" => sources.gog, "amazon" => sources.amazon, "ea" => sources.ea, "ubisoft" => sources.ubisoft, "itch" => sources.itch, "battlenet" => sources.battlenet, _ => false
         } { continue; }
+        // The Epic Launcher Preview records no title or art for an installed game: the account's copy has them.
+        if provider == "epic" {
+            fill_epic_from_account(games, owned);
+        }
+        // Also pair by the content id EA's catalogue gives for each offer, when titles differ.
+        let (offers, content_ids): (Vec<crate::ea_offers::Offer>, HashSet<String>) = if provider == "ea" {
+            (crate::ea_offers::load(), games.iter().filter(|game| game.source == "ea" && game.installed)
+                .map(|game| game.source_id.to_ascii_lowercase()).collect())
+        } else { Default::default() };
         games.extend(owned.iter()
             .filter(|game| provider != "ea" || !installed_ea.contains(&ea_title_key(&game.name)))
+            .filter(|game| provider != "ea" || !crate::ea_offers::content_for(&offers, &game.source_id)
+                .is_some_and(|content| content_ids.contains(&content.to_ascii_lowercase())))
             .filter(|game| present.insert(game.id.clone())).cloned());
     }
 }
@@ -1120,17 +1326,19 @@ mod tests {
         }).cloned().expect("Epic outcome=installed-fixture-missing");
         assert!(crate::store_game_operations::epic_install_namespace(&state, ID)
             .is_some_and(|namespace| safe_id(&namespace)), "Epic outcome=installed-namespace-missing");
-        let list = achievement_list(&state, &game).await.unwrap_or_else(|reason| {
-            let status = match reason.as_str() {
-                EPIC_LINK_REQUIRED => "existing-session-rejected",
-                EPIC_CATALOG_REQUIRED => "catalog-entry-missing",
-                epic::BLOCKED => "provider-refused",
-                "Could not refresh the Epic account" => "session-refresh-failed",
-                "Could not save the Epic account" => "session-save-failed",
-                _ => "service-unavailable",
-            };
-            panic!("Epic Ghostrunner outcome={status}");
-        });
+        let list: Vec<Achievement> = epic_achievement_snapshot(&state, &game).await
+            .map(|snapshot| snapshot.rows.into_iter().map(|row| row.item).collect())
+            .unwrap_or_else(|reason| {
+                let status = match reason.code {
+                    Code::EpicLinkRequired => "existing-session-rejected",
+                    Code::EpicCatalogMissing => "catalog-entry-missing",
+                    Code::EpicAchievementsRefused => "provider-refused",
+                    Code::EpicRefreshFailed => "session-refresh-failed",
+                    Code::EpicSaveFailed => "session-save-failed",
+                    _ => "service-unavailable",
+                };
+                panic!("Epic Ghostrunner outcome={status}");
+            });
         let unlocked = list.iter().filter(|achievement| achievement.unlocked).count();
         println!("Epic Ghostrunner total={} unlocked={} locked={}", list.len(), unlocked, list.len() - unlocked);
         assert_eq!(list.len(), 45, "Epic Ghostrunner catalog count");
@@ -1244,6 +1452,12 @@ mod tests {
         })).unwrap();
         assert!(complete.unlocked && complete.icon.is_some());
         assert_eq!(complete.unlocked_at, Some(1793190896));
+        // The shape GOG's own service answers with.
+        assert_eq!(gog_unlock_date("2026-10-28T12:34:56+0000"), Some(1793190896));
+        assert_eq!(gog_unlock_date("2026-10-28T14:34:56+0200"), Some(1793190896));
+        assert_eq!(gog_unlock_date("2026-10-28T12:34:56"), None);
+        let (_, site) = gog_achievement(&json!({"achievement_key":"site", "date_unlocked":"2026-10-28T12:34:56+0000"})).unwrap();
+        assert!(site.unlocked);
         let (_, hidden) = gog_achievement(&json!({
             "achievement_key":"hidden", "name":"Do not show", "visible":false,
             "date_unlocked":"unknown", "image_url_unlocked":"https://images.gog-statics.com/secret.png"
@@ -1263,9 +1477,12 @@ mod tests {
             {"appName":"GameApp","namespace":"exact"}
         ]);
         assert_eq!(epic_asset_namespace(&entries, "GameApp").unwrap(), "exact");
-        assert_eq!(epic_asset_namespace(&entries, "Game"), Err(EPIC_CATALOG_REQUIRED));
+        assert_eq!(epic_asset_namespace(&entries, "Game"), Err(epic::ReadError::MissingCatalog));
         assert_eq!(epic_asset_namespace(&json!([
             {"appName":"GameApp","namespace":"one"},{"appName":"GameApp","namespace":"two"}
-        ]), "GameApp"), Err(EPIC_CATALOG_REQUIRED));
+        ]), "GameApp"), Err(epic::ReadError::MissingCatalog));
+        assert_eq!(epic_asset_namespace(&json!({}), "GameApp"), Err(epic::ReadError::Unavailable));
+        assert_eq!(epic_progress_error(epic::ReadError::MissingCatalog).message(), EPIC_CATALOG_REQUIRED);
+        assert!(epic_progress_error(epic::ReadError::MissingCatalog).is(Code::EpicCatalogMissing));
     }
 }

@@ -1,7 +1,9 @@
 //! Updates for games installed by another store's own client (Epic Games Launcher, GOG Galaxy,
-//! Battle.net), found without starting that client (Andrea, 9 Dec: «Controlla le altre piattaforme per
-//! un controllo simile» … «Sì, tutti e tre»). Aster cannot update these games itself: the panel says
-//! where to do it. Only Steam-like public data is asked for; nothing about the player is sent.
+//! Battle.net, EA app), found without starting that client (Andrea, 9 Dec: «Controlla le altre
+//! piattaforme per un controllo simile» … «Sì, tutti e tre»). Aster cannot update these games itself:
+//! the panel says where to do it, and for Battle.net and the EA app it can hand the update to the
+//! client and follow it (external_installs.rs). Only Steam-like public data is asked for; nothing
+//! about the player is sent.
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Read;
@@ -20,6 +22,9 @@ use crate::store::AppState;
 pub(crate) struct LauncherUpdate {
     pub id: String,
     pub version: String,
+    /// Aster can start this update in the store's client and follow it (Battle.net, EA app).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub actionable: bool,
 }
 
 const KEEP: Duration = Duration::from_secs(3 * 60 * 60);
@@ -93,17 +98,29 @@ fn battle_update(installed: &BattleInstall, versions: &[(String, String, String)
     Some(row.2.clone())
 }
 
-async fn battlenet(http: &reqwest::Client, game: &Game) -> Option<LauncherUpdate> {
-    let product = game.source_id.to_ascii_lowercase();
-    if product.is_empty() || product.len() > 32 || !product.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') { return None; }
+/// The product code and installed build to compare. The Agent's own record comes first: its product
+/// code is the one the version service knows, while the install UID differs on older games
+/// (`prometheus` is `pro`, `hs_beta` is `hsb`). The game folder's `.product.db` is the fallback.
+fn battle_installed(game: &Game, agent: Option<&crate::battlenet_agent::Product>) -> Option<(String, BattleInstall)> {
+    if let Some(record) = agent.filter(|record| !record.build.is_empty()) {
+        return Some((record.code.clone(), BattleInstall { build_config: record.build.clone(), region: record.region.clone() }));
+    }
+    let product = agent.map_or_else(|| game.source_id.to_ascii_lowercase(), |record| record.code.clone());
     let installed = battle_install(&small_file(&Path::new(game.install_dir.as_deref()?).join(".product.db"), 1024 * 1024)?)?;
+    Some((product, installed))
+}
+
+async fn battlenet(http: &reqwest::Client, game: &Game, agent: Option<crate::battlenet_agent::Product>, client: bool) -> Option<LauncherUpdate> {
+    let (product, installed) = battle_installed(game, agent.as_ref())?;
+    if product.is_empty() || product.len() > 32 || !product.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') { return None; }
     let table = remembered(format!("battlenet:{product}"), async {
         let response = http.get(format!("https://us.version.battle.net/v2/products/{product}/versions")).send().await.ok()?.error_for_status().ok()?;
         let text = response.text().await.ok()?;
         (text.len() < 256 * 1024).then_some(text)
     }).await?;
     let version = battle_update(&installed, &battle_versions(&table))?;
-    Some(LauncherUpdate { id: game.id.clone(), version })
+    // Aster can hand the update to Battle.net and follow it only when the Agent keeps a record of the game.
+    Some(LauncherUpdate { id: game.id.clone(), version, actionable: client && agent.is_some() })
 }
 
 // ---- GOG Galaxy ----------------------------------------------------------------------------------
@@ -121,26 +138,22 @@ async fn gog(game: &Game) -> Option<LauncherUpdate> {
     let installed = gog_installed_build(&small_file(&Path::new(game.install_dir.as_deref()?).join(format!("goggame-{id}.info")), 1024 * 1024)?)?;
     // The same public build list Aster reads for the games it installs itself.
     let latest = remembered(format!("gog:{id}"), async { crate::gog_install::latest_build_id(id).await.ok() }).await?;
-    (latest != installed).then(|| LauncherUpdate { id: game.id.clone(), version: latest })
+    (latest != installed).then(|| LauncherUpdate { id: game.id.clone(), version: latest, actionable: false })
 }
 
-// ---- Epic Games Launcher -------------------------------------------------------------------------
+// ---- EA app ----------------------------------------------------------------------------------------
 
-/// Each installed title's `AppName` and `AppVersionString`, from the launcher's manifests.
-fn epic_installed_versions() -> HashMap<String, String> {
-    let program_data = std::env::var_os("PROGRAMDATA").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\ProgramData".into());
-    let Ok(entries) = fs::read_dir(program_data.join(r"Epic\EpicGamesLauncher\Data\Manifests")) else { return HashMap::new() };
-    entries.flatten().take(8192)
-        .filter(|entry| entry.path().extension().is_some_and(|value| value.eq_ignore_ascii_case("item")))
-        .filter_map(|entry| epic_item_version(&small_file(&entry.path(), 1024 * 1024)?))
-        .collect()
-}
-
-fn epic_item_version(bytes: &[u8]) -> Option<(String, String)> {
-    let item: Value = serde_json::from_slice(bytes).ok()?;
-    if item.get("bIsIncompleteInstall").and_then(Value::as_bool) == Some(true) { return None; }
-    let field = |key: &str| item.get(key).and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_owned);
-    Some((field("AppName")?, field("AppVersionString")?))
+/// Games the EA app installed whose manifest is behind the build EA serves. The newest version comes
+/// from the catalogue data kept at each library sync (ea_offers.rs), so this asks nothing online.
+fn ea(games: &[Game]) -> Vec<LauncherUpdate> {
+    let offers = crate::ea_offers::load();
+    if offers.is_empty() { return Vec::new(); }
+    // Aster hands the update to the EA app, so the button is offered only where the app is present.
+    let client = crate::external_installs::protocol_available("origin2");
+    games.iter().filter(|game| game.source == "ea").filter_map(|game| {
+        let (_, version) = crate::ea_offers::available_update(game, &offers)?;
+        Some(LauncherUpdate { id: game.id.clone(), version, actionable: client })
+    }).collect()
 }
 
 // ---- The panel's question -------------------------------------------------------------------------
@@ -149,15 +162,25 @@ fn epic_item_version(bytes: &[u8]) -> Option<(String, String)> {
 pub(crate) async fn launcher_available_updates(app: tauri::AppHandle, sources: Vec<String>) -> Result<Vec<LauncherUpdate>, String> {
     let games: Vec<Game> = app.state::<AppState>().cache.lock().unwrap().library.iter()
         .filter(|game| game.installed && !game.managed_install && sources.contains(&game.source)
-            && matches!(game.source.as_str(), "battlenet" | "gog" | "epic"))
+            && matches!(game.source.as_str(), "battlenet" | "gog" | "epic" | "ea"))
         .cloned().collect();
     if games.is_empty() { return Ok(Vec::new()); }
-    let Some(http) = http() else { return Ok(Vec::new()) };
-    let others: Vec<Game> = games.iter().filter(|game| game.source != "epic").cloned().collect();
+    let ea_games: Vec<Game> = games.iter().filter(|game| game.source == "ea").cloned().collect();
+    let ea_found = if ea_games.is_empty() { Vec::new() } else {
+        tauri::async_runtime::spawn_blocking(move || ea(&ea_games)).await.unwrap_or_default()
+    };
+    let Some(http) = http() else { return Ok(ea_found) };
+    let others: Vec<Game> = games.iter().filter(|game| matches!(game.source.as_str(), "gog" | "battlenet")).cloned().collect();
+    let (agent, client) = if others.iter().any(|game| game.source == "battlenet") {
+        tauri::async_runtime::spawn_blocking(|| (crate::battlenet_agent::products(), crate::library::battle_client().is_some()))
+            .await.unwrap_or_default()
+    } else { Default::default() };
     let mut found: Vec<LauncherUpdate> = stream::iter(others).map(|game| {
         let http = http.clone();
-        async move { if game.source == "gog" { gog(&game).await } else { battlenet(&http, &game).await } }
+        let record = agent.iter().find(|record| record.uid.eq_ignore_ascii_case(&game.source_id)).cloned();
+        async move { if game.source == "gog" { gog(&game).await } else { battlenet(&http, &game, record, client).await } }
     }).buffer_unordered(4).filter_map(std::future::ready).collect().await;
+    found.extend(ea_found);
     // Epic answers for the whole account at once, and only with the account connected in Aster: without
     // it there is nothing to compare with, and nothing is shown.
     if games.iter().any(|game| game.source == "epic") {
@@ -169,10 +192,11 @@ pub(crate) async fn launcher_available_updates(app: tauri::AppHandle, sources: V
             }),
         };
         if let Some(live) = live {
-            let installed = tauri::async_runtime::spawn_blocking(epic_installed_versions).await.unwrap_or_default();
+            // Both Epic launchers' records, read by the same code that fills the library.
+            let installed = tauri::async_runtime::spawn_blocking(crate::library::epic_installed_versions).await.unwrap_or_default();
             found.extend(games.iter().filter(|game| game.source == "epic").filter_map(|game| {
                 let (have, latest) = (installed.get(&game.source_id)?, live.get(&game.source_id)?);
-                (have != latest).then(|| LauncherUpdate { id: game.id.clone(), version: latest.clone() })
+                (have != latest).then(|| LauncherUpdate { id: game.id.clone(), version: latest.clone(), actionable: false })
             }));
         }
     }
@@ -204,11 +228,21 @@ mod tests {
     }
 
     #[test]
-    fn gog_and_epic_read_the_installed_version_their_clients_record() {
+    fn battle_net_asks_for_the_agents_product_code_not_the_install_uid() {
+        let build = "ffff1180eceeda683cf6c7794172f390";
+        let db = crate::battlenet_agent::tests::record("prometheus", "pro", "D:/Games/Overwatch", (true, true, true), build, None);
+        let record = crate::battlenet_agent::parse(&db).pop().unwrap();
+        let game = Game::new("battlenet", "prometheus", "Overwatch", crate::model::Launch::Uri { uri: String::new() });
+        let (product, installed) = battle_installed(&game, Some(&record)).unwrap();
+        assert_eq!(product, "pro");
+        assert_eq!(installed, BattleInstall { build_config: build.into(), region: Some("eu".into()) });
+        // Without the Agent's record and without a game folder there is nothing to compare.
+        assert!(battle_installed(&game, None).is_none());
+    }
+
+    #[test]
+    fn gog_reads_the_installed_build_galaxy_records() {
         assert_eq!(gog_installed_build(br#"{"gameId":"1207658924","buildId":"55136646249319552"}"#).as_deref(), Some("55136646249319552"));
         assert_eq!(gog_installed_build(br#"{"gameId":"1207658924"}"#), None);
-        assert_eq!(epic_item_version(br#"{"AppName":"Fortnite","AppVersionString":"++Fortnite+Release-33.10-CL-1"}"#),
-            Some(("Fortnite".into(), "++Fortnite+Release-33.10-CL-1".into())));
-        assert_eq!(epic_item_version(br#"{"AppName":"Fortnite","AppVersionString":"x","bIsIncompleteInstall":true}"#), None);
     }
 }

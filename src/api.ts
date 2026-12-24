@@ -13,6 +13,15 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   return invoke<T>(cmd, args);
 }
 
+export function steamFriendActivity(appid: number) {
+  type Friends = [string[], string[]];
+  return isTauri ? call<Friends>("steam_friend_activity", { appid }) : Promise.resolve<Friends>([[], []]);
+}
+
+export function steamFamilyActivity() {
+  return isTauri ? call<Record<string, string[]>>("steam_family_activity") : Promise.resolve({});
+}
+
 export type IgnHit = { slug: string; title: string; year?: number | null; cover?: string | null; details: Partial<Details> };
 export type MetadataSourceHit = { key: string; title: string; year?: number | null; cover?: string | null; details: Partial<Details> };
 export type PlayStationHit = { id: string; title: string; year?: number | null; cover?: string | null; details: Partial<Details> };
@@ -33,16 +42,24 @@ export interface Api {
   installGame(id: string, chosen?: string[], options?: StoreInstallChoice): Promise<void>;
   /** The install dialog's choices for an Epic, GOG or Amazon game: folder, languages, size. */
   storeInstallOptions(id: string, language: string): Promise<StoreInstallOptions>;
+  /** The folder of a download that finished without its program; null when there is none. */
+  installProgramFolder(id: string): Promise<string | null>;
   /** Free space for a folder picked in the install dialog; nothing when Windows can't say. */
   installLocationSpace(path: string): Promise<number | null>;
   xboxInstallVolumes(id: string): Promise<XboxInstallVolume[]>;
   startXboxUpdate(id: string): Promise<void>;
   startManagedUpdate(gameId: string, expectedVersion: string): Promise<void>;
   startSteamUpdate(id: string): Promise<void>;
+  /** Checks a Steam game's files with Aurelia's Steam session and repairs what differs; progress comes as
+   *  "install-progress", the result as "steam-files-checked". */
+  steamVerifyGame(id: string): Promise<void>;
   /** Puts these updates in Steam's own queue now, scheduled ones included; answers the ids Steam took. */
   queueSteamUpdates(ids: string[]): Promise<string[]>;
   /** Resumes a download Steam has paused. */
   resumeSteamTransfer(id: string): Promise<void>;
+  steamInstallCancelable(id: string): Promise<boolean>;
+  steamInstallWithdrawal(id: string): Promise<string | null>;
+  cancelSteamInstall(id: string, queuedOnly: boolean, withdrawal?: string): Promise<void>;
   /** Width to height of each console's boxes, measured on the covers Aster saved, by console id. */
   emulationCoverAspects(): Promise<Record<string, number>>;
   cancelInstall(id: string): Promise<void>;
@@ -52,21 +69,27 @@ export interface Api {
   installsUnderWay(): Promise<string[]>;
   /** Whether a catalog game is on the player's Microsoft account; null when the Store can't say. */
   installAccess(id: string): Promise<boolean | null>;
-  /** Removes an installed game; "game-uninstalled" says when it's gone. Steam asks the player first. */
-  uninstallGame(id: string): Promise<void>;
+  /** Removes an installed game; "game-uninstalled" says when it's gone. True: its store was opened, and finishes it. */
+  uninstallGame(id: string): Promise<boolean>;
   /** Moves a game Aster installed into `destination`; progress comes as the window event "aster:game-move-progress". */
   moveInstalledGame(id: string, destination: string): Promise<void>;
   /** Stops a move under way; the game stays where it was. */
   cancelGameMove(id: string): Promise<boolean>;
+  /** Where an installed game can move to: its store's other libraries, or other drives. Rejects when it can't move. */
+  moveDestinations(id: string): Promise<MoveDestination[]>;
   /** The PC's drives with their free and total space. */
   installedDrives(): Promise<InstalledDrive[]>;
   /** The game's achievements from the Steam or Xbox account it came from. */
   getAchievements(id: string): Promise<Achievement[]>;
+  /** A Steam game's last confirmed list kept on this PC, shown while getAchievements runs. Null when there is none. */
+  getCachedAchievements(id: string): Promise<Achievement[] | null>;
   setFlag(id: string, flag: "favorite" | "hidden", value: boolean): Promise<void>;
   getSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;
   addCustomGame(path: string, name?: string, target?: string): Promise<Game[]>;
   renameGame(id: string, name: string): Promise<Game[]>;
+  setSortName(id: string, name: string): Promise<Game[]>;
+  setGameTag(id: string, tag: string): Promise<Game[]>;
   customGameLocation(id: string): Promise<CustomGameLocation>;
   setCustomGameLocation(id: string, path: string): Promise<Game[]>;
   /** The file a game starts from, when Aster knows it: a local game's launch file or a store game's executable. */
@@ -74,6 +97,8 @@ export interface Api {
   /** Folders and launchable files, or with `images` folders and pictures. */
   listDir(path: string | null, images?: boolean, audio?: boolean, allFiles?: boolean): Promise<Listing>;
   createFolder(parent: string, name: string): Promise<PickEntry>;
+  /** A small copy of a picture the file browser lists, as a data URL; null when it can't be read. */
+  imagePreview(path: string): Promise<string | null>;
   /** SteamGridDB's art of one kind for a game, and what was picked before. */
   artChoices(id: string, kind: ArtKind, savedOnly?: boolean, filters?: import("./artworkFilters").ArtworkFilters, query?: string, productId?: string, cursor?: string): Promise<ArtChoices>;
   /** An https URL or an image file as the game's art; null goes back to the store's. */
@@ -89,6 +114,8 @@ export interface Api {
   addAppFile(path: string): Promise<Game[]>;
   removeApp(id: string): Promise<Game[]>;
   switchToGame(id: string): Promise<boolean>;
+  /** Saves the use of an app Aster shows itself (YouTube's TV page), which never goes through launchGame. */
+  appOpenedInAster(id: string): Promise<void>;
   removeCustomGame(id: string): Promise<Game[]>;
   launchGame(id: string, curtainHoldMs?: number | null, curtainMinMs?: number | null, onHold?: (signal: LaunchHold, elapsedMs: number) => void): Promise<void | "superseded" | "running">;
   closeGame(id: string): Promise<void>;
@@ -104,7 +131,7 @@ export interface Api {
   setVolume(level: number, endpointId?: string): Promise<void>;
   setMicrophoneVolume(level: number, endpointId?: string): Promise<void>;
   setBrightness(level: number): Promise<number>;
-  powerAction(action: "shutdown" | "restart" | "desktop" | "fullscreen" | "quit" | "quit_to_desktop"): Promise<void>;
+  powerAction(action: "sleep" | "shutdown" | "restart" | "desktop" | "fullscreen" | "quit" | "quit_to_desktop"): Promise<void>;
   fullScreenMode(): Promise<FullScreenMode>;
   getAutostart(): Promise<boolean>;
   setAutostart(on: boolean): Promise<void>;
@@ -117,8 +144,6 @@ export interface Api {
   xboxSignIn(): Promise<AccountsStatus>;
   disconnectAccount(service: "steam" | "xbox"): Promise<AccountsStatus>;
   openUrl(url: string): Promise<void>;
-  openSteamDownloads(): Promise<void>;
-  openSteamStore(appid: number): Promise<void>;
   /** Asks Steam about the library's Steam games; whether anything changed. */
   resolveSteamFacts(): Promise<boolean>;
   steamStoreHome(): Promise<StoreHome>;
@@ -129,6 +154,21 @@ export interface Api {
   bluetoothPair(id: string): Promise<void>;
   bluetoothUnpair(id: string): Promise<void>;
   bluetoothPin(pin: string | null): Promise<void>;
+  networkStatus(): Promise<NetworkStatus>;
+  networkDetails(id: string): Promise<NetworkDetails>;
+  networkWifi(on: boolean): Promise<void>;
+  networkNearby(scan: boolean): Promise<{ blocked: boolean; networks: NearbyNetwork[] }>;
+  networkJoin(request: { name: string; id?: string; security?: string; password?: string }): Promise<void>;
+  networkPassword(id: string, password: string): Promise<void>;
+  networkConnect(id: string): Promise<void>;
+  networkDisconnect(id: string): Promise<void>;
+  networkForget(id: string): Promise<void>;
+  networkAutoConnect(id: string, on: boolean): Promise<void>;
+  networkRandomAddress(id: string, mode: string): Promise<void>;
+  networkMetered(id: string, on: boolean): Promise<void>;
+  networkPrivate(id: string, isPrivate: boolean): Promise<void>;
+  networkAddress(id: string, change: { automatic: boolean; ip: string; mask: string; gateway: string; dnsAutomatic: boolean; dns: string[] }): Promise<void>;
+  networkLocationSettings(): Promise<void>;
   steamStorePage(list: string, tag: number | null, start: number): Promise<StorePage>;
   openXboxStore(product: string): Promise<void>;
   xboxEditions(id: string, language: string): Promise<Editions | null>;
@@ -165,9 +205,11 @@ export interface Api {
   updateInProgress(): Promise<string | null>;
 }
 
-export type GameEvent = "aster-pad-power-off-failed" | "game-started" | "game-achievement-unlocked" | "discord-notification" | "game-launch-client" | "game-curtain-released" | "game-window-ready" | "game-stopped" | "game-launch-timeout" | "emulator-startup-failed" | "emulator-startup-released" | "install-progress" | "game-uninstalled" | "linked-library-refreshed" | "cover-cache-updated" | "cloud-saves" | "front-app" | "app-focus-returned" | "aster-bluetooth-found" | "aster-bluetooth-lost" | "aster-bluetooth-scan" | "aster-bluetooth-pin";
+export type GameEvent = "aster-pad-elsewhere" | "aster-pad-power-off-failed" | "aster-pad-control-toggle" | "game-started" | "game-achievement-unlocked" | "game-message-closed" | "notice-overlay-deferred" | "discord-notification" | "steam-license-error" | "game-launch-client" | "game-curtain-released" | "game-window-ready" | "game-stopped" | "game-launch-timeout" | "game-not-responding" | "steam-sign-in-lost" | "ubisoft-sign-in-lost" | "xbox-sign-in-lost" | "ubisoft-connect-unavailable" | "ubisoft-files-checked" | "steam-update-ready" | "steam-dlc-ready" | "game-dlcs" | "steam-files-checked" |"emulator-startup-failed" | "emulator-startup-released" | "install-progress" | "game-uninstalled" | "linked-library-refreshed" | "cover-cache-updated" | "cloud-saves" | "front-app" | "app-focus-returned" | "aster-bluetooth-found" | "aster-bluetooth-lost" | "aster-bluetooth-scan" | "aster-bluetooth-pin";
 
 export interface InstalledDrive { root: string; name: string; freeBytes: number | null; totalBytes: number | null }
+/** A place a game can move to; `path` is what moveInstalledGame takes. */
+export interface MoveDestination { path: string; label: string; freeBytes: number | null }
 
 export interface FullScreenMode { active: boolean; canSwitch: boolean }
 
@@ -184,6 +226,25 @@ export interface ConnectedController {
 }
 export type NearbyDeviceKind = "gamepad" | "keyboard" | "mouse" | "headphones" | "headset" | "speaker" | "microphone" | "phone" | "computer" | "watch" | "tv" | "printer" | "other";
 export interface NearbyDevice { id: string; name: string; kind: NearbyDeviceKind }
+/** Settings → System → Internet connection. `wifi` is null on a PC without a Wi-Fi adapter. */
+export interface NetworkStatus { wifi: { on: boolean; switchable: boolean } | null; networks: Network[] }
+export interface Network {
+  id: string; kind: "wifi" | "ethernet"; name: string; state: "internet" | "local" | "disconnected" | "off";
+  signal: number | null;
+  /** Set by an organization: Windows lets nobody change or forget it. */
+  managed: boolean;
+}
+export interface NetworkAddress {
+  automatic: boolean; ip: string | null; mask: string | null; gateway: string | null; dnsAutomatic: boolean; dns: string[];
+  ipv6: string | null; mac: string | null; speed: number;
+}
+export interface NetworkDetails {
+  autoConnect: boolean | null; metered: boolean | null; category: "private" | "public" | "domain" | null; randomAddress: "off" | "on" | "daily" | null;
+  security: string | null; hasPassword: boolean; address: NetworkAddress | null; adapter: string | null;
+}
+export interface NearbyNetwork {
+  id: string; name: string; signal: number; security: "open" | "owe" | "wpa" | "wpa2" | "wpa3" | "unsupported"; saved: string | null; connected: boolean;
+}
 /** display: type the code on the device · confirm: check it matches · enter: the device shows a code to type here */
 export interface BluetoothPin { mode: "display" | "confirm" | "enter"; pin: string | null; name: string }
 
@@ -209,13 +270,18 @@ const tauriApi: Api = {
   gamepassCatalog: (language) => call("gamepass_catalog", { language }),
   installGame: (id, chosen, options) => call("install_game", { id, chosen, options }),
   storeInstallOptions: (id, language) => call("store_install_options", { id, language }),
+  installProgramFolder: (id) => call("install_program_folder", { id }),
   installLocationSpace: (path) => call("install_location_space", { path }),
   xboxInstallVolumes: (id) => call("xbox_install_volumes", { id }),
   startXboxUpdate: (id) => call("start_xbox_update", { id }),
   startManagedUpdate: (gameId, expectedVersion) => call("start_managed_update", { gameId, expectedVersion }),
   startSteamUpdate: (id) => call("start_steam_update", { id }),
+  steamVerifyGame: (id) => call("steam_verify_game", { id }),
   queueSteamUpdates: (ids) => call("queue_steam_updates", { ids }),
   resumeSteamTransfer: (id) => call("resume_steam_transfer", { id }),
+  steamInstallCancelable: (id) => call("steam_install_cancelable", { id }),
+  steamInstallWithdrawal: (id) => call("steam_install_withdrawal", { id }),
+  cancelSteamInstall: (id, queuedOnly, withdrawal) => call("cancel_steam_install", { id, queuedOnly, withdrawal }),
   emulationCoverAspects: () => call("emulation_cover_aspects"),
   cancelInstall: (id) => call("cancel_install", { id }),
   installs: () => call("installs"),
@@ -224,18 +290,23 @@ const tauriApi: Api = {
   uninstallGame: (id) => call("uninstall_game", { id }),
   moveInstalledGame: (id, destination) => call("move_installed_game", { id, destination }),
   cancelGameMove: (id) => call("cancel_game_move", { id }),
+  moveDestinations: (id) => call("move_destinations", { id }),
   installedDrives: () => call("installed_drives"),
   getAchievements: (id) => call("get_achievements", { id }),
+  getCachedAchievements: (id) => call("get_cached_achievements", { id }),
   setFlag: (id, flag, value) => call("set_flag", { id, flag, value }),
   getSettings: () => call("get_settings"),
   saveSettings: (settings) => call("save_settings", { settings }),
   addCustomGame: (path, name, target) => call("add_custom_game", { path, name: name ?? null, target: target ?? null }),
   renameGame: (id, name) => call("rename_game", { id, name }),
+  setSortName: (id, name) => call("set_sort_name", { id, name }),
+  setGameTag: (id, tag) => call("set_game_tag", { id, tag }),
   customGameLocation: (id) => call("get_custom_game_location", { id }),
   setCustomGameLocation: (id, path) => call("set_custom_game_location", { id, path }),
   gameExecutable: (id) => call("get_game_executable", { id }),
   listDir: (path, images, audio, allFiles) => call("list_dir", { path, images: images ?? false, audio: audio ?? false, allFiles: allFiles ?? false }),
   createFolder: (parent, name) => call("create_folder", { parent, name }),
+  imagePreview: (path) => call("image_preview", { path }),
   artChoices: (id, kind, savedOnly, filters, query, productId, cursor) => call("art_choices", { id, kind, savedOnly, filters, query, productId, cursor }),
   setArt: (id, kind, src, importLink) => call("set_art", importLink ? { id, kind, src, importLink } : { id, kind, src }),
   setArtForced: (id, kind, src) => call("set_art_forced", { id, kind, src }),
@@ -245,6 +316,7 @@ const tauriApi: Api = {
   addAppFile: (path) => call("add_app_file", { path }),
   removeApp: (id) => call("remove_app", { id }),
   switchToGame: (id) => call("switch_to_game", { id }),
+  appOpenedInAster: (id) => call("app_opened_in_aster", { id }),
   removeCustomGame: (id) => call("remove_custom_game", { id }),
   launchGame: async (id, curtainHoldMs, curtainMinMs, onHold) => {
     const { Channel, invoke } = await import("@tauri-apps/api/core");
@@ -283,8 +355,6 @@ const tauriApi: Api = {
   xboxSignIn: () => call("xbox_sign_in"),
   disconnectAccount: (service) => call("disconnect_account", { service }),
   openUrl: (url) => call("open_url", { url }),
-  openSteamDownloads: () => call("open_steam_downloads"),
-  openSteamStore: (appid) => call("open_steam_store", { appid }),
   resolveSteamFacts: () => call("resolve_steam_facts", { language: steamLanguage() }),
   steamStoreHome: () => call("steam_store_home", { language: steamLanguage() }),
   steamTrending: () => call("steam_trending", { language: steamLanguage() }),
@@ -294,6 +364,21 @@ const tauriApi: Api = {
   bluetoothPair: (id) => call("devices_bluetooth_pair", { id }),
   bluetoothUnpair: (id) => call("devices_bluetooth_unpair", { id }),
   bluetoothPin: (pin) => call("devices_bluetooth_pin", { pin }),
+  networkStatus: () => call("network_status"),
+  networkDetails: (id) => call("network_details", { id }),
+  networkWifi: (on) => call("network_wifi", { on }),
+  networkNearby: (scan) => call("network_nearby", { scan }),
+  networkJoin: (request) => call("network_join", { request }),
+  networkPassword: (id, password) => call("network_password", { id, password }),
+  networkConnect: (id) => call("network_connect", { id }),
+  networkDisconnect: (id) => call("network_disconnect", { id }),
+  networkForget: (id) => call("network_forget", { id }),
+  networkAutoConnect: (id, on) => call("network_auto_connect", { id, on }),
+  networkRandomAddress: (id, mode) => call("network_random_address", { id, mode }),
+  networkMetered: (id, on) => call("network_metered", { id, on }),
+  networkPrivate: (id, isPrivate) => call("network_private", { id, private: isPrivate }),
+  networkAddress: (id, change) => call("network_address", { id, change }),
+  networkLocationSettings: () => call("network_location_settings"),
   steamStorePage: (list, tag, start) => call("steam_store_page", { list, tag, start, language: steamLanguage() }),
   openXboxStore: (product) => call("open_xbox_store", { product }),
   xboxEditions: (id, language) => call("xbox_editions", { id, language }),

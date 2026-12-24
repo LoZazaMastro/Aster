@@ -25,6 +25,7 @@ export function manualRotation(input: { current: VisualInput }) {
     return magnitude < .18 ? 0 : ((magnitude - .18) / .82) ** 1.45 * Math.sign(value);
   };
   return (delta: number) => {
+    if (document.getElementById("steam-license")) return { yaw, pitch };
     // Andrea, 16 Dec: the stick stopped turning the particles once Aster read the pad natively, and the
     // first pad in the WebView's list could be one at rest. The stick Aster reads comes first, then
     // whichever WebView pad is tilted the most.

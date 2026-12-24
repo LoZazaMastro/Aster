@@ -2,7 +2,7 @@
 // game themes, trailers and the interface soundtrack can stay quiet instead of playing on top.
 // Pure logic without imports, so it can be exercised outside the app.
 
-export type MediaLike = { app?: string; title?: string; artist?: string; playing?: boolean } | null | undefined;
+export type MediaLike = { app?: string; title?: string; artist?: string; playing?: boolean; starting?: boolean } | null | undefined;
 export type ExternalSource = "spotify" | "youtubeMusic" | "other";
 export type MusicStartSource = "local" | "spotify" | "youtubeMusic";
 
@@ -21,7 +21,9 @@ export const userMusicPlaying = (state: UserMusicState) => state.local || state.
 /** Which source a native media session belongs to; null when it is silent or is Aster itself. */
 export function classifySession(media: MediaLike, documentTitle = ""): ExternalSource | null {
   const title = media?.title?.trim();
-  if (!media?.playing || !title) return null;
+  // Between two tracks the player is silent but not paused: it still counts as the user's music.
+  if (media?.starting && media.app === "YouTube Music") return "youtubeMusic";
+  if (!(media?.playing || media?.starting) || !title) return null;
   const app = media.app ?? "";
   if (/\baster\b|webview[.\s_-]*2/i.test(app)) return null;
   if (!media.artist && title.toLowerCase() === documentTitle.trim().toLowerCase()) return null;

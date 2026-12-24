@@ -70,6 +70,18 @@ struct Plan<'a> {
     chunks: BTreeMap<Guid, &'a ChunkInfo>,
 }
 
+impl Staged {
+    /// Where the verified files are, with their paths inside the save folder.
+    pub(super) fn files_root(&self) -> PathBuf { self.root.join("files") }
+}
+
+/// How many files a verified save bundle holds for this game, and their size.
+pub(super) fn contents(manifest: &[u8], filters: &Filters) -> Result<(usize, u64)> {
+    let manifest = checked_manifest(manifest)?;
+    let plan = plan(&manifest, |name| filters.allows(name))?;
+    Ok((plan.files.len(), plan.files.iter().map(|file| file.size).sum()))
+}
+
 pub(super) async fn read_manifest(http: &Transport, object: &Object) -> Result<Vec<u8>> {
     read_object(http, object, MAX_MANIFEST + HEADER).await
 }

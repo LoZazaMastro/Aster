@@ -310,8 +310,14 @@ mod win {
         let mut point = POINT::default();
         let now = Instant::now();
         if reset { *seen = None; }
+        // A click is the mouse in use as much as a movement is.
+        let pressed = mouse_button_down();
         if GetCursorPos(&mut point) != 0 {
             match seen.as_mut() {
+                Some((at, moved)) if pressed => {
+                    *at = (point.x, point.y);
+                    *moved = Some(now);
+                }
                 Some((at, moved)) if at.0.abs_diff(point.x).saturating_add(at.1.abs_diff(point.y)) >= 4 => {
                     *at = (point.x, point.y);
                     *moved = Some(now);
@@ -323,6 +329,11 @@ mod win {
         let active = seen.as_ref().and_then(|(_, moved)| *moved).is_some_and(|moved| now - moved < MOUSE_REST);
         MOUSE_IN_USE.store(active, Ordering::Release);
         active
+    }
+
+    fn mouse_button_down() -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+        unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 || GetAsyncKeyState(VK_RBUTTON as i32) < 0 }
     }
 
     /// Not visible, or parked off every screen (Aster keeps some views at -4096 to have them ready).
@@ -495,7 +506,8 @@ mod win {
             state.game = false;
             state.app = false;
             state.mouse_at = None;
-            state.moved = None;
+            // A panel opened with the mouse keeps the pointer the mouse was showing.
+            state.moved = MOUSE_IN_USE.load(Ordering::Acquire).then_some(now);
             state.checked = now - Duration::from_secs(1);
         }
         let pad = crate::guide::gamepad_connected();
@@ -539,7 +551,7 @@ mod win {
             } else if !(pad || gaming || launching) { Front::Other }
             else if crate::steam_dialog_frame::framed() == Some(front) {
                 Front::Prompt(crate::steam_dialog_frame::controller_target(front).is_some())
-            } else if crate::game_dialog::tracked(front).is_some() {
+            } else if crate::game_dialog::interactive(front).is_some() {
                 Front::Prompt(crate::app_controller::permits_game_input(front))
             } else if state.game { Front::Game }
             else if state.app { Front::App }
@@ -621,6 +633,19 @@ mod win {
     fn reload_pointers() -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_SETCURSORS};
         unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, std::ptr::null_mut(), 0) != 0 }
+    }
+
+    /// A program ended or let the pointer go: draw Windows' pointer afresh where it is. Only while
+    /// Windows' own scheme is out; with Aster's in place the watcher already owns the shape.
+    pub fn refresh_pointer() {
+        use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos}};
+        let Ok(retry) = POINTER_CHANGE.lock() else { return; };
+        if SYSTEM_POINTER.load(Ordering::Acquire) != WINDOWS_POINTER || !crate::app_controller::input_desktop_matches() { return; }
+        let reloaded = reload_pointers();
+        drop(retry);
+        let mut point = POINT::default();
+        unsafe { if GetCursorPos(&mut point) != 0 { SetCursorPos(point.x, point.y); } }
+        if !reloaded { crate::log::warn("Pointer: Windows' pointers could not be reloaded after a program ended"); }
     }
 
     /// Windows' own pointers again, as its settings have them.
@@ -770,6 +795,7 @@ mod win {
         if message == windows_sys::Win32::UI::WindowsAndMessaging::WM_TIMER && wparam == WATCH {
             follow_foreground(hwnd);
             keep_pointer(hwnd);
+            crate::launcher::watch_cursor_clip();
             return 0;
         }
         if message == WM_SETCURSOR && (lparam & 0xFFFF) as u32 == HTCLIENT {
@@ -813,12 +839,23 @@ mod win {
                 state.moved = None;
             }
         }
-        hide_on_entry(front);
+        hide_now(front);
         unsafe { follow_foreground(main); }
     }
 
     /// Hide the old shape on activation, without waiting up to 50 ms for the watcher.
+    /// Andrea, 22 Dec: «se sto utilizzando mouse e tastiera e premo… il pannello di controllo, il puntatore
+    /// del mouse di Aster diventa invisibile». A screen opened with the mouse keeps its pointer: it goes
+    /// only for the pad, or once the mouse has rested.
     pub(crate) fn hide_on_entry(hwnd: HWND) {
+        if MOUSE_IN_USE.load(Ordering::Acquire) || mouse_button_down() {
+            MOUSE_IN_USE.store(true, Ordering::Release);
+            return;
+        }
+        hide_now(hwnd);
+    }
+
+    fn hide_now(hwnd: HWND) {
         use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
         if hwnd.is_null() || unsafe { GetForegroundWindow() } != hwnd || !owned(hwnd) { return; }
         unsafe { watch_mouse(true); }
@@ -847,8 +884,16 @@ mod win {
     }
 }
 
+/// The pad driving YouTube's TV page inside the main window. The page above Aster's own sees neither the pad
+/// nor the mouse, so Aster's page never asks for the pointer to go: the press itself takes it away, at once,
+/// exactly as a press does on Aster's own screens. Must run on the main window's thread.
 #[cfg(windows)]
-pub(crate) use win::{hide_on_entry, install, restore_pointer_on_parent_exit, restore_system_pointer, ProjectedCursor};
+pub(crate) fn hide_for_site_pad(main: isize) {
+    win::controller_input(main as windows_sys::Win32::Foundation::HWND);
+}
+
+#[cfg(windows)]
+pub(crate) use win::{hide_on_entry, install, refresh_pointer, restore_pointer_on_parent_exit, restore_system_pointer, ProjectedCursor};
 
 #[tauri::command]
 pub(crate) fn hide_pointer_for_pad(window: tauri::Window) {

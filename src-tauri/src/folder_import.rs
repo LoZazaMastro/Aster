@@ -58,6 +58,14 @@ fn linked(metadata: &fs::Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
+// Temporary files can already be runnable before Steam writes the first
+// manifest. Match only reserved children of steamapps, even for manual imports.
+fn steam_work_directory(path: &Path) -> bool {
+    path.parent().and_then(Path::file_name).is_some_and(|parent| parent.eq_ignore_ascii_case("steamapps"))
+        && path.file_name().is_some_and(|name| ["downloading", "temp", "shadercache", "workshop"]
+            .iter().any(|reserved| name.eq_ignore_ascii_case(reserved)))
+}
+
 fn ignored_dir(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     name.starts_with('.') || matches!(name.as_str(), "__commonredist" | "_commonredist" | "_redist" | "redist"
@@ -123,7 +131,8 @@ pub fn validate(root: &Path, path: &Path) -> Result<PathBuf, String> {
     let metadata = fs::symlink_metadata(path).map_err(|_| "A selected file is missing")?;
     if !metadata.is_file() || linked(&metadata) || title(path).is_none() { return Err("Select a Windows game executable".into()); }
     let actual = fs::canonicalize(path).map_err(|_| "A selected file is missing")?;
-    if !actual.starts_with(root) || fs::File::open(&actual).ok().and_then(pe_subsystem).is_none() {
+    if !actual.starts_with(root) || actual.ancestors().any(steam_work_directory)
+        || fs::File::open(&actual).ok().and_then(pe_subsystem).is_none() {
         return Err("Select a Windows game executable inside the chosen folder".into());
     }
     Ok(actual)
@@ -167,7 +176,15 @@ impl SteamFolders {
         let common = directory.join("common");
         if !common.is_dir() { return; }
         let titles = crate::library::steam::installed_folders(directory);
-        if titles.is_empty() { return; }
+        // A first transfer or an incomplete manifest still identifies a Steam
+        // library. Leave ordinary folders named steamapps/common alone.
+        if titles.is_empty() && !directory.join("downloading").is_dir()
+            && !directory.join("libraryfolders.vdf").is_file()
+            && !fs::read_dir(directory).is_ok_and(|entries| entries.flatten().any(|entry| {
+                let name = entry.file_name();
+                name.to_str().and_then(|s| s.strip_prefix("appmanifest_"))
+                    .and_then(|s| s.strip_suffix(".acf")).is_some_and(|s| s.parse::<u32>().is_ok())
+            })) { return; }
         self.installs.insert(path_key(&common.to_string_lossy()), titles.into_iter()
             .map(|(path, title)| (path_key(&path.to_string_lossy()), title)).collect());
     }
@@ -241,6 +258,9 @@ fn scan_inner(
     known: &HashSet<String>,
     link: Option<LinkedScan<'_>>,
 ) -> Result<Scan, String> {
+    if root.ancestors().any(steam_work_directory) {
+        return Ok(Scan { candidates: Vec::new(), truncated: false, scan_issue: None });
+    }
     let budget = if link.is_some() { LINKED_ENTRIES } else { ENTRIES };
     let mut pending = vec![(root.clone(), 0)];
     let mut paths = Vec::new();
@@ -256,11 +276,13 @@ fn scan_inner(
             if below_managed_install(&dir, link.installed) || steam.infrastructure(&dir) { continue; }
             if depth != 0 { steam.recognize(&dir); }
         }
-        let steam_title = match steam.title(&dir) {
-            Some(None) => continue,
-            Some(Some(title)) => Some(title),
-            None => None,
-        };
+        // A manifest can disappear briefly during a commit. Keep a linked
+        // executable that still exists, but do not discover new games there.
+        let steam_title = steam.title(&dir);
+        let existing_only = steam_title == Some(None);
+        if existing_only && !link.as_ref().is_some_and(|link| link.current.iter()
+            .any(|path| path_in_folder(path, &dir.to_string_lossy()))) { continue; }
+        let steam_title = steam_title.flatten();
         let entries = if dir == root {
             fs::read_dir(&dir).map_err(|_| "Could not open the selected folder")?
         } else {
@@ -281,9 +303,10 @@ fn scan_inner(
                 continue;
             }
             let name = if file_type.is_dir() {
-                if ignored_dir(&path) || (link.is_some() && linked_support_directory(&path)) { continue; }
+                if steam_work_directory(&path) || ignored_dir(&path) || (link.is_some() && linked_support_directory(&path)) { continue; }
                 None
             } else {
+                if existing_only && !link.as_ref().is_some_and(|link| link.current.contains(&path_key(&path.to_string_lossy()))) { continue; }
                 if link.is_some() && linked_support_executable(&path) { continue; }
                 let Some(name) = title(&path) else { continue };
                 Some(name)
@@ -367,6 +390,91 @@ fn scan_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestLibrary(PathBuf);
+
+    impl TestLibrary {
+        fn new() -> Self {
+            let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+            let folder = std::env::temp_dir().join(format!("aster-import-{}-{}", std::process::id(), time.as_nanos()));
+            fs::create_dir(&folder).unwrap();
+            Self(folder)
+        }
+
+        // Only the fields the scanner uses to identify a graphical executable.
+        fn game(&self, relative: &str) -> PathBuf {
+            let path = self.0.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut header = [0u8; 158];
+            header[..2].copy_from_slice(b"MZ");
+            header[60] = 64;
+            header[64..66].copy_from_slice(b"PE");
+            header[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+            header[84] = 70;
+            header[86] = 2;
+            header[88..90].copy_from_slice(&0x020bu16.to_le_bytes());
+            header[156] = 2;
+            fs::write(&path, header).unwrap();
+            fs::canonicalize(path).unwrap()
+        }
+    }
+
+    impl Drop for TestLibrary {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn first_steam_download_is_excluded_before_the_library_has_a_manifest() {
+        let tree = TestLibrary::new();
+        let root = tree.0.to_str().unwrap();
+        let empty = HashSet::new();
+        for area in ["DownLoading", "TEMP", "ShaderCache", "workshop"] {
+            let staged = tree.game(&format!("SteamApps/{area}/620/bin/Game.exe"));
+            let nested = staged.parent().unwrap();
+            assert!(validate(nested, &staged).is_err());
+            assert!(scan(nested.to_str().unwrap(), &empty).unwrap().candidates.is_empty());
+        }
+        let normal = tree.game("Local/downloading/Platformer.exe");
+        assert!(validate(&fs::canonicalize(&tree.0).unwrap(), &normal).is_ok());
+        for result in [
+            scan(root, &empty),
+            scan_linked_preview(root, &empty, &empty),
+            scan_linked(root, &empty, &[], &empty, &empty),
+        ] {
+            let result = result.unwrap();
+            assert!(!result.truncated);
+            assert_eq!(result.candidates.len(), 1);
+            assert_eq!(path_key(&result.candidates[0].path), path_key(&normal.to_string_lossy()));
+        }
+    }
+
+    #[test]
+    fn missing_install_record_keeps_only_the_existing_link_during_staging() {
+        let tree = TestLibrary::new();
+        let root = tree.0.to_str().unwrap();
+        let empty = HashSet::new();
+        let known = tree.game("steamapps/common/Platformer/Game.exe");
+        let key = path_key(&known.to_string_lossy());
+        let current = HashSet::from([key.clone()]);
+        tree.game("steamapps/common/Platformer/Extra.exe");
+        tree.game("steamapps/downloading/620/Game.exe");
+        let record = tree.0.join("steamapps/appmanifest_620.acf");
+        for contents in [None, Some("incomplete"), Some(r#""AppState" {
+            "appid" "620" "StateFlags" "2097154" "name" "Platformer" "installdir" "Platformer"
+        }"#)] {
+            if let Some(text) = contents { fs::write(&record, text).unwrap(); }
+            let sync = scan_linked(root, &empty, &[], &current, &empty).unwrap();
+            assert_eq!(sync.candidates.len(), 1);
+            assert_eq!(path_key(&sync.candidates[0].path), key);
+            assert!(scan_linked_preview(root, &empty, &empty).unwrap().candidates.is_empty());
+        }
+        fs::write(record, r#""AppState" {
+            "appid" "620" "StateFlags" "4" "name" "Platformer" "installdir" "Platformer"
+        }"#).unwrap();
+        let ready = scan_linked(root, &empty, &[], &empty, &empty).unwrap();
+        assert_eq!(ready.candidates.len(), 1);
+        assert_eq!(ready.candidates[0].name, "Platformer");
+    }
 
     #[test]
     fn a_folder_windows_refuses_to_list_is_skipped_without_marking_the_scan() {

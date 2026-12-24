@@ -3,9 +3,11 @@ import { formatCalendarDate } from "../clock";
 import { motion, useIsPresent } from "motion/react";
 import { useRef, useState } from "react";
 import { chooseSuccessStoryProfile, successStoryGame, achievementLinks, GALAXY, setRetroGame } from "../achievementLinks";
-import { api, isTauri } from "../api";
+import { api, isTauri, toSrc } from "../api";
+import { isLocalArt, thumbSrc } from "../artLoader";
 import { TextPrompt } from "./TextPrompt";
 import { useScrollFocus } from "../hooks";
+import { failureCode } from "../failureCodes";
 import { errorText, locale, t } from "../i18n";
 import { Layer, useInput } from "../input";
 import { openSignIn } from "../store";
@@ -20,7 +22,13 @@ export const TROPHY = <path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H5a3 3 0 0 0 3 4M16 6h
 
 export function AchievementBadge({ a }: { a: Achievement }) {
   const secret = a.secret && !a.unlocked;
-  if (a.icon && !secret) return <img className="ach-icon" src={a.icon} alt="" loading="lazy" draggable={false} />;
+  if (a.icon && !secret) {
+    // RPCS3 trophies come as pictures Aster keeps on this PC: a small copy, or the file itself if that fails.
+    const original = a.icon;
+    const local = isLocalArt(original);
+    return <img className="ach-icon" src={local ? thumbSrc(original, 128) : original} alt="" loading="lazy" draggable={false}
+      onError={local ? (event) => { const file = toSrc(original); if (event.currentTarget.src !== file) event.currentTarget.src = file; } : undefined} />;
+  }
   return (
     <span className="ach-icon ach-icon-blank">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
@@ -54,26 +62,23 @@ export function AchievementList({ game, list, error, catalogOnly = false, onChan
     void achievementLinks(game.id).then((links) => setPrompt(links.retroGame?.toString() ?? ""),
       (reason) => setMessage(errorText(reason)));
   };
-  const xboxSignIn = isTauri && game.source === "xbox" && [
-    "Not signed in to Xbox", "Your Xbox session expired. Reconnect your account.",
-  ].some((key) => error === key || error === t(key));
+  const failure = failureCode(error, t);
+  const xboxSignIn = isTauri && game.source === "xbox" && failure === "xbox.signed_out";
   // Steam: the library still lists the games from this PC and the last saved list after the
   // sign-in is gone, so the page says what happened and offers the sign-in itself.
-  const steamSignIn = isTauri && game.source === "steam" && [
-    "Not signed in to Steam", "Steam session expired: sign in again",
-  ].some((key) => error === key || error === t(key));
+  const steamSignIn = isTauri && game.source === "steam" && failure === "steam.signed_out";
   const shownError = steamSignIn
     ? hasSavedRows ? t("Steam session expired: sign in again")
       : t("Aster is no longer signed in to Steam, so it can't read your achievements. Your games stay in the library. Sign in to Steam again to see them.")
     : error;
   const imported = isTauri && successStoryGame(game);
-  const epicSignIn = isTauri && game.source === "epic" && error === t("Link your Epic account to view achievements");
-  const retryEpic = isTauri && game.source === "epic" && !epicSignIn && (catalogOnly || !!error && error !== t("Link your Epic account to view achievements"));
+  const epicSignIn = isTauri && game.source === "epic" && failure === "epic.link_required";
+  const retryEpic = isTauri && game.source === "epic" && !epicSignIn && (catalogOnly || !!error && failure !== "epic.link_required");
   // Andrea, 14 Dec: no «Open Epic profile», and Epic's Retry is only the Square hint, never a drawn button.
   async function selectProfile() {
     setChecking(true); setMessage("");
     try { await chooseSuccessStoryProfile(game.id); onChanged(); }
-    catch (reason) { if (String(reason) !== "Selection cancelled") setMessage(errorText(reason)); }
+    catch (reason) { if (failureCode(String(reason)) !== "playnite.selection_cancelled") setMessage(errorText(reason)); }
     finally { setChecking(false); }
   }
   // Andrea, 11 Dec (E89): while a RetroArch game's list loads, only «Loading» shows: no ID button or hint.

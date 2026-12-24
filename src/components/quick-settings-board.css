@@ -74,7 +74,28 @@
   box-shadow: var(--ui-focus-halo);
   background: var(--glass-hi);
 }
-.cc-quick-control strong { font-size: max(13px,1.15rem); font-weight: 640; overflow-wrap: anywhere; }
+.cc-quick-control strong { min-width: 0; max-width: 100%; font-size: max(13px,1.15rem); font-weight: 640; }
+.cc-quick-control .scrolling-text > span { will-change: auto; }
+.cc-quick-control .scrolling-text[data-overflow] {
+  text-align: start;
+  /* ScrollingText travels 14px past the last letter before it pauses. */
+  mask-image: linear-gradient(90deg, #000 calc(100% - min(1.6rem, 14px)), transparent);
+}
+@media (min-height: 821px) {
+  /* At 1440p the row height is capped before the font finishes scaling. */
+  .cc-quick-settings-grid:not([data-quick-group="amd"]) .cc-quick-control:not([aria-pressed]) {
+    gap: .55rem;
+  }
+}
+@media (max-height: 680px) {
+  .cc-quick-settings-grid:not([data-quick-group="amd"]) .cc-quick-control {
+    padding-block-start: 8px;
+    gap: .32rem;
+  }
+  .cc-quick-settings-grid:not([data-quick-group="amd"]) .cc-quick-tile:not(.is-level) > .cc-quick-control {
+    padding-block-end: 8px;
+  }
+}
 .cc-quick-control > span:not(.cc-quick-slider-track) { color: var(--ink-2); font-size: max(12px,1rem); }
 .cc-quick-detail { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cc-quick-settings-grid .preference-custom,
@@ -181,9 +202,6 @@
 .cc-pinned-settings .cc-quick-control > strong {
   grid-row: 1;
   grid-column: 1;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
   overflow: hidden;
   font-size: max(calc(10 * var(--shell-px)), .93rem);
   line-height: 1.1;
@@ -230,14 +248,20 @@
 .cc-widgets:has(.cc-widget-audio) { --cc-grid-row-min: max(calc(166 * var(--shell-px)), 11rem); }
 .cc-widget-audio { container: cc-quick-card / size; }
 @container cc-quick-card (max-height: 210px) and ((max-height: 16.41rem) or (not style(--shell-dense: 1))) {
-  /* In shallow cards a two-line title cannot also fit a third row. */
+  /* Keep the switch alongside the label in shallow cards. */
   .cc-pinned-settings .cc-quick-control:has(> :is(.switch,.cc-quick-detail)) > .aster-icon { display: none; }
   .cc-pinned-settings .cc-quick-control:has(> .switch) > strong { grid-row: 1 / -1; }
   .cc-pinned-settings .cc-quick-control > .switch { grid-area: 1 / 2 / -1; }
-  .cc-pinned-settings .cc-quick-control:has(> :is(.cc-quick-detail,.cc-quick-glance)) { padding-inline: max(3px,.32rem); }
+  .cc-pinned-settings .cc-quick-control:has(> :is(.cc-quick-detail,.cc-quick-glance)) { padding: 1px max(3px,.32rem); }
   .cc-pinned-settings .cc-quick-control:has(> .cc-quick-detail) { grid-template-columns: minmax(0, 1fr) max(12px,1.05rem); }
-  .cc-pinned-settings .cc-quick-control:has(> .cc-quick-detail) > strong { grid-column: 1 / -1; -webkit-line-clamp: 1; font-size: max(9px,.9rem); }
-  .cc-pinned-settings .cc-quick-glance { display: flex; justify-content: space-between; }
+  .cc-pinned-settings .cc-quick-control:has(> .cc-quick-detail) > strong { font-size: max(9px,.9rem); }
+  .cc-pinned-settings .cc-quick-control > .cc-quick-glance {
+    display: flex;
+    justify-content: space-between;
+    gap: 0;
+    font-size: clamp(7px, 2.85cqw, .77rem);
+    letter-spacing: -.03em;
+  }
   .cc-pinned-settings .cc-quick-glance > span { display: inline; }
   .cc-pinned-settings .cc-quick-tile.is-level .cc-quick-control > strong { line-height: 1; }
   .cc-pinned-settings .cc-quick-slider-track.volume-slider { inset-block-end: 1px; }
@@ -257,7 +281,10 @@
   .cc-pinned-settings .cc-quick-tile.is-level .cc-quick-control > svg { display: block; }
   .cc-pinned-settings .cc-quick-glance > span { justify-items: center; }
 }
-@container cc-quick-card ((min-width: 390px) and (min-height: 225px)) or ((min-width: 30.47rem) and (min-height: 17.58rem) and style(--shell-dense: 1)) {
+@container cc-quick-card (min-height: 225px) and (max-height: 270px) {
+  .cc-pinned-settings .cc-quick-tile:not(.is-level) .cc-quick-control { padding-block: .24rem; gap: .12rem; }
+}
+@container cc-quick-card ((min-width: 325px) and (min-height: 225px)) or ((min-width: 30.47rem) and (min-height: 17.58rem) and style(--shell-dense: 1)) {
   .cc-pinned-settings .cc-quick-glance { display: flex; justify-content: center; gap: .6rem; }
   .cc-pinned-settings .cc-quick-glance > span { display: inline; }
 }

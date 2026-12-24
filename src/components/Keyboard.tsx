@@ -105,7 +105,8 @@ export function useKeyboard({
   }, [suspended]);
   const caret = useRef<number | null>(null);
   const locale = useStore((state) => state.settings?.language) || language();
-  const keys = symbols ? SYMBOLS : keyboardRows(locale);
+  const layout = useStore((state) => state.settings?.aster?.keyboardLayout);
+  const keys = symbols ? SYMBOLS : keyboardRows(locale, layout);
   const bottom = row === keys.length;
   const actions = multiline ? MULTILINE_KEYS : ACTION_KEYS;
   const columns = multiline ? multiLineColumns : singleLineColumns;
@@ -303,9 +304,10 @@ export function useKeyboard({
   const view = (active: boolean) => {
     // The example uses the real layout and variants without changing the user's
     // pending input, sticky modifiers, cursor, or current key.
-    const demo = active && !external && !guide.complete && !!document.querySelector(".app");
-    const example = locale === "ru" ? "е" : "e";
-    const rows = demo && symbols ? keyboardRows(locale) : keys;
+    const demo = active && !suspended && !external && !guide.complete && !!document.querySelector(".app");
+    const rows = demo && symbols ? keyboardRows(locale, layout) : keys;
+    // The Cyrillic «е» wherever the letters shown are Cyrillic, whichever language chose them.
+    const example = rows.some(line => line.includes("е")) ? "е" : "e";
     const exampleRow = demo ? rows.findIndex(line => line.includes(example)) : -1;
     const preview = exampleRow < 0 ? null : {
       row: exampleRow, col: rows[exampleRow].indexOf(example),

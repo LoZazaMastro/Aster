@@ -22,6 +22,9 @@ const settingsIcons: Record<string, string> = {
   "field-key": "key",
   "field-password": "lock",
   "language": "language",
+  "keyboard-layout": "keyboard",
+  "startup-open": "power",
+  "read-notices-aloud": "ear",
   "tabs": "layout-navbar",
   "game-counts": "list-numbers",
   "time-format": "clock",
@@ -43,6 +46,7 @@ const settingsIcons: Record<string, string> = {
   "game-checked": "square-check",
   // Andrea, 9 Dec (142): the medal for RetroAchievements, the cup for PlayStation 3 trophies.
   "music-refresh": "refresh",
+  "music-auto-stage": "player-play",
   "music-upmix": "device-speaker",
   "spotify-quality": "wave-sine",
   "music-volume": "volume",
@@ -111,6 +115,8 @@ const settingsIcons: Record<string, string> = {
   "system-output-volume": "volume",
   "system-microphone-volume": "microphone-2",
   "speakers": "speakerphone",
+  "display-output": "screen-share",
+  "display-output-main": "device-desktop-star",
   "display-monitor": "device-desktop",
   "display-brightness": "sun",
   "resolution": "dimensions",
@@ -140,12 +146,55 @@ const settingsIcons: Record<string, string> = {
   "support-development": "heart",
   "update": "download",
   "aster-update": "circle-arrow-up",
+  "power": "battery-charging",
+  "power-plan": "adjustments-bolt",
+  "power-boost": "bolt",
+  "power-downloads": "moon-off",
   "windows-update": "download",
   "windows-current": "check",
   "windows-ready": "download",
   "windows-restart": "refresh",
   "windows-error": "alert-circle",
   "credits": "users",
+  "network-wifi-switch": "wifi",
+  "network-join": "circle-plus",
+  "network-wifi:": "access-point",
+  "network-cable:": "network",
+  "network-signal-3": "wifi",
+  "network-signal-2": "wifi-2",
+  "network-signal-1": "wifi-1",
+  "network-signal-0": "wifi-0",
+  "network-locked": "lock",
+  "network-permission": "map-pin",
+  "network-other": "edit",
+  "network-connect": "link",
+  "network-turn-on": "link",
+  "network-disconnect": "unlink",
+  "network-turn-off": "unlink",
+  "network-auto": "repeat",
+  "network-metered": "coin",
+  "network-type": "home-shield",
+  "network-random": "mask",
+  "network-password": "key",
+  "network-ip-mode": "address-book",
+  "network-ip": "id",
+  "network-mask": "grid-dots",
+  "network-gateway": "router",
+  "network-dns-mode": "world-search",
+  "network-dns1": "number-1",
+  "network-dns2": "number-2",
+  "network-save": "device-floppy",
+  "network-security": "shield-lock",
+  "network-fact-ip": "id",
+  "network-fact-mask": "grid-dots",
+  "network-fact-gateway": "router",
+  "network-fact-dns": "server",
+  "network-ipv6": "world",
+  "network-mac": "fingerprint",
+  "network-speed": "gauge",
+  "network-adapter": "cpu",
+  "network-remove": "trash",
+  "system-sleep": "moon",
   "system-restart": "rotate-clockwise",
   "system-shutdown": "power",
   "system-quit": "logout",
@@ -171,6 +220,12 @@ const settingsIcons: Record<string, string> = {
   "nvidia:": "cpu",
   "retry-folders": "folder-search",
   "category-accounts": "users",
+  "category-center": "adjustments-horizontal",
+  "category-system": "cpu",
+  // Never the pad: that is Gaming Mode's icon in the same list.
+  "category-devices": "plug-connected",
+  "acc-spotify-library": "playlist",
+  "acc-spotify-playback": "player-play",
   "dim-uninstalled": "brightness-half",
   "cover-shape": "aspect-ratio",
   "details-cover": "photo-scan",
@@ -182,6 +237,12 @@ const settingsIcons: Record<string, string> = {
   "music-folder": "folder-up",
   "music-folder-": "folder-open",
   "pad-haptics": "waves-electricity",
+  // Andrea, 21 Dec: no generic icon on these rows.
+  "home-combo": "home-link",
+  "home-shortcut": "device-gamepad-2",
+  "pad-shortcuts": "list-details",
+  "windows-game-bar": "brand-windows",
+  "emu-auto-": "folder-search",
   "setup-pad": "device-gamepad-2",
   "emulator-new": "device-gamepad-2",
   "emulation-library-setup": "folder-cog",
@@ -206,6 +267,7 @@ const settingsIcons: Record<string, string> = {
   "game-themes-ytdlp": "download",
   "game-themes-stream": "broadcast",
   "game-themes-unlink": "broadcast-off",
+  "game-themes-auto": "music-bolt",
   "game-themes-download": "music-down",
   "game-soundbites-download": "music-down",
   "game-themes-delete": "music-off",
@@ -224,12 +286,13 @@ const settingsIcons: Record<string, string> = {
   "music-equalizer": "adjustments-alt",
   "notice-theme": "palette",
   "notice-position": "align-box-center-middle",
+  "notice-size": "arrows-minimize",
   "notice-global-volume": "bell-ringing",
   "widget-activity": "activity",
   "widget-weather": "sun",
   "widget-news": "news",
   "widget-music": "headphones",
-  "widget-audio": "adjustments",
+  "widget-audio": "device-speaker",
   "widget-apps": "apps",
   "widget-notifications": "bell",
   "background-music-track": "playlist",
@@ -250,24 +313,37 @@ const settingsIcons: Record<string, string> = {
   "notice-discord-preview": "message-circle",
   "notice-stremio-duration": "clock-play",
   "notice-stremio-volume": "volume-3",
-  "notice-stremio-preview": "movie"
+  "notice-stremio-preview": "movie",
+  "notice-steamFriends-duration": "clock-hour-3",
+  "notice-steamFriends-volume": "speakerphone",
+  "notice-steamFriends-preview": "message-dots",
+  "notice-steamFriends-online": "user-check",
+  "notice-steamFriends-messages": "message-2",
+  "notice-steamFriends-games": "device-gamepad-2",
+  "notice-steamFriends-chats": "headset"
 };
 
 function iconName(id: string) {
   if (settingsIcons[id]) return settingsIcons[id];
   if (id.startsWith("notice-") && id.endsWith("-delivery")) return "bell";
-  const prefix = ["music-folder-", "game-folder-", "emulator-profile-", "amd:", "nvidia:"].find((prefix) => id.startsWith(prefix));
+  const prefix = ["music-folder-", "game-folder-", "emulator-profile-", "emu-auto-", "amd:", "nvidia:", "network-wifi:", "network-cable:"].find((prefix) => id.startsWith(prefix));
   return prefix && settingsIcons[prefix];
 }
 
 function achievementLogo(id: string) { return id === "retro-achievements" || id === "rpcs3-trophies"; }
 
-export function hasSettingsShortcut(id: string) { return achievementLogo(id) || id === "widget-discord" || !!iconName(id); }
+// Widgets of a service show that service's own logo, never a generic icon.
+function brandWidget(id: string) {
+  return id === "widget-discord" ? "discord" as const : id === "widget-steamFriends" ? "steam" as const : undefined;
+}
+
+export function hasSettingsShortcut(id: string) { return achievementLogo(id) || brandWidget(id) !== undefined || !!iconName(id); }
 
 export function SettingsShortcutIcon({ id, fallback }: { id: string; fallback?: ReactNode }) {
   const name = iconName(id) ?? "adjustments";
-  const catalog = useShortcutIcons(id !== "widget-discord" && !achievementLogo(id));
-  if (id === "widget-discord") return <AsterIcon name="discord" />;
+  const brand = brandWidget(id);
+  const catalog = useShortcutIcons(!brand && !achievementLogo(id));
+  if (brand) return <AsterIcon name={brand} />;
   if (achievementLogo(id)) return <span className="aster-icon" aria-hidden="true"><SettingsServiceIcon service={id} /></span>;
   const icon = catalog?.[name + "-outline"];
   return icon ? <ShortcutGlyph icon={icon} /> : fallback ?? <svg className="aster-icon shortcut-glyph" aria-hidden="true" viewBox="0 0 24 24" />;

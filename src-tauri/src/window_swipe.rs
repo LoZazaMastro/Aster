@@ -57,6 +57,7 @@ mod native {
 
     /// Called before Aster opens an app or a link from its own screen.
     pub fn expect(app: &AppHandle) {
+        crate::steam_update_client::yield_foreground();
         if !crate::gaming_mode::active() || crate::guide::presented() { return; }
         let Some((window, hwnd)) = main_window(app) else { return };
         if unsafe { GetForegroundWindow() } != hwnd { return; }

@@ -59,7 +59,24 @@ impl PadState {
 }
 
 impl PadIdentity {
+    pub(super) fn touchpad_view(&self) -> bool {
+        matches!(self.model, Some("dualshock4" | "dualsense"))
+    }
+
     pub(super) fn is_virtual(&self) -> bool { self.r#virtual }
+
+    #[cfg(windows)]
+    pub(super) fn steam_controller(&self) -> bool {
+        !self.r#virtual && self.model == Some("steam-controller")
+    }
+
+    /// Andrea, 22 Dec: «Use Controller as Xbox One Controller… non soltanto al DualSense, ma a tutti i
+    /// controller». Every real pad a game may not understand; one Windows already shows as an Xbox pad
+    /// would only be doubled. The Steam Controller counts: outside Steam nothing speaks for it.
+    #[cfg(windows)]
+    pub(super) fn becomes_xbox(&self) -> bool {
+        !self.r#virtual && (self.family != "xbox" || self.model == Some("steam-controller"))
+    }
 
     #[cfg(windows)]
     pub(super) fn physical_dualsense(&self) -> bool {
@@ -84,6 +101,7 @@ impl PadIdentity {
         // The reported device can be more specific than its layout or default mapping name.
         let model = match (vendor_id, product_id) {
             _ if steam_virtual => Some("steam-virtual"),
+            (0x28de, 0x1102 | 0x1142 | 0x1106 | 0x1302..=0x1305) => Some("steam-controller"),
             (0x2dc8, 0x310a | 0x301b) => Some("8bitdo-ultimate-2c-wireless"),
             // The pinned SDL has no Switch 2 type. This pair is the upstream Nintendo Pro mapping.
             (0x057e, 0x2069) => Some("switch2-pro"),
@@ -108,7 +126,7 @@ impl PadIdentity {
                 | "switch-joycon-right"
                 | "switch-joycon-pair",
             ) => "nintendo",
-            Some("xbox360" | "xbox-one" | "8bitdo-ultimate-2c-wireless") => "xbox",
+            Some("xbox360" | "xbox-one" | "8bitdo-ultimate-2c-wireless" | "steam-controller") => "xbox",
             Some("steam-virtual")
                 if matches!(actual_type, 2 | 3) || matches!(mapped_type, 2 | 3) =>
             {
@@ -306,8 +324,15 @@ mod tests {
         );
         assert_eq!(
             (physical.family, physical.model, physical.r#virtual),
-            ("generic", None, false)
+            ("xbox", Some("steam-controller"), false)
         );
+        #[cfg(windows)]
+        {
+            assert!(physical.steam_controller());
+            assert!(!steam.steam_controller());
+        }
+        let unknown = PadIdentity::new(8, None, 0, 0, 1, 1, false);
+        assert_eq!((unknown.family, unknown.model, unknown.r#virtual), ("generic", None, false));
     }
 
     #[test]

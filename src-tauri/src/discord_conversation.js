@@ -10,6 +10,7 @@
   const button = (scope, label) => [...scope.querySelectorAll('button[aria-label],[role="button"][aria-label]')]
     .find(element => usable(element) && label.test(element.getAttribute("aria-label")?.replace(/\s*\((?:Ctrl|Alt|Shift|⌘)[^)]*\)\s*$/i, "").trim()));
   const leave = button(document, /^(disconnect|disconnect from voice|leave (?:voice(?: channel)?|call)|end call|disconnetti|termina chiamata|déconnecter|raccrocher|verbindung trennen|anruf beenden|desconectar|terminar llamada|отключиться|завершить звонок)$/i);
+  // In a language without a pattern a direct message is still called through discord_calls.js.
   const call = leave ? undefined : button(document, /^(start (?:a )?voice call|voice call|avvia (?:una )?chiamata vocale|chiamata vocale|démarrer (?:un )?appel vocal|appel vocal|sprachanruf starten|iniciar (?:una )?llamada de voz|начать голосовой звонок)$/i);
 
   if (action === "send") {
@@ -60,21 +61,37 @@
     hover(item);
     const add = toolbarButton(item, /^(add reaction|aggiungi reazione|ajouter une réaction|reaktion hinzufügen|añadir reacción|agregar reacción|добавить реакцию)$/i);
     if (add) add.click();
+    else {
+      // The quick reactions carry a picture of their emoji; the first drawn icon after them opens the picker.
+      const tools = [...item.querySelectorAll('[class*="buttonContainer"] [role="button"][aria-label], [class*="buttonContainer"] button[aria-label]')];
+      tools.find(tool => !tool.querySelector("img") && tool.querySelector("svg"))?.click();
+    }
     return "pending";
   }
   if (action === "reply") {
     const item = target && messageItem(target);
     if (!item) return false;
+    // The entry of the message's own menu has the same id in every language.
+    const entry = document.getElementById("message-reply");
+    if (entry) { entry.click(); return true; }
     hover(item);
     const reply = toolbarButton(item, /^(reply|rispondi|répondre|antworten|responder|ответить)$/i);
-    if (!reply) return "pending";
+    if (!reply) {
+      const box = item.querySelector('[class*="contents"]') || item;
+      const rect = box.getBoundingClientRect();
+      box.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: rect.left + 20, clientY: rect.top + 10 }));
+      return "pending";
+    }
     reply.click();
     return true;
   }
+  // The button under «someone joined»: by its words, or by the sticker drawn in it.
+  const waveButton = item => [...item.querySelectorAll('button, [role="button"]')].find(button =>
+    /^(wave|say hi|saluta|salut|winken|saludar|помахать)/i.test(((button.textContent || "") + " " + (button.getAttribute("aria-label") || "")).trim())
+    || button.matches('[class*="welcomeCTA"]') || button.querySelector('[class*="welcomeCTA"]'));
   if (action === "wave") {
     const item = target && messageItem(target);
-    const wave = item && [...item.querySelectorAll('button, [role="button"]')].find(button =>
-      /^(wave|say hi|saluta|salut|winken|saludar|помахать)/i.test(((button.textContent || "") + " " + (button.getAttribute("aria-label") || "")).trim()));
+    const wave = item && waveButton(item);
     if (!wave) return false;
     wave.click();
     return true;
@@ -164,8 +181,8 @@
   const typeInto = (editor, value) => { editor.focus(); document.execCommand("selectAll", false); return document.execCommand("insertText", false, value); };
   const escape = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
   const dialogWith = test => [...document.querySelectorAll('[role="dialog"], [class*="popout" i]')].find(el => el.getClientRects().length && test(el));
-  const submitIn = scope => [...scope.querySelectorAll('button[type="submit"], button')].reverse().find(el => usable(el)
-    && /^(send|invia|envoyer|senden|enviar|отправить|add|aggiungi|ajouter|hinzufügen|añadir|добавить|create group dm|crea dm di gruppo|créer|erstellen|crear|создать)/i.test((el.textContent || "").trim()));
+  const submitIn = scope => [...scope.querySelectorAll('button[type="submit"]')].filter(usable).pop()
+    || [...scope.querySelectorAll("button")].reverse().find(el => usable(el) && /^(send|invia|envoyer|senden|enviar|отправить|add|aggiungi|ajouter|hinzufügen|añadir|добавить|create group dm|crea dm di gruppo|créer|erstellen|crear|создать)/i.test((el.textContent || "").trim()));
   const readResults = scope => [...scope.querySelectorAll('[id^="message-content-"]')].slice(0, 25).map(content => {
     const item = content.closest('[class*="messageGroupWrapper"], [class*="message_"], li') || content.parentElement;
     return { id: /(\d{16,20})$/.exec(content.id)?.[1] || "", author: (item?.querySelector('[class*="username"]')?.textContent || "").trim().slice(0, 100),
@@ -177,10 +194,10 @@
 
   if (action === "forward") {
     // Forward: the message's menu item opens a dialog listing destinations with a search field.
-    const dialog = dialogWith(el => /forward|inoltra|transférer|weiterleiten|reenviar|переслать/i.test(el.textContent || "") && el.querySelector("input"));
+    const dialog = dialogWith(el => el.querySelector("input") && (state.forwardOpened === target || /forward|inoltra|transférer|weiterleiten|reenviar|переслать/i.test(el.textContent || "")));
     if (!dialog) {
       const entry = document.getElementById("message-forward");
-      if (entry) { entry.click(); return "pending"; }
+      if (entry) { entry.click(); state.forwardOpened = target; return "pending"; }
       const item = target && messageItem(target);
       if (!item || typeof text !== "string" || !text.trim()) return false;
       hover(item);
@@ -204,6 +221,7 @@
     if (!send) return "pending";
     send.click();
     state.forwardPicked = false;
+    state.forwardOpened = undefined;
     return true;
   }
   if (action === "search" || action === "search-close") {
@@ -251,7 +269,9 @@
     // The composer's GIF picker: its trending category, then the pictures in it.
     const picker = document.getElementById("gif-picker-tab-panel") || document.querySelector('[class*="gifPicker"]');
     if (!picker) {
-      const open = button(main, /^(open gif picker|apri selettore gif|apri il selettore delle gif|ouvrir le sélecteur de gif|gif-auswahl öffnen|abrir selector de gif|открыть выбор gif|gif)$/i);
+      const open = button(main, /^(open gif picker|apri selettore gif|apri il selettore delle gif|ouvrir le sélecteur de gif|gif-auswahl öffnen|abrir selector de gif|открыть выбор gif|gif)$/i)
+        // Every language keeps the word GIF, and only this button of the composer has it.
+        || (composer?.closest("form") && button(composer.closest("form"), /gif/i));
       if (!open) return false;
       open.click();
       return "pending";
@@ -277,7 +297,9 @@
     // «Add friends to DM»: the header's popout lists friends with a search field and checkboxes.
     const popout = dialogWith(el => el.querySelector('input') && el.querySelector('[role="checkbox"], input[type="checkbox"]'));
     if (!popout) {
-      const toggle = button(document, /^(add friends to dm|aggiungi amici al (?:dm|messaggio diretto)|ajouter des amis au mp|freunde zur dn hinzufügen|añadir amigos al md|добавить друзей в лс)$/i);
+      const toggle = button(document, /^(add friends to dm|aggiungi amici al (?:dm|messaggio diretto)|ajouter des amis au mp|freunde zur dn hinzufügen|añadir amigos al md|добавить друзей в лс)$/i)
+        // A direct message's toolbar always ends with «add friends» and then the profile.
+        || (!guild ? [...document.querySelectorAll('[class*="toolbar_"] > [role="button"][aria-label], [class*="toolbar_"] > button[aria-label]')].filter(usable).at(-2) : undefined);
       if (!toggle) return false;
       toggle.click();
       state.addPicked = false;
@@ -369,8 +391,7 @@
     };
     const text = content ? visibleText(content).slice(0, Math.min(2000, remaining)) : "";
     const highlight = system ? (content?.querySelector('[class*="username"], strong, a')?.textContent || "").trim().slice(0, 100) || undefined : undefined;
-    const wave = system ? Boolean([...message.querySelectorAll('button, [role="button"]')].find(button =>
-      /^(wave|say hi|saluta|salut|winken|saludar|помахать|wave to)/i.test(((button.textContent || "") + " " + (button.getAttribute("aria-label") || "")).trim()))) : undefined;
+    const wave = system ? Boolean(waveButton(message)) : undefined;
     // Attachments and embedded pictures: at most two, never emoji, stickers or avatars.
     const accessories = document.getElementById("message-accessories-" + id);
     const images = [...new Set([...(accessories?.querySelectorAll("img[src]") ?? [])].filter(image => !image.closest('article, [class*="reaction"]')).map(image => cdn(image.getAttribute("src")))

@@ -35,6 +35,10 @@ export function nextCinemaFocus(items: HTMLElement[], current: HTMLElement, dire
     const distance = (horizontal ? dx : rect.top - origin.top) * sign;
     const cross = Math.abs(horizontal ? dy : dx);
     if (distance < 5 || (horizontal && Math.abs(dy) > Math.min(origin.height, rect.height) / 2)) continue;
+    // Andrea, 21 Dec: a smaller button beside a row (the trash next to «Game theme enabled») starts a
+    // little lower but sits on the same line. Up and down only go to another line; it is reached with
+    // left and right, by the rule above.
+    if (!horizontal && Math.abs(dy) < Math.min(origin.height, rect.height) / 2) continue;
     if (!horizontal) {
       if (distance > nearestRow + 3) continue;
       if (distance < nearestRow - 3 || cross < bestScore) {

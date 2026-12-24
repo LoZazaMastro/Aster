@@ -428,6 +428,9 @@ fn apply(app: &AppHandle, enabled: bool) {
     crate::log::info(if enabled { "mode apply gaming" } else { "mode apply desktop" });
     let previous = ACTIVE.swap(enabled, Ordering::AcqRel);
     sync(app);
+    // The screen of Gaming Mode as Windows' main display, for those who asked; the one before, on leaving.
+    #[cfg(windows)]
+    crate::display_modes::sync_main(app, false);
     if enabled != previous {
         let _ = app.emit("aster:gaming-mode", enabled);
         #[cfg(windows)]
@@ -476,7 +479,6 @@ pub fn sync(app: &AppHandle) {
     #[cfg(windows)]
     {
         let enabled = active();
-        session::sync(enabled);
         crate::game_resources::configure(app, enabled);
         // Starting, stopping or restarting host and controller services under a live stream can
         // drop the client or unplug its virtual controller. Leave them as they are until it ends.
@@ -517,16 +519,25 @@ pub fn restore() {
     }
 }
 
+/// Andrea, 21 Dec: «Le finestre non devono esistere quando c'è Aster … non solo nella gaming mode, ma anche
+/// nella desktop mode». Whatever Aster opens fills the screen without a frame in both modes.
 #[cfg(windows)]
 pub fn borderless(_app: &AppHandle, window: isize, pid: u32) -> bool {
-    active() && session::borderless(window, pid, false)
+    session::borderless(window, pid, false)
+}
+
+/// The same fit for a window Aster already knows (window_maximizer.rs follows it), the moment it appears or
+/// changes: it need not be in front yet, and it is never activated.
+#[cfg(windows)]
+pub(crate) fn fit_now(window: isize, pid: u32, game: bool) -> bool {
+    session::fit_now(window, pid, game)
 }
 
 /// After a display change, refit windows already recognized by the game and app launch paths.
 #[cfg(windows)]
 pub(crate) fn refit_windows() {
     // Games can be borderless in Desktop Mode too. The session decides per window.
-    let fitted = session::refit(active());
+    let fitted = session::refit();
     emulator_screen::refresh();
     if fitted > 0 { crate::log::info(&format!("display changed: {fitted} window(s) fitted again to their screen")); }
 }
@@ -805,16 +816,17 @@ mod session {
     struct Session {
         changed: HashMap<isize, Frame>,
         attempts: HashMap<isize, FrameAttempts>,
-        borderless: bool,
     }
 
     struct FrameAttempts {
         id: WindowId,
         game: bool,
         count: u8,
+        last: Option<std::time::Instant>,
         target: Option<DisplayTarget>,
         lowered: bool,
         native_fullscreen: bool,
+        windowed_since: Option<std::time::Instant>,
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -826,12 +838,32 @@ mod session {
 
     impl FrameAttempts {
         fn new(id: WindowId, game: bool) -> Self {
-            Self { id, game, count: 0, target: None, lowered: false, native_fullscreen: false }
+            Self { id, game, count: 0, last: None, target: None, lowered: false, native_fullscreen: false, windowed_since: None }
+        }
+
+        // A renderer restoring its mode can temporarily expose a normal frame.
+        // Leave it alone unless it actually stays windowed.
+        fn restoring_fullscreen(&mut self, now: std::time::Instant, fullscreen: bool) -> bool {
+            if fullscreen {
+                self.windowed_since = None;
+                self.native_fullscreen = true;
+            } else if self.native_fullscreen && now.duration_since(*self.windowed_since.get_or_insert(now))
+                >= std::time::Duration::from_millis(1500) {
+                self.native_fullscreen = false;
+                self.windowed_since = None;
+            }
+            self.native_fullscreen
         }
 
         fn select_target(&mut self, target: DisplayTarget) {
             if self.target.is_some_and(|previous| previous != target) { self.count = 0; }
             self.target = Some(target);
+        }
+
+        /// The limit stops a fight with a window that puts its own size back at once. One that changes again
+        /// later (a game going from its loading window to its menu) is a new change, with attempts of its own.
+        fn rested(&mut self, now: std::time::Instant) {
+            if self.last.is_some_and(|last| now.saturating_duration_since(last) >= ATTEMPTS_REST) { self.count = 0; }
         }
     }
 
@@ -992,19 +1024,6 @@ mod session {
         }
     }
 
-    pub fn sync(borderless: bool) {
-        let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
-        if !borderless {
-            session.changed.retain(|&handle, frame| {
-                if frame.game { return true; }
-                frame.restore(handle as HWND);
-                false
-            });
-            session.attempts.retain(|_, attempts| attempts.game);
-        }
-        session.borderless = borderless;
-    }
-
     pub fn restore_all() {
         emulator_screen::clear();
         let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
@@ -1012,7 +1031,6 @@ mod session {
             frame.restore(handle as HWND);
         }
         session.attempts.clear();
-        session.borderless = false;
     }
 
     /// Only the Windows full-screen request for a verified Store frame in front; nothing else.
@@ -1030,7 +1048,6 @@ mod session {
         // A custom-drawn setup can share the game's PID without any native controls.
         if crate::launch_curtain::configuration_candidate(expected as HWND) { return false; }
         let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
-        if !session.borderless && !game { return false; }
         session.changed.retain(|handle, frame| owner(*handle as HWND) == frame.id.process.pid);
         session.attempts.retain(|handle, attempts| owner(*handle as HWND) == attempts.id.process.pid);
         let window = unsafe { GetForegroundWindow() };
@@ -1052,6 +1069,15 @@ mod session {
         // Apply the same exclusions as on a display change before recording an app.
         if !game && (!available_frame(window) || unsafe { GetForegroundWindow() } != window) { return false; }
         apply_frame(&mut session, window, expected_pid, game)
+    }
+
+    pub fn fit_now(window: isize, pid: u32, game: bool) -> bool {
+        let window = window as HWND;
+        if owner(window) != pid || crate::launch_curtain::configuration_candidate(window) || !available_frame(window) { return false; }
+        let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+        session.changed.retain(|handle, frame| owner(*handle as HWND) == frame.id.process.pid);
+        session.attempts.retain(|handle, attempts| owner(*handle as HWND) == attempts.id.process.pid);
+        apply_frame(&mut session, window, pid, game)
     }
 
     /// How long a Store game in front may take to fill the screen by itself.
@@ -1134,7 +1160,7 @@ mod session {
         let sent = unsafe { SendInput(keys.len() as u32, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
         let ok = sent == keys.len() as u32;
         if fullscreen {
-            crate::log::info(&format!("Store game still in a window: full screen asked to Windows (sent={ok})"));
+            crate::log::info(&format!("Store game still in a window: full screen asked to Windows (class=ApplicationFrameWindow sent={ok})"));
         } else {
             crate::log::info(&format!("Home UWP switch: leave immersive mode (sent={ok})"));
         }
@@ -1163,10 +1189,9 @@ mod session {
     // during Alt+Tab, so being in front alone never authorizes changing a window's frame.
     fn refit_targets(session: &Session, front: isize) -> Vec<(isize, WindowId, bool)> {
         let mut windows: Vec<_> = session.changed.iter()
-            .filter(|(_, frame)| frame.game || session.borderless)
             .map(|(&handle, frame)| (handle, frame.id, frame.game)).collect();
         if !session.changed.contains_key(&front) {
-            if let Some(target) = session.attempts.get(&front).filter(|target| target.game || session.borderless) {
+            if let Some(target) = session.attempts.get(&front) {
                 windows.push((front, target.id, target.game));
             }
         }
@@ -1191,7 +1216,7 @@ mod session {
         status >= 0 && cloaked == 0
     }
 
-    pub fn refit(allow_apps: bool) -> usize {
+    pub fn refit() -> usize {
         let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
         session.changed.retain(|handle, frame| owner(*handle as HWND) == frame.id.process.pid);
         session.attempts.retain(|handle, attempts| owner(*handle as HWND) == attempts.id.process.pid);
@@ -1199,10 +1224,24 @@ mod session {
         let windows = refit_targets(&session, unsafe { GetForegroundWindow() } as isize);
         let mut fitted = 0;
         for (handle, id, game) in windows {
-            if (!game && !allow_apps) || !can_refit(handle as HWND, id) { continue; }
+            if !can_refit(handle as HWND, id) { continue; }
             if fit_frame(&mut session, handle as HWND, id, game) { fitted += 1; }
         }
         fitted
+    }
+
+    #[test]
+    fn transient_frames_do_not_replace_native_fullscreen() {
+        let id = WindowId { process: GameProcess { pid: 7, created: 12 }, thread: 5, class: 3 };
+        let mut frame = FrameAttempts::new(id, true);
+        let start = std::time::Instant::now();
+        let ms = |n| start + std::time::Duration::from_millis(n);
+        assert!(!frame.restoring_fullscreen(start, false));
+        assert!(frame.restoring_fullscreen(ms(20), true));
+        assert!(frame.restoring_fullscreen(ms(100), false));
+        assert!(frame.restoring_fullscreen(ms(800), true));
+        assert!(frame.restoring_fullscreen(ms(2000), false));
+        assert!(!frame.restoring_fullscreen(ms(3600), false));
     }
 
     #[test]
@@ -1211,18 +1250,27 @@ mod session {
         let id = WindowId { process: GameProcess { pid: 7, created: 12 }, thread: 5, class: 3 };
         session.attempts.insert(11, FrameAttempts::new(id, false));
         assert!(refit_targets(&session, 42).is_empty());
-        assert!(refit_targets(&session, 11).is_empty());
+        assert!(refit_targets(&session, 11) == [(11, id, false)]);
         session.attempts.insert(22, FrameAttempts::new(id, true));
         assert!(refit_targets(&session, 22) == [(22, id, true)]);
         session.changed.insert(22, Frame { id, game: true, style: 0, ex_style: 0, placement: Default::default() });
         assert!(refit_targets(&session, 42) == [(22, id, true)]);
-        assert!(refit_targets(&session, 11) == [(22, id, true)]);
-        session.borderless = true;
+        // An app Aster opened keeps its full screen in both modes.
         assert!(refit_targets(&session, 11) == [(22, id, true), (11, id, false)]);
         assert!(refit_targets(&session, 22) == [(22, id, true)]);
         session.changed.insert(11, Frame { id, game: false, style: 0, ex_style: 0, placement: Default::default() });
-        session.borderless = false;
-        assert!(refit_targets(&session, 11) == [(22, id, true)]);
+        assert_eq!(refit_targets(&session, 42).len(), 2);
+    }
+
+    #[test]
+    fn a_window_that_changes_again_later_gets_its_attempts_back() {
+        let id = WindowId { process: GameProcess { pid: 7, created: 12 }, thread: 5, class: 3 };
+        let now = std::time::Instant::now();
+        let mut fighting = FrameAttempts { count: MAX_FRAME_ATTEMPTS, last: Some(now), ..FrameAttempts::new(id, true) };
+        fighting.rested(now + ATTEMPTS_REST / 2);
+        assert_eq!(fighting.count, MAX_FRAME_ATTEMPTS);
+        fighting.rested(now + ATTEMPTS_REST);
+        assert_eq!(fighting.count, 0);
     }
 
     #[test]
@@ -1299,6 +1347,7 @@ mod session {
         (WS_OVERLAPPEDWINDOW | WS_MAXIMIZE) as isize
     };
     const MAX_FRAME_ATTEMPTS: u8 = 3;
+    const ATTEMPTS_REST: std::time::Duration = std::time::Duration::from_secs(4);
 
     fn resizable_app(class: &str, style: isize, extended: isize, original: Option<isize>) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CHILD, WS_DISABLED, WS_THICKFRAME,
@@ -1480,6 +1529,36 @@ mod session {
         Some(flags)
     }
 
+    /// A window with a caption style and no system title bar above its client area draws its own (Chrome,
+    /// Spotify, Electron apps). It lays its content out from Windows' frame metrics whatever its styles say:
+    /// without its frame styles it keeps dead bands at the edges and still moves and maximizes as a window
+    /// (GitHub, 1.1.0: «apps like Chrome or Spotify are buggy»). Maximized, it fills the screen by itself.
+    fn draws_own_title_bar(window: HWND, style: isize, bounds: RECT) -> bool {
+        use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen, UI::{
+            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi}, WindowsAndMessaging::{SM_CYCAPTION, WS_CAPTION}}};
+        if style as u32 & WS_CAPTION != WS_CAPTION { return false; }
+        let mut origin = POINT::default();
+        unsafe {
+            ClientToScreen(window, &mut origin) != 0
+                && own_title_bar(origin.y - bounds.top, GetSystemMetricsForDpi(SM_CYCAPTION, GetDpiForWindow(window)))
+        }
+    }
+
+    /// `above` is the height between the window's top edge and its client area: a system title bar is at
+    /// least a caption high; a window that draws its own leaves nothing, or the resize border when maximized.
+    fn own_title_bar(above: i32, caption: i32) -> bool { caption > 0 && above < caption }
+
+    #[test]
+    fn only_a_window_without_a_system_title_bar_draws_its_own() {
+        // At 100%: caption 23, resize border 8.
+        assert!(own_title_bar(0, 23));
+        assert!(own_title_bar(8, 23));
+        assert!(!own_title_bar(31, 23));
+        assert!(!own_title_bar(26, 23));
+        assert!(!own_title_bar(51, 23));
+        assert!(!own_title_bar(0, 0));
+    }
+
     fn fit_frame(session: &mut Session, window: HWND, id: WindowId, game: bool) -> bool {
         let _dpi = FrameDpi::physical();
         if unsafe { !GetWindow(window, GW_OWNER).is_null() || IsWindowVisible(window) == 0
@@ -1515,6 +1594,14 @@ mod session {
         if app_request {
             let original = session.changed.get(&handle).filter(|frame| frame.id == id).map(|frame| frame.style);
             if !resizable_app(&class, style, ex_style, original) { return false; }
+            // Left to the caller, which maximizes it: the full screen this kind of window supports.
+            if draws_own_title_bar(window, style, bounds) {
+                static TOLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+                if TOLD.swap(handle, std::sync::atomic::Ordering::Relaxed) != handle {
+                    crate::log::info(&format!("window keeps its frame styles: class={class} draws its own title bar, maximized instead"));
+                }
+                return false;
+            }
         }
         let mut placement: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
         placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
@@ -1525,7 +1612,8 @@ mod session {
             if GetMonitorInfoW(monitor, &mut info) == 0 {
                 return false;
             }
-            let m = if game { emulator_screen::target(window, id, info.rcMonitor).unwrap_or(info.rcMonitor) } else { info.rcMonitor };
+            let fitted = if game { emulator_screen::target(window, id, info.rcMonitor) } else { None };
+            let mut m = fitted.unwrap_or(info.rcMonitor);
             if m.right <= m.left || m.bottom <= m.top { return false; }
             let style_changed = style & frame_mask != 0;
             let extended_changed = ex_style & EDGE_STYLES != 0;
@@ -1540,17 +1628,24 @@ mod session {
             // real display change. Its next frame can still have the desktop's old DPI.
             let unframed = style as u32 & (windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION
                 | windows_sys::Win32::UI::WindowsAndMessaging::WS_THICKFRAME) == 0 && !extended_changed;
-            if game && unframed && !session.changed.contains_key(&handle) {
-                if ex_style as u32 & windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST != 0
-                    && fit_flags(bounds, m, false).is_none() {
-                    attempts.native_fullscreen = true;
-                }
-                if attempts.native_fullscreen { return false; }
-            } else { attempts.native_fullscreen = false; }
+            // A game Aster had fitted on black at its window's proportions, which then filled the screen by
+            // itself (its own full screen option): that is its full screen, never pulled back to the fitted
+            // size. Minecraft, 1.1.0: «suddenly windowed although its own setting says fullscreen».
+            if unframed && fitted.is_some_and(|fitted| fit_flags(fitted, info.rcMonitor, false).is_some())
+                && crate::launch_curtain::covers_output(&bounds, &info.rcMonitor, windows_sys::Win32::UI::HiDpi::GetDpiForWindow(window)) {
+                emulator_screen::release(window);
+                crate::log::info(&format!("window left as it is: class={class} fills its screen by itself, Aster's fitted picture released"));
+                m = info.rcMonitor;
+            }
+            if game && !session.changed.contains_key(&handle) {
+                let fullscreen = unframed && fit_flags(bounds, m, false).is_none();
+                if attempts.restoring_fullscreen(std::time::Instant::now(), fullscreen) { return false; }
+            }
             // A DPI and a display broadcast often describe the same change. A fresh
             // budget belongs to a new display configuration, not each broadcast.
             attempts.select_target(DisplayTarget { monitor: monitor as isize, bounds: [m.left, m.top, m.right, m.bottom],
                 dpi: windows_sys::Win32::UI::HiDpi::GetDpiForWindow(window) });
+            attempts.rested(std::time::Instant::now());
             if attempts.count >= MAX_FRAME_ATTEMPTS { return false; }
             let Some(flags) = fit_flags(bounds, m, style_changed || extended_changed) else { return false; };
             let mut client = Default::default();
@@ -1561,10 +1656,15 @@ mod session {
                 && GetClientRect(window, &mut client) != 0 && ClientToScreen(window, &mut origin) != 0 {
                 end.x = client.right;
                 end.y = client.bottom;
-                let tolerance = u32::from(game);
-                if ClientToScreen(window, &mut end) != 0 && origin.x.abs_diff(m.left) <= tolerance
-                    && origin.y.abs_diff(m.top) <= tolerance && end.x.abs_diff(m.right) <= tolerance
-                    && end.y.abs_diff(m.bottom) <= tolerance { return false; }
+                if ClientToScreen(window, &mut end) != 0 {
+                    let area = RECT { left: origin.x, top: origin.y, right: end.x, bottom: end.y };
+                    let fits = if game {
+                        crate::launch_curtain::covers_output(&area, &m, windows_sys::Win32::UI::HiDpi::GetDpiForWindow(window))
+                    } else {
+                        fit_flags(area, m, false).is_none()
+                    };
+                    if fits { return false; }
+                }
             }
             if GetWindowPlacement(window, &mut placement) == 0 || WindowId::read(window) != Some(id) { return false; }
             if app_request && (!GetWindow(window, GW_OWNER).is_null()
@@ -1572,6 +1672,7 @@ mod session {
                 return false;
             }
             attempts.count += 1;
+            attempts.last = Some(std::time::Instant::now());
             if style_changed && !write_frame_style(window, GWL_STYLE, style & !frame_mask) {
                 return false;
             }
@@ -1584,6 +1685,9 @@ mod session {
                 if extended_changed { SetWindowLongPtrW(window, GWL_EXSTYLE, ex_style); }
                 return false;
             }
+            crate::log::info(&format!("window reshaped: class={class} game={game} frame_removed={} from {}x{} to {}x{} at {},{}{}",
+                style_changed || extended_changed, bounds.right - bounds.left, bounds.bottom - bounds.top,
+                m.right - m.left, m.bottom - m.top, m.left, m.top, if fitted.is_some() { " (fitted on black)" } else { "" }));
         }
         session.changed.entry(handle).or_insert(Frame { id, game, style, ex_style, placement });
         true

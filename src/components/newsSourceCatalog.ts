@@ -203,6 +203,16 @@ export const newsSourceCatalog: Record<string, { name: string; url: string; tags
     {"name":"전자신문","url":"https://news.google.com/rss/search?q=site%3Awww.etnews.com%20when%3A7d&hl=ko&gl=KR&ceid=KR%3Ako","tags":["tech"]},
     {"name":"지디넷코리아","url":"https://news.google.com/rss/search?q=site%3Azdnet.co.kr%20when%3A7d&hl=ko&gl=KR&ceid=KR%3Ako","tags":["tech"]}
   ],
+  MK: [
+    {"name":"360 степени","url":"https://360stepeni.mk/feed/","tags":["politics","all"]},
+    {"name":"МКД.МК","url":"https://mkd.mk/category/makedonija/feed/","tags":["politics","all"]},
+    {"name":"Екипа","url":"https://ekipa.mk/feed/","tags":["sports"]},
+    {"name":"GG.MK","url":"https://gg.mk/feed","tags":["games"]},
+    {"name":"Екран","url":"https://ekran.mk/category/muzika/feed/","tags":["music"]},
+    {"name":"Film+","url":"https://filmplus.mk/feed/","tags":["cinema"]},
+    {"name":"Smartportal.mk","url":"https://smartportal.mk/feed/","tags":["tech"]},
+    {"name":"Слободен печат","url":"https://www.slobodenpecat.mk/category/kultura/feed/","tags":["art","culture"]}
+  ],
   MX: [
     {"name":"El Universal","url":"https://news.google.com/rss/search?q=site%3Aeluniversal.com.mx%20when%3A7d&hl=es-419&gl=MX&ceid=MX%3Aes-419","tags":["politics","all"]},
     {"name":"Milenio","url":"https://news.google.com/rss/search?q=site%3Amilenio.com%20when%3A7d&hl=es-419&gl=MX&ceid=MX%3Aes-419","tags":["politics","all"]},

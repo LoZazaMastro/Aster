@@ -3,6 +3,7 @@ import { ActionConfirmation } from "./ActionConfirmation";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isTauri } from "../api";
+import { failureCode } from "../failureCodes";
 import { language, locale, t } from "../i18n";
 import { navigationScrollBehavior, useInput } from "../input";
 import { AsterIcon, SetupScroll, useHints, type Hint } from "../ui";
@@ -331,7 +332,8 @@ export function SystemMonitor({ back, priority }: { back: () => void; priority: 
       setResult("Process ended");
     } catch (error) {
       const message = String(error);
-      setResult(message === "This process is protected" || message === "This process has already ended" ? message : "Could not end the process");
+      const failure = failureCode(message);
+      setResult(failure === "process.protected" || failure === "process.gone" ? message : "Could not end the process");
     } finally {
       ending.current = false;
     }

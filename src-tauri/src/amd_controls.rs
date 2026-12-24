@@ -76,9 +76,13 @@ mod platform {
     const REJECTED: &str = "AMD did not confirm the requested setting";
     const DIRECTORY: &str = "AMDPlayHub";
     const HELPER: &str = "adlx_helper.exe";
-    const FILES: [(&str, usize, &str); 2] = [
+    // The last three are Microsoft's Visual C++ runtime, which the binding needs and Windows does not come with.
+    const FILES: [(&str, usize, &str); 5] = [
         (HELPER, 310_272, "205375cba7514a1cc4feb4b047f6c27c655095d02d70a9f227f9749d54404735"),
         ("ADLXCSharpBind.dll", 89_600, "2082eb917e33d2edd7642021a13e273e9d18dd6c8f5c5bd30dd27f476f0bb481"),
+        ("msvcp140.dll", 652_224, "dc1a23807996fa7876a73df67568e1d447e11c100bdcd55bd93c16102b342264"),
+        ("vcruntime140.dll", 176_496, "79fff492268d30dd8a9b0d36ad40f9fb1128fe9c94f3b1fb5059f31a38584055"),
+        ("vcruntime140_1.dll", 50_624, "6355ae86da8aa1ae02abd22dec90ef1cf84157eb208312380674dfe056912a47"),
     ];
     static ACCESS: Mutex<()> = Mutex::const_new(());
 

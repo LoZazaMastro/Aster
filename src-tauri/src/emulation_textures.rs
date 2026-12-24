@@ -5,6 +5,7 @@
 
 use super::{emulated_title, emulator_ini, game_profile, imported_emulation_title, managed_binary_running, pcsx2_video, saved_profiles};
 use super::rom_discovery::plain_path;
+use crate::failure::{Code, Failure};
 use crate::store::AppState;
 use serde::{Deserialize, Serialize};
 use sha1::Digest;
@@ -270,6 +271,32 @@ enum Subject {
 }
 
 struct RpcPatchTarget { rom: PathBuf, binary: PathBuf, root: PathBuf }
+
+/// The title Cemu files a game's profile under.
+pub(crate) fn cemu_title(rom: &Path) -> Option<String> { game_enhancements::cemu_graphics::title(rom) }
+
+fn cemu_improvement_target(app: &AppHandle, id: &str) -> Option<game_enhancements::cemu_graphics::Game> {
+    let state = app.state::<AppState>();
+    let user = state.user.lock().ok()?;
+    let game = emulated_title(&user, id)?;
+    let profiles = saved_profiles(&user.settings);
+    let profile = game_profile(game, &profiles)?;
+    if profile.preset != "cemu" { return None; }
+    let rom = PathBuf::from(game.rom_path.as_ref()?);
+    let binary = PathBuf::from(&profile.executable);
+    let root = super::managed_emulator_root(&binary, "cemu", "Cemu.exe")?.join("portable");
+    if !root.is_dir() || !ppsspp::safe_path(&root) { return None; }
+    let mut args = profile.launch_arguments(&rom);
+    let extra = crate::launch_arguments::parse(crate::launch_arguments::configured_text(&user.settings, id)).ok()?;
+    args.extend(extra.into_iter().map(|arg| arg.into_string().ok()).collect::<Option<Vec<_>>>()?);
+    let mut games = args.iter().enumerate().filter(|(_, arg)| matches!(arg.as_str(), "-g" | "--game"));
+    let (index, _) = games.next()?;
+    if games.next().is_some() || Path::new(args.get(index + 1)?) != rom
+        || args.iter().any(|arg| matches!(arg.split('=').next(), Some("--title-id" | "--mlc" | "--config")) || arg.starts_with("--game=")) {
+        return None;
+    }
+    Some(game_enhancements::cemu_graphics::Game { binary, root, rom })
+}
 
 fn eden_improvement_target(app: &AppHandle, id: &str) -> Option<(PathBuf, PathBuf)> {
     let state = app.state::<AppState>();
@@ -732,18 +759,22 @@ fn matching_range(value: &str, start: u64, size: u64) -> bool {
         && total.parse::<u64>() == Ok(size)
 }
 
-fn request_failure(error: reqwest::Error) -> &'static str {
+// A piece that was cut off is the one failure a piece retries, so it carries a code.
+const INTERRUPTION: Failure = Failure::fixed(Code::TexturesInterrupted, INTERRUPTED);
+
+fn request_failure(error: reqwest::Error) -> Failure {
     // Never log a request URL, signed link or proxy configuration.
-    if error.is_connect() || error.is_timeout() { UNREACHABLE } else { INTERRUPTED }
+    if error.is_connect() || error.is_timeout() { Failure::fixed(Code::TexturesUnreachable, UNREACHABLE) } else { INTERRUPTION }
 }
 
-fn file_response_error(status: reqwest::StatusCode) -> &'static str {
-    crate::log::warn(&format!("textures: file request HTTP {}", status.as_u16()));
-    match status.as_u16() {
-        429 => THROTTLED,
-        408 | 500 | 502..=504 => INTERRUPTED,
-        _ => FILE_UNAVAILABLE,
-    }
+fn file_response_error(status: reqwest::StatusCode) -> Failure {
+    let failure = match status.as_u16() {
+        429 => Failure::fixed(Code::TexturesThrottled, THROTTLED),
+        408 | 500 | 502..=504 => INTERRUPTION,
+        _ => Failure::fixed(Code::TexturesFileUnavailable, FILE_UNAVAILABLE),
+    };
+    crate::failure::warn(failure.code, &format!("textures: file request HTTP {}", status.as_u16()));
+    failure
 }
 
 async fn download(app: &AppHandle, id: &str, emulator: Emulator, pack: &Pack, archive: &Path, saved: SavedDownload,
@@ -931,7 +962,7 @@ async fn segmented(app: &AppHandle, id: &str, client: &reqwest::Client, url: &re
 /// One piece, `start..end` of the pack. Only a transient interruption warrants a retry.
 #[allow(clippy::too_many_arguments)]
 async fn segment(client: &reqwest::Client, url: &reqwest::Url, path: &Path, start: u64, end: u64, size: u64,
-    cancelled: &AtomicBool, received: &std::sync::atomic::AtomicU64, refused: &AtomicBool) -> Result<(), String> {
+    cancelled: &AtomicBool, received: &std::sync::atomic::AtomicU64, refused: &AtomicBool) -> Result<(), Failure> {
     let length = end - start;
     let mut failures = 0u64;
     loop {
@@ -939,7 +970,7 @@ async fn segment(client: &reqwest::Client, url: &reqwest::Url, path: &Path, star
         if have == length { return Ok(()); }
         match segment_once(client, url, path, start, have, length, size, cancelled, received, refused).await {
             Ok(()) => {}
-            Err(error) if error != INTERRUPTED || refused.load(Ordering::Acquire) => return Err(error),
+            Err(error) if !error.is(Code::TexturesInterrupted) || refused.load(Ordering::Acquire) => return Err(error),
             Err(error) => {
                 failures += 1;
                 if failures > 2 { return Err(error); }
@@ -955,7 +986,7 @@ async fn segment(client: &reqwest::Client, url: &reqwest::Url, path: &Path, star
 
 #[allow(clippy::too_many_arguments)]
 async fn segment_once(client: &reqwest::Client, url: &reqwest::Url, path: &Path, start: u64, have: u64, length: u64,
-    size: u64, cancelled: &AtomicBool, received: &std::sync::atomic::AtomicU64, refused: &AtomicBool) -> Result<(), String> {
+    size: u64, cancelled: &AtomicBool, received: &std::sync::atomic::AtomicU64, refused: &AtomicBool) -> Result<(), Failure> {
     let (first, last) = (start + have, start + length - 1);
     let request = client.get(url.clone()).header(reqwest::header::RANGE, format!("bytes={first}-{last}"));
     let mut response = tokio::select! {
@@ -975,7 +1006,7 @@ async fn segment_once(client: &reqwest::Client, url: &reqwest::Url, path: &Path,
         // Some mirrors serve complete files but reject Range requests.
         // Try one plain request, never retry a denial for every segment.
         if matches!(status.as_u16(), 403 | 416) { refused.store(true, Ordering::Release); }
-        return Err(file_response_error(status).into());
+        return Err(file_response_error(status));
     }
     let mut file = fs::OpenOptions::new().create(true).write(true).open(path).map_err(|_| UNREADABLE)?;
     file.set_len(have).and_then(|_| file.seek(std::io::SeekFrom::End(0))).map_err(|_| UNREADABLE)?;
@@ -985,7 +1016,7 @@ async fn segment_once(client: &reqwest::Client, url: &reqwest::Url, path: &Path,
             biased;
             _ = cancellation(cancelled) => return Err(CANCELLED.into()),
             chunk = tokio::time::timeout(Duration::from_secs(60), response.chunk()) =>
-                chunk.map_err(|_| INTERRUPTED)?.map_err(|_| INTERRUPTED)?,
+                chunk.map_err(|_| INTERRUPTION)?.map_err(|_| INTERRUPTION)?,
         };
         let Some(chunk) = chunk else { break; };
         written += chunk.len() as u64;
@@ -998,7 +1029,7 @@ async fn segment_once(client: &reqwest::Client, url: &reqwest::Url, path: &Path,
         received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
     }
     file.flush().map_err(|_| UNREADABLE)?;
-    if written == length { Ok(()) } else { Err(INTERRUPTED.into()) }
+    if written == length { Ok(()) } else { Err(INTERRUPTION) }
 }
 
 fn verified(archive: &Path, pack: &Pack, cancelled: &AtomicBool) -> Result<bool, String> {

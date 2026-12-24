@@ -58,12 +58,12 @@
   font-size: max(11px, 1rem);
   color: var(--ink-2);
 }
-.app:has(.aster-inline-keyboard) > .hintbar { display: flex; z-index: 62; }
+.app[data-shows~="aster-inline-keyboard"] > .hintbar { display: flex; z-index: 62; }
 /* The keyboard's own first-visit guide (portalled to .app, after the keyboard) stays over it, under the command bar. */
-.app:has(.aster-inline-keyboard) > .first-guide { z-index: 61; }
+.app[data-shows~="aster-inline-keyboard"] > .first-guide { z-index: 61; }
 /* Andrea, 17 Dec: «non compare la tastiera se faccio change location all'interno del widget espanso del meteo»:
    the open Control Center (58) covered the keyboard. Covered now by the keyboard's own layer above. */
-.app:has(.aster-inline-keyboard) .cc-control-band .hintbar { visibility: hidden; }
+.app[data-shows~="aster-inline-keyboard"] .cc-control-band .hintbar { visibility: hidden; }
 @media (max-height: 500px) {
   .aster-inline-keyboard { padding-bottom: 3.25rem; }
 }

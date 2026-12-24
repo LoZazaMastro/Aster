@@ -10,6 +10,7 @@ import "./cover-life.css";
 import { App } from "./App";
 import { api } from "./api";
 import { startupMark } from "./startupTrace";
+import { watchSurfaces } from "./surfaceMarks";
 
 // Chromium reports a skipped ResizeObserver delivery as a window error each time it happens: it is
 // harmless, and logging every one costs a native call and a file write. Anything else that repeats
@@ -28,6 +29,9 @@ window.addEventListener("unhandledrejection", (e) => logOnce(`unhandled: ${e.rea
 
 // A launcher has no use for the browser's context menu.
 window.addEventListener("contextmenu", (e) => e.preventDefault());
+
+// Every window has its own page, so each one keeps its own marks.
+watchSurfaces();
 
 const root = createRoot(document.getElementById("root")!);
 if (new URLSearchParams(location.search).get("overlay") === "external-keyboard") {

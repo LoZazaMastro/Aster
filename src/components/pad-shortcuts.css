@@ -1,0 +1,40 @@
+.setup-extra.setup-game-bar.setup-pad-shortcuts { width: min(100%, 62rem); }
+/* A table with horizontal rules only: what the shortcut does on the left, its buttons on the right. */
+.pad-shortcuts {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+.pad-shortcuts tr { border-block-end: 1px solid var(--stroke); }
+.pad-shortcuts tr:first-child { border-block-start: 1px solid var(--stroke); }
+.pad-shortcuts :is(th, td) { padding: var(--ui-space-3) 0; vertical-align: middle; }
+.pad-shortcuts th {
+  font-size: max(13px, 1.35rem);
+  font-weight: 650;
+  letter-spacing: -.015em;
+  color: var(--ink);
+  text-align: start;
+}
+.pad-shortcuts th span {
+  display: block;
+  margin-block-start: .1rem;
+  font-size: max(11px, 1.1rem);
+  font-weight: 450;
+  letter-spacing: 0;
+  line-height: 1.4;
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+.pad-shortcuts td { width: 1%; padding-inline-start: var(--ui-space-6); text-align: end; white-space: nowrap; }
+.pad-shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: .3em;
+  color: var(--ink-2);
+  font-size: max(12px, 1.15rem);
+  font-weight: 600;
+}
+.pad-shortcut-keys small { margin-inline-start: .15em; font-size: max(11px, 1.05rem); font-weight: 550; }
+/* The sheet after an update and from Devices: the confirmation card, a little wider for the table. */
+.account-card.pad-shortcuts-card { width: min(calc(100vw - 32px), max(450px, 62rem)); }
+.pad-shortcuts-card .pad-shortcuts { margin-block-start: var(--ui-space-5); }

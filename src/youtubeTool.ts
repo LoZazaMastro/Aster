@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { carriesFailure } from "./failureCodes";
 import { t } from "./i18n";
 import { toast } from "./store";
 
 type ToolStatus = { phase: string; percent: number; version: string };
 let warned = false;
 export function reportExtractorFailure(error: unknown): never {
-  const message = String(error);
-  if (!warned && (message.includes("YouTube audio is unavailable") || message.includes("Could not download the audio"))) {
+  if (!warned && (carriesFailure(error, "youtube.unavailable") || carriesFailure(error, "theme.download_failed"))) {
     warned = true;
     toast(t("If streaming or downloading keeps failing, update yt-dlp in Settings → Game themes."), "warn");
   }

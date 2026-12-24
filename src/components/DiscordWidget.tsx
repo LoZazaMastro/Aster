@@ -6,7 +6,7 @@ import { isVoiceKind, discordChannels, discordSnapshot, discordVoice, joinDiscor
 import type { DiscordEntry, DiscordFriend, DiscordWidgetState, VoiceControl } from "../discord";
 import { useDiscordVoiceRead } from "../discordData";
 import { currentCall, CallLevel, CallTime } from "./DiscordCall";
-import { DiscordAvatar, DiscordIcon, activityOf, presenceOf, type DiscordIconName } from "./DiscordParts";
+import { DiscordAvatar, DiscordIcon, activityOf, discordGameLine, presenceOf, type DiscordIconName } from "./DiscordParts";
 import { AsterLoader } from "./AsterLoader";
 import { SetupScroll } from "./SetupScroll";
 import { useHints, type Hint } from "./Hints";
@@ -78,8 +78,12 @@ export function DiscordWidget({ back, leave, priority }: { back: () => void; lea
   const visible = visibleDiscordPins(pins, state, connected);
   const known = new Map((state?.friends ?? []).map((friend) => [friend.id, friend]));
   const profiles = state?.friendsAll?.length ? state.friendsAll : state?.people ?? [];
-  const pinsWithData = visible.map(pin => ({ ...pin, ...known.get(pin.id) }));
-  const contacts = discordContacts([...pinsWithData, ...known.values()], profiles);
+  const pinsWithData = visible.map(pin => {
+    const entry: DiscordFriend = { ...pin, ...known.get(pin.id) };
+    const owner = state?.dmOwners?.[pin.id];
+    return !entry.recipientId && owner && owner !== state?.accountId ? { ...entry, recipientId: owner } : entry;
+  });
+  const contacts = discordContacts([...pinsWithData, ...known.values()], profiles, state?.dmOwners);
   const pinned = pinsWithData.map(dm => ({ ...contacts.enrich(dm), pinned: true }));
   const rest = (state?.friends ?? []).filter((friend) => !friend.bot && !visible.some((pin) => pin.id === friend.id))
     .sort((a, b) => Number(!!b.unread) - Number(!!a.unread));
@@ -88,7 +92,11 @@ export function DiscordWidget({ back, leave, priority }: { back: () => void; lea
   // A pinned friend is already in the messages, with the pin and the online dot: not listed twice.
   const pinnedShown = new Set(recent.filter((entry) => entry.pinned).map((entry) => entry.id));
   const online = everyone.filter((person) => { const presence = presenceOf(person); return !!presence && presence !== "offline" && !pinnedShown.has(contacts.match(person)?.id ?? ""); })
-    .sort((a, b) => Number(!!activityOf(b)) - Number(!!activityOf(a)) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    .sort((a, b) => Number(!!discordGameLine(b)?.live) - Number(!!discordGameLine(a)?.live) || Number(!!activityOf(b)) - Number(!!activityOf(a))
+      || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  // Offline friends Discord shows a recent game for follow the online ones, most recent first.
+  const lately = everyone.filter((person) => presenceOf(person) === "offline" && !!discordGameLine(person) && !pinnedShown.has(contacts.match(person)?.id ?? ""))
+    .sort((a, b) => (b.recentGame?.at ?? 0) - (a.recentGame?.at ?? 0)).slice(0, 8);
   const channels = state ? voiceChannels(state) : [];
   const faces = new Map<string, string | undefined>();
   for (const entry of [...everyone, ...(state?.friends ?? [])]) if (entry.avatar && !faces.has(entry.name)) faces.set(entry.name, entry.avatar);
@@ -298,12 +306,17 @@ export function DiscordWidget({ back, leave, priority }: { back: () => void; lea
       </Panel>
       <Panel className="cc-dx-card cc-dx-friends" aria-label={t("Online")}
         eyebrow={<><DiscordIcon name="users" />{t("{tab} — {count}", { tab: t("Online"), count: online.length })}</>}>
-        {!state ? <SkeletonRows count={6} /> : online.length ? <ul className="cc-dx-list">{online.map((person) => {
+        {!state ? <SkeletonRows count={6} /> : online.length || lately.length ? <ul className="cc-dx-list">{[...online, ...lately].map((person, at) => {
           const key = stop("friend:" + person.id, "Write", () => writeTo(person));
-          const doing = activityOf(person);
-          return <li key={person.id}><button type="button" {...nav(key, 2)} className={"ui-row cc-dx-row" + (focus === key ? " is-focused" : "")} onClick={stops[key].run}>
+          const game = discordGameLine(person);
+          const doing = game?.text ?? activityOf(person);
+          // The offline friends with a recent game are not «Online»: they get a heading of their own.
+          return <li key={person.id}>{at === online.length && <div className="ui-eyebrow cc-dx-subhead">
+            {t("{tab} — {count}", { tab: t("Played recently"), count: lately.length })}</div>}<button type="button" {...nav(key, 2)} className={"ui-row cc-dx-row" + (focus === key ? " is-focused" : "")} onClick={stops[key].run}>
             <DiscordAvatar name={person.name} src={person.avatar} size="md" status={presenceOf(person) ?? "online"} />
-            <span className="cc-dx-row-copy"><strong>{person.name}</strong>{doing && <small className="is-activity">{doing}</small>}</span>
+            <span className="cc-dx-row-copy"><strong>{person.name}</strong>{doing && <small className={game && !game.live ? undefined : "is-activity"}>{doing}</small>}</span>
+            {game?.icon && <img className="cc-dx-game-icon" src={game.icon} alt="" decoding="async" referrerPolicy="no-referrer"
+              onError={e => { e.currentTarget.hidden = true; }} />}
           </button></li>;
         })}</ul> : <AsterState kind="empty" compact title={t("Nobody online")} body={t("Friends who come online show here.")} />}
       </Panel>

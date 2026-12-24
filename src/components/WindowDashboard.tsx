@@ -8,6 +8,8 @@ import { errorText, t } from "../i18n";
 import { useInput } from "../input";
 import { closeYouTubeSite, openGameDetails, openGameMenu, toast, useStore } from "../store";
 import { placeholderHue } from "../util";
+import { retroArchWindowLabel } from "../emulatorLabel";
+import { ScrollingText } from "./ScrollingText";
 import { useInterfaceAccent } from "../artworkAccent";
 import { CENTER_PRIORITY } from "./ControlCenterWidgets";
 import { useHints, type Hint } from "./Hints";
@@ -23,13 +25,19 @@ import "./window-dashboard.css";
 
 /** One card: a game or an app, with every window it has open (see window_dashboard.rs). The first
     card is Aster itself: the way back to it, with nothing to close and no options. */
-type WindowEntry = { handle: number; ownerHandle?: number; pid: number; created?: string; title: string; gameId?: string | null; minimized?: boolean; current?: boolean; windows?: number; home?: boolean; youtube?: boolean };
+type WindowEntry = { handle: number; ownerHandle?: number; pid: number; created?: string; title: string; gameId?: string | null; minimized?: boolean; current?: boolean; windows?: number; home?: boolean; youtube?: boolean;
+  /** The card's other windows that can come to the front on their own; Down unfolds them under the card. */
+  linked?: LinkedWindow[];
+  /** Set on a linked window: the key of the card it belongs to. */
+  linkedTo?: string };
+type LinkedWindow = { handle: number; pid: number; created?: string; title: string; minimized?: boolean };
 type Box = { x: number; y: number; w: number; h: number };
 type CardMove = { to: Box; from?: Box; startedMs?: number; animation?: Animation };
 type Option = { id: string; label: string; leading?: ReactNode; run: () => void | Promise<void> };
 // The active modal may come and go while the dashboard is open. Keep the card and the pad's
 // selection in place, while previews, activation and release always use its live handle.
-const keyOf = (w: WindowEntry) => w.home ? "aster" : w.youtube ? "youtube" : `${w.pid}-${w.ownerHandle ?? w.handle}-${w.created ?? ""}`;
+const keyOf = (w: WindowEntry) => w.home ? "aster" : w.youtube ? "youtube" : w.linkedTo ? `linked-${w.pid}-${w.handle}-${w.created ?? ""}`
+  : `${w.pid}-${w.ownerHandle ?? w.handle}-${w.created ?? ""}`;
 const HOME: WindowEntry = { handle: 0, pid: 0, title: "Aster", home: true };
 const YOUTUBE: WindowEntry = { handle: 0, pid: 0, title: "YouTube", youtube: true };
 
@@ -50,7 +58,10 @@ const LIVE_REACH = 2;
 
 // Outside Aster for Windows (the browser preview) there are no windows: a sample list lays the screen out.
 const sample: WindowEntry[] = import.meta.env.DEV ? [
-  { handle: 1, pid: 1, title: "Forza Horizon 5", current: true, windows: 2 },
+  { handle: 1, pid: 1, title: "Forza Horizon 5", current: true, windows: 3, linked: [
+    { handle: 11, pid: 1, title: "Forza Horizon 5 - Settings" },
+    { handle: 12, pid: 5, title: "Publisher launcher", minimized: true },
+  ] },
   { handle: 2, pid: 2, title: "Steam", windows: 1 },
   { handle: 3, pid: 3, title: "Discord", minimized: true, windows: 1 },
   { handle: 4, pid: 4, title: "Spotify", windows: 1 },
@@ -128,11 +139,42 @@ function layout(width: number, height: number, items: readonly WindowEntry[], in
     return { w: h * width / height, h };
   });
   const boxes: Box[] = sizes.map(({ w, h }) => ({ x: 0, y: middle - h / 2, w, h }));
+  return centreRow(boxes, index, width, gap);
+}
+
+function centreRow(boxes: Box[], index: number, width: number, gap: number) {
   if (!boxes[index]) return boxes;
   boxes[index].x = width / 2 - boxes[index].w / 2;
   for (let i = index + 1; i < boxes.length; i++) boxes[i].x = boxes[i - 1].x + boxes[i - 1].w + gap;
   for (let i = index - 1; i >= 0; i--) boxes[i].x = boxes[i + 1].x - gap - boxes[i].w;
   return boxes;
+}
+
+/** The linked windows, unfolded under their card (which moves up, as for its options): a second,
+    smaller row of the same cards, centred on the chosen one. */
+function linkedLayout(width: number, height: number, count: number, index: number): Box[] {
+  if (!width || !height || !count) return [];
+  const tall = height * .22;
+  const middle = height * .655;
+  const boxes = Array.from({ length: count }, (_, i) => {
+    const h = i === index ? tall : tall * .8;
+    return { x: 0, y: middle - h / 2, w: h * width / height, h };
+  });
+  return centreRow(boxes, index, width, Math.max(18, width * .022));
+}
+
+/** Where linked windows come from and go back to: the middle of their card. */
+function foldInto(card: Box): Box {
+  return { x: card.x + card.w * .3, y: card.y + card.h * .3, w: card.w * .4, h: card.h * .4 };
+}
+
+/** Where an interrupted card move is at this frame. */
+function framed(move: CardMove | undefined): Box | undefined {
+  const progress = move?.animation?.effect?.getComputedTiming().progress;
+  if (!move?.from || typeof progress !== "number") return move?.to;
+  const { from, to } = move;
+  return { x: from.x + (to.x - from.x) * progress, y: from.y + (to.y - from.y) * progress,
+    w: from.w + (to.w - from.w) * progress, h: from.h + (to.h - from.h) * progress };
 }
 
 /** A program's icon, read once for as long as the screen is used. */
@@ -194,6 +236,9 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
   const [revision, refresh] = useState(0);
   const [size, setSize] = useState({ width: 0, height: 0, scale: window.devicePixelRatio || 1 });
   const [menu, setMenu] = useState<{ row: number } | null>(null);
+  // Andrea, 21 Dec: Down on a card with more windows unfolds them under it; Up folds them back.
+  // `folding` keeps them drawn while they shrink back into their card.
+  const [unfold, setUnfold] = useState<{ key: string; row: number; folding?: boolean } | null>(null);
   const [monitorOpen, setMonitor] = useState(false);
   // The Control Center opened over this screen (Home) hides it as the system monitor does: Windows draws
   // the live previews above every page, so they leave while it is on top, and its input is the center's.
@@ -249,10 +294,24 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
   const current = visible[index];
   const currentKey = keyOf(current);
   const game = useStore(s => current.gameId ? s.games.find(g => g.id === current.gameId) : undefined);
+  const profiles = useStore(s => game?.emulationProfileId ? s.settings?.aster?.emulatorProfiles : undefined);
+  const retroArch = retroArchWindowLabel(current, game, profiles);
   const icon = useWindowIcon(current, true);
   const accent = useInterfaceAccent();
-  const boxes = useMemo(() => awaitingList ? [] : layout(size.width, size.height, visible, index, !!menu),
-    [awaitingList, size.width, size.height, visible, index, menu]);
+  const parentIndex = unfold ? visible.findIndex(w => keyOf(w) === unfold.key) : -1;
+  const parent = parentIndex >= 0 ? visible[parentIndex] : undefined;
+  const linkedRow = useMemo<WindowEntry[]>(() => parent?.linked?.map(w => ({ ...w, gameId: parent.gameId, linkedTo: keyOf(parent) })) ?? [],
+    [parent]);
+  // The row is chosen from only while its card is the selected one and it is not folding away.
+  const unfolded = !!unfold && !unfold.folding && parentIndex === index && linkedRow.length > 0;
+  const linkedIndex = unfolded ? Math.min(unfold.row, linkedRow.length - 1) : -1;
+  const chosenLinked = unfolded ? linkedRow[linkedIndex] : undefined;
+  const boxes = useMemo(() => awaitingList ? [] : layout(size.width, size.height, visible, index, !!menu || unfolded),
+    [awaitingList, size.width, size.height, visible, index, menu, unfolded]);
+  const parentBox = boxes[parentIndex];
+  const linkedBoxes = useMemo(() => !parentBox ? [] : unfolded
+    ? linkedLayout(size.width, size.height, linkedRow.length, linkedIndex)
+    : linkedRow.map(() => foldInto(parentBox)), [parentBox, unfolded, size.width, size.height, linkedRow, linkedIndex]);
   // Windows draws DWM previews above the WebView, independent of CSS stacking.
   // Submit only the shrinking preview first. Selecting a neighbour or opening
   // options immediately restores the ordinary interactive layout.
@@ -383,15 +442,34 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
     if (awaitingList || !boxes.length) return;
     if (selection.key !== currentKey || selection.index !== index) select({ key: currentKey, index });
     if (menu || monitor || powerShowing || covered) return;
-    stage.current?.querySelector<HTMLButtonElement>('[data-window-key="' + currentKey + '"]')?.focus({preventScroll:true});
-  }, [awaitingList, Boolean(boxes.length), currentKey, index, selection.key, selection.index, menu, monitor, powerShowing, covered]);
+    const focusKey = chosenLinked ? keyOf(chosenLinked) : currentKey;
+    stage.current?.querySelector<HTMLButtonElement>('[data-window-key="' + focusKey + '"]')?.focus({preventScroll:true});
+  }, [awaitingList, Boolean(boxes.length), currentKey, index, selection.key, selection.index, menu, monitor, powerShowing, covered,
+    chosenLinked && keyOf(chosenLinked)]);
+
+  // A linked row whose card is no longer the selected one, or whose windows have all closed, folds
+  // back; once folded it is gone.
+  useEffect(() => {
+    if (!unfold) return;
+    if (!unfold.folding) {
+      if (parentIndex !== index || !linkedRow.length) setUnfold({ ...unfold, folding: true });
+      return;
+    }
+    const timer = window.setTimeout(() => setUnfold(now => now === unfold ? null : now), reduced || !linkedRow.length ? 0 : MOVE_MS);
+    return () => window.clearTimeout(timer);
+  }, [unfold, parentIndex, index, linkedRow.length, reduced]);
+  const fold = () => {
+    setMenu(null);
+    setUnfold(now => now && !now.folding ? { ...now, folding: true } : now);
+  };
 
   // CSS shortens reversed transitions per property. Instead use one transform
   // per card, starting from the actual interrupted picture at this frame.
   const moves = useRef(new Map<string, CardMove>());
   const sceneMove = useRef<Animation | undefined>(undefined);
   const viewport = useRef("");
-  const geometry = boxes.map((box, i) => [keyOf(visible[i]), box.x, box.y, box.w, box.h].join(":")).join("|");
+  const geometry = [...boxes.map((box, i) => [keyOf(visible[i]), box.x, box.y, box.w, box.h].join(":")),
+    ...linkedBoxes.map((box, i) => [keyOf(linkedRow[i]), box.x, box.y, box.w, box.h].join(":"))].join("|");
   useLayoutEffect(() => {
     const node = stage.current;
     if (!node || !ready || !present || !boxes.length) return;
@@ -414,18 +492,17 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
       const key = keyOf(entry), card = cards.get(key);
       if (!card) continue;
       const to = entry.home && home ? home : boxes[i];
-      const old = moves.current.get(key);
       // React has already applied the new layout. Read the old animation timeline
       // instead of combining its transform with the new left, top and size.
-      const progress = old?.animation?.effect?.getComputedTiming().progress;
-      const from = old?.from && typeof progress === "number" ? {
-        x: old.from.x + (old.to.x - old.from.x) * progress,
-        y: old.from.y + (old.to.y - old.from.y) * progress,
-        w: old.from.w + (old.to.w - old.from.w) * progress,
-        h: old.from.h + (old.to.h - old.from.h) * progress,
-      }
-        : old?.to ?? (!fromAster && entering && entry.current && !entry.minimized
-          ? { x: 0, y: 0, w: size.width, h: size.height } : undefined);
+      const from = framed(moves.current.get(key)) ?? (!fromAster && entering && entry.current && !entry.minimized
+        ? { x: 0, y: 0, w: size.width, h: size.height } : undefined);
+      next.set(key, { to, from: !reduced && !resized ? from : undefined });
+    }
+    // Linked windows grow out of the middle of their card the first time they are drawn.
+    for (const [i, entry] of linkedRow.entries()) {
+      const key = keyOf(entry), to = linkedBoxes[i];
+      if (!cards.get(key) || !to) continue;
+      const from = framed(moves.current.get(key)) ?? (parentBox && foldInto(parentBox));
       next.set(key, { to, from: !reduced && !resized ? from : undefined });
     }
     // Sample every interrupted timeline before changing any animation.
@@ -458,7 +535,10 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
   // interface can be drawn above them, so they leave while the system monitor is shown.
   const obscured = monitor || powerShowing;
   const placed = obscured ? "" : visible.map((w, i) => !w.home && !w.youtube && (!entering || i === index) && Math.abs(i - index) <= LIVE_REACH && !w.minimized && boxes[i]
-    ? [w.handle, ...Object.values(boxes[i])].join(":") : "").filter(Boolean).join("|");
+    ? [w.handle, ...Object.values(boxes[i])].join(":") : "")
+    // Folding linked windows fade out on their way back into the card.
+    .concat(linkedRow.map((w, i) => !w.minimized && linkedBoxes[i] ? [w.handle, ...Object.values(linkedBoxes[i]), unfolded ? 1 : 0].join(":") : ""))
+    .filter(Boolean).join("|");
   const request = useRef(0);
   const previewReply = useRef<Promise<void> | null>(null);
   const panelResume = useRef(false);
@@ -484,10 +564,10 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
     const scale = size.scale;
     const physical = ({ x, y, w, h }: Box) => ({ x: (x + (origin?.left ?? 0)) * scale, y: (y + (origin?.top ?? 0)) * scale, w: w * scale, h: h * scale });
     const targets = placed ? placed.split("|").map(entry => {
-      const [handle, x, y, w, h] = entry.split(":").map(Number);
-      const card = visible.find(item => item.handle === handle);
+      const [handle, x, y, w, h, opacity] = entry.split(":").map(Number);
+      const card = visible.find(item => item.handle === handle) ?? linkedRow.find(item => item.handle === handle);
       const move = card && moves.current.get(keyOf(card));
-      return { handle, ...physical({ x, y, w, h }),
+      return { handle, ...physical({ x, y, w, h }), ...(opacity === 0 ? { opacity } : {}),
         ...(move?.from && move.startedMs && move.animation?.playState === "running" ? { from: physical(move.from), startedMs: move.startedMs } : {}) };
     }) : [];
     const version = ++request.current;
@@ -553,7 +633,7 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
     }
     finally { busy.current = false; refresh(n => n + 1); }
   }
-  const action = (entry: WindowEntry, name: "focus" | "close", hold = false) =>
+  const action = (entry: WindowEntry, name: "focus" | "close" | "close-window", hold = false) =>
     call<boolean>("dashboard_action", { handle: entry.handle, pid: entry.pid, created: entry.created ?? "", action: name, hold }, true);
 
   // Windows places live thumbnails above the page. Fade them in their own
@@ -586,7 +666,8 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
   }
 
   function previewTarget(entry: WindowEntry) {
-    const box = boxes[visible.findIndex(w => keyOf(w) === keyOf(entry))];
+    const box = entry.linkedTo ? linkedBoxes[linkedRow.findIndex(w => keyOf(w) === keyOf(entry))]
+      : boxes[visible.findIndex(w => keyOf(w) === keyOf(entry))];
     const origin = stage.current?.getBoundingClientRect();
     if (!origin || !box || entry.home || entry.youtube || box.x + box.w <= 0 || box.x >= size.width) return;
     const physical = (at: Box) => ({ x: (origin.left + at.x) * size.scale, y: (origin.top + at.y) * size.scale,
@@ -728,6 +809,12 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
     if (!await action(entry, "close")) setError(t("Window unavailable"));
   });
 
+  /** A linked window is only asked to close, as its own close button would: the program stays. */
+  const closeWindow = (entry: WindowEntry) => guarded(async () => {
+    setMenu(null);
+    if (!await action(entry, "close-window")) setError(t("Window unavailable"));
+  });
+
   /** B, or Home held again: back to what was in front when the screen opened. */
   const leave = () => guarded(async () => {
     const origin = fromAster ? undefined : visible.find(w => w.current);
@@ -738,8 +825,18 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
       if (origin) await expandWindow(origin, false, handles);
     }
     if (!stage.current?.isConnected) return;
-    if (await restoreGuide()) { if (stage.current?.isConnected) dismiss(fromAster); }
-    else { leaving.current = false; setExpanding(false); setAsterFull(false); refresh(current => current + 1); setError(t("Could not return to the game")); }
+    const restored = await restoreGuide().catch(cause => {
+      if (cause === "dashboard-recalled") return null;
+      throw cause;
+    });
+    if (!stage.current?.isConnected) return;
+    if (restored) return dismiss(fromAster);
+    leaving.current = false;
+    setPicking("");
+    setExpanding(false);
+    setAsterFull(false);
+    refresh(current => current + 1);
+    if (restored === false) setError(t("Could not return to the game"));
   });
   const leaveNow = useRef(leave);
   leaveNow.current = leave;
@@ -843,7 +940,10 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
     return () => window.removeEventListener("aster-dashboard-leave", again);
   }, [covered, panelClosing]);
 
-  const options: Option[] = current.home ? (["quit", "restart", "shutdown"] as const)
+  const hasLinked = !!current?.linked?.length && !current.home && !current.youtube;
+  const options: Option[] = chosenLinked ? [
+    { id: "close-window", label: t("Close window"), run: () => closeWindow(chosenLinked) },
+  ] : current.home ? (["quit", "sleep", "restart", "shutdown"] as const)
     .filter((action) => action !== "quit" || canQuit).map((action) => {
     const copy = SYSTEM_POWER_ACTIONS[action];
     const label = action === "restart" ? "Restart PC" : action === "shutdown" ? "Power down the system" : copy.label;
@@ -863,7 +963,9 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
   useLayoutEffect(() => () => { viewRequest.current++; }, [active, menu]);
   useInput((a, repeat, _phase, _origin, _key, viewPadId) => {
     const request = ++viewRequest.current;
-    if (busy.current) return "silent";
+    // Until the native handoff and the first window list arrive, Home may
+    // be a placeholder. Consume selections but keep B and Escape available.
+    if (busy.current || (a !== "b" && (!ready || awaitingList))) return "silent";
     if (!repeat) clicked.current = null;
     if (menu) {
       if (a === "up" || a === "down") {
@@ -877,8 +979,23 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
       if (a === "a" && options[row]) { void options[row].run(); return; }
       return a === "left" || a === "right" ? "edge" : "silent";
     }
+    if (chosenLinked && unfold) {
+      if (a === "left" || a === "right") {
+        const next = linkedIndex + (a === "left" ? -1 : 1);
+        if (!linkedRow[next]) return "edge";
+        setUnfold({ key: unfold.key, row: next });
+        return;
+      }
+      if (a === "down") return "edge";
+      if (a === "up") { fold(); return; }
+      if (repeat) return "silent";
+      if (a === "b") { fold(); return; }
+      if (a === "a") { void switchTo(chosenLinked); return; }
+      if (a === "menu") { setMenu({ row: 0 }); return; }
+    }
     if (a === "left" || a === "right") return move(a === "left" ? -1 : 1);
     if (repeat) return "silent";
+    if (a === "down") return unfoldLinked() ? undefined : "silent";
     if (a === "b") { void leave(); return; }
     if (a === "a") { void switchTo(current); return; }
     if (a === "menu") { if (!options.length) return "edge"; setMenu({ row: 0 }); return; }
@@ -895,8 +1012,11 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
     }
     return "silent";
   },CENTER_PRIORITY, active);
-  const hints: Hint[] = menu ? current.home ? [["a", "Select"], ["b", "Back"]] : [["a", "Select"]]
-    : [["a", current.home ? "Select" : "Switch to window"], ...(options.length ? [["menu","Options"] as Hint] : []), ["x","System monitor"],
+  // B closes the Options menu on every card, so the hint is there on every card.
+  const hints: Hint[] = menu ? [["a", "Select"], ["b", "Back"]]
+    : chosenLinked ? [["a", "Switch to window"], ["menu", "Options"], ["b", "Back"], ["x", "System monitor"]]
+    : [["a", current.home ? "Select" : "Switch to window"], ...(options.length ? [["menu","Options"] as Hint] : []),
+      ...(hasLinked ? [["dpaddown", "Linked windows"] as Hint] : []), ["x","System monitor"],
       // Andrea, 14 Dec: offered only for a pad the PC can really turn off.
       ...(canPadOff ? [["view", "Turn off controller"] as Hint] : [])];
   useHints(hints,CENTER_PRIORITY, active);
@@ -934,12 +1054,36 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
     wheel.current.at = now;
     wheel.current.delta += delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? event.currentTarget.clientWidth : 1);
     if (Math.abs(wheel.current.delta) < 48) return;
-    move(Math.sign(wheel.current.delta));
+    // With the linked windows unfolded, the wheel runs through them instead.
+    const next = linkedIndex + Math.sign(wheel.current.delta);
+    if (!unfold || !chosenLinked) move(Math.sign(wheel.current.delta));
+    else if (linkedRow[next]) setUnfold({ key: unfold.key, row: next });
     wheel.current.delta = 0;
   };
 
   const focusBox = boxes[index];
   const count = current.windows ?? 1;
+  const optionsMenu = <div className="window-dashboard-options" role="menu" aria-label={t("Options")} inert={powerShowing}>
+    {options.map((option, n) => <PanelRowButton key={option.id} role="menuitem" focused={n === row} tabIndex={n === row ? 0 : -1}
+      ref={n === row && !powerShowing ? (node) => node?.focus({ preventScroll: true }) : undefined}
+      row={{ label: option.label, leading: option.leading }}
+      onFocus={() => { if (n !== row) setMenu({ row: n }); }} onClick={() => { if (n === row) void option.run(); else setMenu({ row: n }); }} />)}
+  </div>;
+
+  function unfoldLinked() {
+    if (!hasLinked || busy.current) return false;
+    setOpening(false);
+    setUnfold({ key: currentKey, row: 0 });
+    logDashboard(trace, "linked-unfold", `key=${currentKey} count=${current.linked?.length}`);
+    return true;
+  }
+  /** A click on a linked window shows it; on another one of the row, it chooses that one first. */
+  function chooseLinked(position: number) {
+    if (!unfold || !unfolded || !present || !ready || obscured || busy.current || leaving.current) return;
+    if (position === linkedIndex && !menu) { void switchTo(linkedRow[position]); return; }
+    setMenu(null);
+    setUnfold({ key: unfold.key, row: position });
+  }
   // Home drops below this layer on the very render that dismisses the dashboard.
   // Once a picture has filled the screen, never paint the old canvas over it.
   const handoff = !present && expanding;
@@ -949,9 +1093,9 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
     style={{ "--dashboard-exit": EXIT_FADE_MS + "ms", visibility: handoff ? "hidden" : undefined } as CSSProperties}
     data-picking={picking || undefined} data-entering={entering || undefined} data-leaving={expanding || !present || undefined} role="dialog" aria-modal="true" aria-label={t("Window dashboard")}>
     {error && <p role="alert">{error}</p>}
-    {visible.map((w,i) => boxes[i] && <button key={keyOf(w)} type="button" tabIndex={index === i && !menu && !monitor && !powerShowing ? 0 : -1}
+    {visible.map((w,i) => boxes[i] && <button key={keyOf(w)} type="button" tabIndex={index === i && !menu && !monitor && !powerShowing && !chosenLinked ? 0 : -1}
       data-window-key={keyOf(w)} data-chosen={picking === keyOf(w) || undefined} aria-label={w.title} aria-current={index === i ? "true" : undefined}
-      className={"window-card" + (i === index ? " is-focused" : "") + (live.has(w.handle) ? " is-live" : "") +
+      className={"window-card" + (i === index ? chosenLinked ? " is-parent" : " is-focused" : "") + (live.has(w.handle) ? " is-live" : "") +
         (w.home && asterFull ? " is-aster-full" : "") + (w.home && showAsterPreview ? " has-live-aster" : "")}
       style={w.home && asterFull ? { left: 0, top: 0, width: "100%", height: "100%" } :
         { left: boxes[i].x, top: boxes[i].y, width: boxes[i].w, height: boxes[i].h }}
@@ -969,6 +1113,8 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
         event.preventDefault();
         if (monitor || powerShowing || busy.current) return;
         if (i !== index) select({ key: keyOf(w), index: i });
+        // The card's own options: its linked windows fold away first.
+        else if (chosenLinked) { fold(); setMenu({ row: 0 }); return; }
         setMenu(i === index && menu ? null : { row: 0 });
       }}>
       {w.home ? <span className="window-card-art window-aster-art">
@@ -977,18 +1123,44 @@ function DashboardVisit({ dismiss, ready = true, image, fromAster = false, trace
       </span>
         : <WindowArt entry={w} near={Math.abs(i-index) <= 3} />}
     </button>)}
+    {parent && linkedRow.map((w, i) => linkedBoxes[i] && <button key={keyOf(w)} type="button"
+      tabIndex={i === linkedIndex && !menu && !monitor && !powerShowing ? 0 : -1}
+      data-window-key={keyOf(w)} data-chosen={picking === keyOf(w) || undefined} aria-label={w.title || parent.title}
+      aria-current={i === linkedIndex ? "true" : undefined}
+      className={"window-card is-linked" + (i === linkedIndex ? " is-focused" : "") + (live.has(w.handle) ? " is-live" : "") +
+        (unfolded ? "" : " is-folding")}
+      style={{ left: linkedBoxes[i].x, top: linkedBoxes[i].y, width: linkedBoxes[i].w, height: linkedBoxes[i].h }}
+      onMouseDown={event => { if (event.button === 0 && i !== linkedIndex) event.preventDefault(); }}
+      onClick={() => chooseLinked(i)}
+      data-ui-context={monitor || powerShowing ? undefined : ""}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        if (!unfolded || monitor || powerShowing || busy.current) return;
+        if (i !== linkedIndex) { setUnfold({ key: keyOf(parent), row: i }); setMenu({ row: 0 }); return; }
+        setMenu(menu ? null : { row: 0 });
+      }}>
+      <WindowArt entry={parent} near />
+    </button>)}
     {focusBox && <div className="window-dashboard-caption" style={{ left: focusBox.x, top: focusBox.y + focusBox.h, width: focusBox.w }}>
       <span key={currentKey} className="window-dashboard-title">
         {current.home ? <AccentedAsterLogo accent={accent} alt="" /> : icon && <img src={icon} alt="" />}
-        <strong>{current.title}</strong>
+        <strong>{retroArch && game ? game.name : current.title}</strong>
       </span>
+      {retroArch && <small><ScrollingText text={retroArch} /></small>}
       {count > 1 && <small>{t("{n} windows", { n: count })}</small>}
-      {menu && <div className="window-dashboard-options" role="menu" aria-label={t("Options")} inert={powerShowing}>
-        {options.map((option, n) => <PanelRowButton key={option.id} role="menuitem" focused={n === row} tabIndex={n === row ? 0 : -1}
-          ref={n === row && !powerShowing ? (node) => node?.focus({ preventScroll: true }) : undefined}
-          row={{ label: option.label, leading: option.leading }}
-          onFocus={() => { if (n !== row) setMenu({ row: n }); }} onClick={() => { if (n === row) void option.run(); else setMenu({ row: n }); }} />)}
-      </div>}
+      {menu && !chosenLinked && optionsMenu}
+      {/* Andrea, 21 Dec: while its linked windows are folded, a small arrow says Down shows them. */}
+      {hasLinked && !menu && !unfold && <button key={"more-" + currentKey} type="button" className="window-dashboard-more" tabIndex={-1}
+        aria-label={t("Linked windows")} onMouseDown={event => event.preventDefault()} onClick={() => { unfoldLinked(); }}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 9l6 6l6 -6" /></svg>
+      </button>}
+    </div>}
+    {chosenLinked && linkedBoxes[linkedIndex] && <div className="window-dashboard-caption is-linked" style={{ left: linkedBoxes[linkedIndex].x,
+      top: linkedBoxes[linkedIndex].y + linkedBoxes[linkedIndex].h, width: linkedBoxes[linkedIndex].w }}>
+      <span key={keyOf(chosenLinked)} className="window-dashboard-title">
+        <strong>{chosenLinked.title || current.title}</strong>
+      </span>
+      {menu && optionsMenu}
     </div>}
     <SuspendedSurface.Provider value={covered || !present}>
     {monitorOpen && <div className="window-dashboard-monitor">

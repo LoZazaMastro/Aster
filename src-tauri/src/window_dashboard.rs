@@ -56,8 +56,34 @@ pub struct WindowEntry {
     current: bool,
     /// How many windows the card stands for: launchers and sign-in windows stay with their game.
     windows: usize,
+    /// The card's other windows that can be brought forward on their own, front to back. Down on
+    /// the card unfolds them under it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    linked: Vec<LinkedWindow>,
     #[serde(skip)]
     members: Vec<Member>,
+}
+
+/// A further window of a card's program or game: a second view, a launcher, a dialog.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedWindow {
+    handle: isize,
+    pid: u32,
+    #[serde(serialize_with = "process_token")]
+    created: u64,
+    title: String,
+    minimized: bool,
+}
+
+impl Seen {
+    /// Only a window that accepts input can be shown on its own: a disabled owner waits for its
+    /// dialog, and a no-activate window never takes the front.
+    fn linked(&self) -> Option<LinkedWindow> {
+        (self.enabled && !self.no_activate).then(|| LinkedWindow {
+            handle: self.handle, pid: self.pid, created: self.created, title: self.title.clone(), minimized: self.minimized,
+        })
+    }
 }
 
 // A modal property sheet disables its owner. Follow only visible, actionable windows of
@@ -100,6 +126,7 @@ fn group(seen: Vec<Seen>, current: Option<isize>) -> Vec<WindowEntry> {
             Some(card) => {
                 card.members.push(member);
                 card.windows += 1;
+                card.linked.extend(window.linked());
             }
             // A stray dialog without a title is not worth a card of its own.
             None if window.title.is_empty() => {}
@@ -108,10 +135,15 @@ fn group(seen: Vec<Seen>, current: Option<isize>) -> Vec<WindowEntry> {
                 cards.push(WindowEntry {
                     handle: target.handle, owner_handle: (target.handle != window.handle).then_some(window.handle),
                     pid: window.pid, created: window.created, title: window.title.clone(), game_id: window.game_id.clone(),
-                    minimized: target.minimized, current: false, windows: 1, members: vec![member],
+                    minimized: target.minimized, current: false, windows: 1, linked: Vec::new(), members: vec![member],
                 });
             }
         }
+    }
+    // The open dialog already stands for the card: it is not linked to itself.
+    for card in &mut cards {
+        let (main, owner) = (card.handle, card.owner_handle);
+        card.linked.retain(|window| window.handle != main && Some(window.handle) != owner);
     }
     if let Some(current) = current {
         if let Some(card) = cards.iter_mut().find(|card| card.members.iter().any(|member| member.handle == current)) {
@@ -125,6 +157,110 @@ fn group(seen: Vec<Seen>, current: Option<isize>) -> Vec<WindowEntry> {
 fn actionable_program(pid: u32, name: &str) -> bool {
     !name.eq_ignore_ascii_case("ApplicationFrameHost.exe") && !crate::system_monitor::protected_process(pid, "") &&
         (name.eq_ignore_ascii_case("explorer.exe") || !crate::system_monitor::protected_process(pid, name))
+}
+
+/// What Windows says about a window in front. YASB #699: hidden NVIDIA service windows took the
+/// foreground and looked like a fullscreen app. Having the foreground proves nothing by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct FrontFacts {
+    pub visible: bool,
+    pub minimized: bool,
+    pub cloaked: bool,
+    /// Layered at zero opacity: present, but nothing of it is drawn.
+    pub invisible_layer: bool,
+    pub width: i32,
+    pub height: i32,
+    /// The window touches a monitor (MonitorFromWindow with no default found one).
+    pub on_monitor: bool,
+    pub tool: bool,
+    pub owned: bool,
+    pub no_activate: bool,
+    /// Its process is a driver overlay or a background service (see `service_overlay_process`).
+    pub service: bool,
+}
+
+/// Smaller than this on either side, a window is a message sink or a placeholder, not a picture.
+const SEEN_MIN_SIDE: i32 = 32;
+
+/// Whether the player can actually see the window: visible, not cloaked or minimized, drawn,
+/// and of a real size on a monitor.
+pub(crate) fn seen_by_player(f: FrontFacts) -> bool {
+    f.visible && !f.minimized && !f.cloaked && !f.invisible_layer && f.on_monitor
+        && f.width >= SEEN_MIN_SIDE && f.height >= SEEN_MIN_SIDE
+}
+
+/// Whether the window may be taken for a game or an app the player is in. A driver overlay or a
+/// service never is; its tool, owned or no-activate windows least of all.
+pub(crate) fn could_be_played(f: FrontFacts) -> bool {
+    seen_by_player(f) && !f.service && !(f.no_activate && f.tool)
+}
+
+/// Programs that put windows over games without being one: GPU driver overlays and services,
+/// Game Bar, Steam's and Epic's overlay helpers, RivaTuner.
+pub(crate) fn service_overlay_process(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "nvidia share.exe", "nvidia overlay.exe", "nvcontainer.exe", "nvsphelper64.exe", "nvdisplay.container.exe",
+        "nvidia web helper.exe", "nvoawrappercache.exe", "amdrssrcext.exe", "amdow.exe", "amdrsserv.exe",
+        "gamebar.exe", "gamebarftserver.exe", "gameoverlayui.exe", "gameoverlayui64.exe",
+        "epiconlineservicesuihelper.exe", "rtss.exe", "rtsshooksloader64.exe",
+    ];
+    NAMES.iter().any(|known| name.eq_ignore_ascii_case(known))
+}
+
+/// Reads the facts of one window. `with_process` also looks up its program, which costs a
+/// process query; the focus keeper, which asks four times a second, leaves it out.
+#[cfg(windows)]
+pub(crate) fn front_facts(hwnd: windows_sys::Win32::Foundation::HWND, with_process: bool) -> Option<FrontFacts> {
+    use windows_sys::Win32::{Foundation::RECT, Graphics::{Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+        Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONULL}}, UI::WindowsAndMessaging::*};
+    if hwnd.is_null() { return None; }
+    unsafe {
+        if IsWindow(hwnd) == 0 { return None; }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut cloaked = 0u32;
+        let cloaked = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as _, (&mut cloaked as *mut u32).cast(), 4) >= 0 && cloaked != 0;
+        let invisible_layer = ex & WS_EX_LAYERED != 0 && {
+            let (mut alpha, mut flags) = (255u8, 0u32);
+            GetLayeredWindowAttributes(hwnd, std::ptr::null_mut(), &mut alpha, &mut flags) != 0 && flags & LWA_ALPHA != 0 && alpha == 0
+        };
+        let mut rect = RECT::default();
+        let (width, height) = if GetWindowRect(hwnd, &mut rect) != 0 { (rect.right - rect.left, rect.bottom - rect.top) } else { (0, 0) };
+        let service = with_process && {
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            crate::launcher::exe_of(pid).is_some_and(|path| service_overlay_process(crate::launcher::file_name(&path)))
+        };
+        Some(FrontFacts {
+            visible: IsWindowVisible(hwnd) != 0, minimized: IsIconic(hwnd) != 0, cloaked, invisible_layer, width, height,
+            on_monitor: !MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null(),
+            tool: ex & WS_EX_TOOLWINDOW != 0, owned: !GetWindow(hwnd, GW_OWNER).is_null(),
+            no_activate: ex & WS_EX_NOACTIVATE != 0, service,
+        })
+    }
+}
+
+#[test]
+fn hidden_service_windows_are_not_a_fullscreen_app() {
+    let screen = FrontFacts { visible: true, on_monitor: true, width: 3840, height: 2160, ..Default::default() };
+    assert!(seen_by_player(screen) && could_be_played(screen));
+    // YASB #699: NVIDIA's hidden windows, full size but not shown, or cloaked, or drawn at zero opacity.
+    assert!(!seen_by_player(FrontFacts { visible: false, ..screen }));
+    assert!(!seen_by_player(FrontFacts { cloaked: true, ..screen }));
+    assert!(!seen_by_player(FrontFacts { invisible_layer: true, ..screen }));
+    assert!(!seen_by_player(FrontFacts { minimized: true, ..screen }));
+    // A message sink with no size, or a window parked off every monitor.
+    assert!(!seen_by_player(FrontFacts { width: 1, height: 1, ..screen }));
+    assert!(!seen_by_player(FrontFacts { on_monitor: false, ..screen }));
+    // A service overlay is seen but never played; its owned or tool windows neither.
+    let overlay = FrontFacts { service: true, tool: true, ..screen };
+    assert!(seen_by_player(overlay) && !could_be_played(overlay));
+    assert!(!could_be_played(FrontFacts { service: true, owned: true, ..screen }));
+    // A game's own borderless tool window (gamescope's Arkham City case) and its dialogs stay.
+    assert!(could_be_played(FrontFacts { tool: true, ..screen }));
+    assert!(could_be_played(FrontFacts { owned: true, width: 640, height: 360, ..screen }));
+    assert!(!could_be_played(FrontFacts { tool: true, no_activate: true, ..screen }));
+    assert!(service_overlay_process("NVIDIA Share.exe") && service_overlay_process("nvcontainer.exe"));
+    assert!(!service_overlay_process("Deathloop.exe") && !service_overlay_process("NVIDIA app.exe"));
 }
 
 #[cfg(windows)]
@@ -158,6 +294,12 @@ fn seen_windows() -> Vec<Seen> {
         let mut cloaked = 0u32;
         DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as _, (&mut cloaked as *mut u32).cast(), 4);
         if cloaked != 0 { return 1; }
+        // A shown window with no real size is a placeholder, not something to switch to.
+        if visible && IsIconic(hwnd) == 0 {
+            let mut rect = windows_sys::Win32::Foundation::RECT::default();
+            if GetWindowRect(hwnd, &mut rect) != 0
+                && (rect.right - rect.left < SEEN_MIN_SIDE || rect.bottom - rect.top < SEEN_MIN_SIDE) { return 1; }
+        }
         let owner = GetWindow(hwnd, GW_OWNER) as isize;
         let mut title = [0u16; 512];
         let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
@@ -165,7 +307,7 @@ fn seen_windows() -> Vec<Seen> {
         let Some(process) = snapshot.processes.entry(pid).or_insert_with(|| {
             let path = crate::launcher::exe_of(pid)?;
             let name = crate::launcher::file_name(&path);
-            if !actionable_program(pid, name) { return None; }
+            if !actionable_program(pid, name) || service_overlay_process(name) { return None; }
             let created = crate::launch_curtain::live_process_creation(pid)?;
             Some(WindowProcess { created, explorer: name.eq_ignore_ascii_case("explorer.exe"), name: name.to_owned(),
                 game_id: crate::launcher::window_game_id(pid) })
@@ -325,15 +467,72 @@ fn focus_target(handle: isize, pid: u32, created: u64) -> bool {
     else { crate::launcher::focus_window_firmly(handle as _) }
 }
 
-/// Acts on a card, named by its main window and that window's process:
-/// - `focus` brings it to the front;
-/// - `close` ends its programs at once, as a console closes a game. The desktop's own process is
-///   never ended: its folder windows are asked to close instead.
-fn act(handle: isize, pid: u32, created: u64, action: &str) -> bool {
-    let Some(card) = snapshot_windows().into_iter().find(|w| w.handle == handle && w.pid == pid && w.created == created) else {
-        crate::log::info(&format!("dashboard {action}: pid={pid} refused, its card is no longer among the open windows"));
-        return false;
+#[cfg(windows)]
+fn back_needs_preview(hold: Option<bool>, only_if_minimized: Option<bool>) -> bool {
+    hold == Some(true) && only_if_minimized == Some(false)
+}
+
+// Back may need a fresh DWM thumbnail before the final handoff. Restoring
+// without activation lets the guide drop the fullscreen panel's topmost
+// flag before it transfers focus, even if the game had minimized itself.
+#[cfg(windows)]
+fn prepare_return_preview(handle: isize, pid: u32, created: u64, ticket: (u32, isize)) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    if !snapshot_windows().iter().any(|w| w.current && w.owner_handle.is_none()
+        && w.handle == handle && w.pid == pid && w.created == created) { return false; }
+    unsafe {
+        let hwnd = handle as _;
+        let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+        let current = || {
+            thread != 0 && GetForegroundWindow() as isize == ticket.1
+                && crate::guide::desktop_return_preview(handle, pid, created) == Some(ticket)
+                && crate::app_controller::input_desktop_matches()
+                && GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) == thread
+                && window_pid(handle) == pid && same_window(handle, pid, created)
+                && IsWindowVisible(hwnd) != 0 && IsWindowEnabled(hwnd) != 0 && IsHungAppWindow(hwnd) == 0
+                && GetWindow(hwnd, GW_OWNER).is_null() && GetLastActivePopup(hwnd) == hwnd
+                && GetForegroundWindow() as isize == ticket.1
+        };
+        if !current() { return false; }
+        if IsIconic(hwnd) == 0 { return true; }
+        if ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE) == 0 { return false; }
+        for _ in 0..15 {
+            std::thread::sleep(std::time::Duration::from_millis(12));
+            if !current() { return false; }
+            if IsIconic(hwnd) == 0 { return true; }
+        }
+        false
+    }
+}
+
+/// What an action names: a card, by its main window, or one of a card's linked windows.
+enum Listed {
+    Card(WindowEntry),
+    Linked,
+}
+
+fn find_listed(cards: Vec<WindowEntry>, handle: isize, pid: u32, created: u64) -> Option<Listed> {
+    let same = |w_handle: isize, w_pid: u32, w_created: u64| w_handle == handle && w_pid == pid && w_created == created;
+    if let Some(card) = cards.iter().find(|w| same(w.handle, w.pid, w.created)) { return Some(Listed::Card(card.clone())); }
+    cards.iter().any(|card| card.linked.iter().any(|w| same(w.handle, w.pid, w.created))).then_some(Listed::Linked)
+}
+
+/// Acts on a card or a linked window, named by its window and that window's process. Also tells
+/// whether the window was a linked one.
+fn act(handle: isize, pid: u32, created: u64, action: &str) -> (bool, bool) {
+    let Some(listed) = find_listed(snapshot_windows(), handle, pid, created) else {
+        crate::log::info(&format!("dashboard {action}: pid={pid} refused, its window is no longer among the open windows"));
+        return (false, false);
     };
+    (act_on(&listed, handle, pid, created, action), matches!(listed, Listed::Linked))
+}
+
+/// - `focus` brings the window to the front;
+/// - `close` ends a card's programs at once, as a console closes a game. The desktop's own process
+///   is never ended: its folder windows are asked to close instead;
+/// - `close-window` asks that one window to close, as its own close button would. The program
+///   keeps running with its other windows.
+fn act_on(listed: &Listed, handle: isize, pid: u32, created: u64, action: &str) -> bool {
     #[cfg(windows)] unsafe {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
         match action {
@@ -346,7 +545,8 @@ fn act(handle: isize, pid: u32, created: u64, action: &str) -> bool {
                 // Never activate a disabled owner, or switch targets between focus and release.
                 let hwnd = handle as _;
                 if IsWindowEnabled(hwnd) == 0 { return false; }
-                let dialog = card.owner_handle.and_then(|_| crate::game_dialog::tracked(hwnd));
+                let modal = match listed { Listed::Card(card) => card.owner_handle.is_some(), Listed::Linked => false };
+                let dialog = if modal { crate::game_dialog::interactive(hwnd) } else { None };
                 let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
                 let restoring = IsIconic(hwnd) != 0;
                 let requested = focus_target(handle, pid, created);
@@ -374,12 +574,21 @@ fn act(handle: isize, pid: u32, created: u64, action: &str) -> bool {
                 }
             }
             "close" => {
+                // Only a card ends programs; a linked window is closed on its own.
+                let Listed::Card(card) = listed else { return false };
                 let mut visited = std::collections::HashSet::new();
                 let mut done = false;
                 for member in &card.members {
                     if !same_window(member.handle, member.pid, member.created) ||
                         !visited.insert((member.pid, member.created)) { continue; }
-                    if !member.explorer {
+                    // A store client is never ended: it may be downloading a game (Ubisoft Connect, 23 Dec: ending
+                    // it stopped Splinter Cell's download and signed the player out). Its window is closed and the
+                    // client stays where it keeps itself, as with its own close button.
+                    // One that no longer answers would ignore the request: it is ended like any other program.
+                    let client = !member.explorer && store_client(member.pid)
+                        && windows_sys::Win32::UI::WindowsAndMessaging::IsHungAppWindow(member.handle as _) == 0;
+                    if client { crate::log::info(&format!("window manager: process {} is a store client, only its window is closed", member.pid)); }
+                    if !member.explorer && !client {
                         match crate::system_monitor::end_window_process(member.pid, member.created) {
                             Ok(()) => { done = true; continue; }
                             Err(error) => crate::log::warn(&format!("window manager: couldn't end process {}: {error}", member.pid)),
@@ -397,16 +606,53 @@ fn act(handle: isize, pid: u32, created: u64, action: &str) -> bool {
                 }
                 done
             }
+            // Never ends the process: the window gets the same request as its own close button.
+            "close-window" => window_pid(handle) == pid && same_window(handle, pid, created)
+                && crate::system_monitor::can_request_window_close(pid, created)
+                && PostMessageW(handle as _, WM_CLOSE, 0, 0) != 0,
             _ => false,
         }
     }
-    #[cfg(not(windows))] { let _ = (card, action); false }
+    #[cfg(not(windows))] { let _ = (listed, handle, pid, created, action); false }
+}
+
+/// The programs of the stores, which keep working for the player after their window is closed.
+fn store_client_name(name: &str) -> bool {
+    matches!(name.to_ascii_lowercase().as_str(), "steam.exe" | "steamwebhelper.exe" | "epicgameslauncher.exe"
+        | "galaxyclient.exe" | "eadesktop.exe" | "ealauncher.exe" | "upc.exe" | "uplay.exe" | "ubisoftconnect.exe"
+        | "uplaywebcore.exe" | "battle.net.exe" | "riotclientservices.exe" | "riotclientux.exe" | "amazon games.exe"
+        | "amazon games ui.exe" | "itch.exe" | "rockstarservice.exe" | "socialclubhelper.exe")
+}
+
+#[cfg(windows)]
+fn store_client(pid: u32) -> bool {
+    crate::launcher::exe_of(pid).is_some_and(|path| {
+        let name = path.rsplit(['\\', '/']).next().unwrap_or(&path);
+        // Rockstar's launcher is called just «Launcher.exe»: told by its folder.
+        store_client_name(name) || path.to_ascii_lowercase().contains("\\rockstar games\\launcher\\")
+    })
+}
+
+#[cfg(test)]
+mod store_client_tests {
+    #[test]
+    fn a_store_client_is_told_by_its_program_and_nothing_else_is() {
+        for name in ["upc.exe", "UbisoftConnect.exe", "Steam.exe", "EADesktop.exe", "GalaxyClient.exe", "Battle.net.exe"] {
+            assert!(super::store_client_name(name), "{name}");
+        }
+        for name in ["notepad.exe", "Outlaws.exe", "aster.exe", "upc.exe.bak", ""] {
+            assert!(!super::store_client_name(name), "{name}");
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn dashboard_action(app: tauri::AppHandle, handle: isize, pid: u32, created: String, action: String, hold: Option<bool>, only_if_minimized: Option<bool>) -> bool {
     let started = std::time::Instant::now();
     let Ok(created) = created.parse::<u64>() else { return false; };
+    // The game at rest under the window manager has to answer what is asked of it.
+    #[cfg(windows)]
+    if action == "focus" || crate::panel_hold::holds(pid) { crate::panel_hold::release("chosen in the window manager"); }
     // Aster stays above every window while it is presented over a game: let go of that first, or
     // the chosen window would come to the front underneath Aster and never be seen.
     #[cfg(windows)]
@@ -419,9 +665,21 @@ pub async fn dashboard_action(app: tauri::AppHandle, handle: isize, pid: u32, cr
             // not warrant taking focus a second time from a visible window.
             if unsafe { IsIconic(handle as _) == 0 && IsWindowVisible(handle as _) != 0 } { return true; }
         }
+        // Only Back passes false here. Explicit selection must still confirm
+        // activation before it can expand the selected card.
+        let preview = if back_needs_preview(hold, only_if_minimized) {
+            crate::guide::desktop_return_preview(handle, pid, created)
+        } else { None };
         let front = unsafe { GetForegroundWindow() } as isize;
         crate::guide::wait_for_release().await;
         if front == 0 || unsafe { GetForegroundWindow() } as isize != front { return false; }
+        if let Some(ticket) = preview {
+            if front != ticket.1 { return false; }
+            let ready = tauri::async_runtime::spawn_blocking(move || prepare_return_preview(handle, pid, created, ticket))
+                .await.unwrap_or(false);
+            crate::log::info(&format!("dashboard return preview ready={ready} elapsed_ms={}", started.elapsed().as_millis()));
+            return ready;
+        }
         // Andrea, 14 Dec: the card grows to fill the screen only once Windows has accepted the window («hold»):
         // Aster then stays above it for that moment, and `dashboard_release` lets go when the picture is full.
         if let Some(window) = app.get_window("main") { let _ = window.set_always_on_top(hold == Some(true)); }
@@ -431,18 +689,35 @@ pub async fn dashboard_action(app: tauri::AppHandle, handle: isize, pid: u32, cr
     let action_name = match action.as_str() {
         "focus" => "focus",
         "close" => "close",
+        "close-window" => "close-window",
         _ => return false,
     };
     // Foreign windows can stall while a launcher or game switches display modes.
     let done = tauri::async_runtime::spawn_blocking(move || {
-        let done = act(handle, pid, created, action_name);
+        #[cfg(windows)]
+        if action_name == "focus" { crate::launcher::launch_windows::end_after_game(); }
+        let (done, linked) = act(handle, pid, created, action_name);
         #[cfg(windows)]
         if done && action_name == "focus" && window_pid(handle) == pid && same_window(handle, pid, created)
             && !crate::launcher::foreground_is_tracked_game(handle as _) {
             // The game tracker owns renderer geometry. In particular, do not apply
             // an app resize while an exclusive game restores its display mode.
-            crate::gaming_mode::borderless(&app, handle, pid);
+            // A linked window (a palette, a dialog) keeps its own size and place.
+            if !linked {
+                crate::launcher::follow_dashboard_app(&app, handle as _, pid, created);
+                crate::gaming_mode::borderless(&app, handle, pid);
+            }
+            // During a launch this choice goes above the launch screen.
+            crate::launch_curtain::player_chose(handle as _);
+            // A game left behind may still hold the cursor inside its old rectangle.
+            crate::launcher::free_cursor_after_game(handle as _);
         }
+        #[cfg(not(windows))]
+        let _ = linked;
+        // A program ended from here can leave its cursor restriction, or a frozen pointer picture,
+        // behind: nothing else follows a window that was never a session of Aster's.
+        #[cfg(windows)]
+        if done && action_name == "close" { crate::launcher::free_cursor_after_close(); }
         #[cfg(not(windows))]
         let _ = app;
         done
@@ -552,6 +827,21 @@ mod grouping {
 
     #[cfg(windows)]
     #[test]
+    fn only_back_can_defer_focus_until_the_guide_closes() {
+        // Indietro on a minimized game whose DWM thumbnail was not registered.
+        assert!(back_needs_preview(Some(true), Some(false)));
+        // Explicit selection and its retry must both activate the chosen card.
+        assert!(!back_needs_preview(Some(true), None));
+        assert!(!back_needs_preview(Some(true), Some(true)));
+        for hold in [None, Some(false)] {
+            for minimized in [None, Some(false), Some(true)] {
+                assert!(!back_needs_preview(hold, minimized));
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_disappeared_window_cannot_complete_the_switch() {
         assert!(!release_window(0, std::process::id(), 1, None));
     }
@@ -616,6 +906,28 @@ mod grouping {
             [(10, 7, 7), (11, 8, 8), (30, 7, 7)]);
         // The window that was in front may be a dialog: its card is the current one.
         assert_eq!(cards.iter().map(|card| card.current).collect::<Vec<_>>(), [true, false, false]);
+        // The launcher and the dialog unfold under the game, the second notes window under the first.
+        let linked = |card: &WindowEntry| card.linked.iter().map(|w| (w.handle, w.title.clone())).collect::<Vec<_>>();
+        assert_eq!(linked(&cards[0]), [(11, "Publisher launcher".to_owned()), (30, "Sign in".to_owned())]);
+        assert_eq!(linked(&cards[1]), [(21, "Notes - second".to_owned())]);
+        assert!(cards[2].linked.is_empty());
+    }
+
+    #[test]
+    fn linked_windows_are_the_ones_that_can_take_the_front() {
+        let mut palette = window(12, 7, 0, "Palette", None);
+        palette.no_activate = true;
+        let mut busy = window(13, 7, 0, "Waiting", None);
+        busy.enabled = false;
+        let cards = group(vec![window(10, 7, 0, "Editor", None), palette, busy, window(14, 7, 0, "Preview", None)], None);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].windows, 4);
+        assert_eq!(cards[0].linked.iter().map(|w| w.handle).collect::<Vec<_>>(), [14]);
+        // Actions find a linked window by its own identity, never a card by it.
+        assert!(matches!(find_listed(cards.clone(), 14, 7, 7), Some(Listed::Linked)));
+        assert!(matches!(find_listed(cards.clone(), 10, 7, 7), Some(Listed::Card(_))));
+        assert!(find_listed(cards.clone(), 14, 7, 8).is_none());
+        assert!(find_listed(cards, 12, 7, 7).is_none());
     }
 
     #[test]
@@ -631,6 +943,8 @@ mod grouping {
             assert_eq!(card.title, "Program");
             assert_eq!(card.game_id.as_deref(), game);
             assert_eq!(card.members.iter().map(|m| m.handle).collect::<Vec<_>>(), [10, 20]);
+            // The dialog is the card itself, not a window linked to it.
+            assert!(card.linked.is_empty());
             launcher.enabled = true;
             let after = group(vec![launcher], None);
             assert_eq!(after[0].handle, card.owner_handle.unwrap());
@@ -730,8 +1044,8 @@ mod tests {
             assert!(Instant::now() < deadline, "fixture never appeared");
             std::thread::sleep(Duration::from_millis(60));
         };
-        assert!(!act(window.handle, std::process::id(), window.created, "close"));
-        assert!(!act(window.handle, pid, window.created - 1, "close"));
+        assert!(!act(window.handle, std::process::id(), window.created, "close").0);
+        assert!(!act(window.handle, pid, window.created - 1, "close").0);
         assert!(!release_window(window.handle, pid, window.created - 1, None));
         assert!(tauri::async_runtime::block_on(dashboard_window_icon(window.handle, std::process::id())).is_none());
         let icon = tauri::async_runtime::block_on(dashboard_window_icon(window.handle, pid)).unwrap();
@@ -740,14 +1054,14 @@ mod tests {
         unsafe { ShowWindow(hwnd, SW_MINIMIZE); }
         assert_ne!(unsafe { IsIconic(hwnd) }, 0);
         // Windows may deny foreground activation on an inactive desktop. Restore still has to occur.
-        let _ = act(window.handle, pid, window.created, "focus");
+        let _ = act(window.handle, pid, window.created, "focus").0;
         assert_eq!(unsafe { IsIconic(hwnd) }, 0);
-        assert!(act(window.handle, pid, window.created, "close"));
+        assert!(act(window.handle, pid, window.created, "close").0);
         let deadline = Instant::now() + Duration::from_secs(8);
         while fixture.0.try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "the addressed fixture did not close");
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(!act(window.handle, pid, window.created, "focus"));
+        assert!(!act(window.handle, pid, window.created, "focus").0);
     }
 }

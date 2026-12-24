@@ -174,7 +174,7 @@ html[data-fast-navigation] .cinema-card .cinema-poster, html[data-fast-navigatio
     linear-gradient(180deg, color-mix(in srgb, var(--bg) 74%, transparent), transparent 24%),
     linear-gradient(180deg, transparent 38%, color-mix(in srgb, var(--bg) 43%, transparent) 64%, var(--bg) 88%);
 }
-.app.aster-light:has(> .aster-scene > .view.is-active .cinema-hero-backdrop[data-shown]) > .aster-scene > .topbar::before { background: none; }
+.app.aster-light[data-shows~="top-aster-scene-view-is-active-cinema-hero-backdrop-data-shown"][data-shows~="top-aster-scene-view-is-active-cinema-hero-backdrop-data-shown"][data-shows~="top-aster-scene-view-is-active-cinema-hero-backdrop-data-shown"][data-shows~="top-aster-scene-view-is-active-cinema-hero-backdrop-data-shown"][data-shows~="top-aster-scene-view-is-active-cinema-hero-backdrop-data-shown"] > .aster-scene > .topbar::before { background: none; }
 .aster-light .cinema-title-logo { filter: drop-shadow(0 0 .12rem #182036c4) drop-shadow(0 0 .35rem #18203680); }
 .cinema-title-copy { display: grid; min-width: 0; max-width: min(66%, 71rem); gap: clamp(3px, .45rem, 11px); }
 .cinema-title-info h1 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(23px, 3.1rem, 90px); line-height: 1.06; letter-spacing: -.045em; padding-inline-end: .14em; }

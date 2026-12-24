@@ -3,7 +3,7 @@
 //! `defaults` is written once, when Aster installs Eden, and once for copies installed before this
 //! existed (a marker file says it was done). It turns fullscreen on, so the launch window finds the
 //! game's full-screen window, keeps the single window, drops the exit confirmation and the update
-//! check, whose dialog would open over the game. Nothing is rewritten at every launch.
+//! check, whose dialog would open over the game. Existing profiles also get the exit policy on launch.
 //!
 //! `pads` gives player 1 (and the next players, one per pad) the connected controller as a Pro
 //! Controller, with Eden's usual mapping. It reconciles Aster's own assignments before each launch
@@ -15,7 +15,7 @@ const MARKER: &str = ".aster-defaults";
 const DEFAULTS: [(&str, &str, &str); 4] = [
     ("UI", "fullscreen", "true"),
     ("UI", "singleWindowMode", "true"),
-    ("UI", "confirmStop", "0"),
+    ("UI", "confirmStop", "2"),
     ("UI", "check_for_updates", "false"),
 ];
 
@@ -62,13 +62,63 @@ fn value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
 /// pads through XInput, so a pad Aster's SDL sees through raw input or Windows.Gaming.Input is named
 /// as Eden's XInput driver names it. Eden's SDL 2 names a Bluetooth pad with the USB bus: a DualSense
 /// on Bluetooth that Aster's SDL 3 calls 05000000… is 03000000… in Eden (Andrea's own mapping, 16 Dec).
-fn eden_guid(guid: [u8; 16]) -> String {
+/// Eden moved to SDL 3 in 2026: from there on the pad keeps its Bluetooth name.
+fn eden_guid_for(guid: [u8; 16], sdl3: bool) -> String {
     let mut guid = guid;
-    if guid[0] == 0x05 && guid[1] == 0 { guid[0] = 0x03; }
+    if !sdl3 && guid[0] == 0x05 && guid[1] == 0 { guid[0] = 0x03; }
     guid[2] = 0;
     guid[3] = 0;
     if matches!(guid[14], b'r' | b'w') { guid[14] = b'x'; guid[15] = 1; }
     guid.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+fn eden_guid(guid: [u8; 16]) -> String { eden_guid_for(guid, false) }
+
+/// Whether this copy of Eden is built with SDL 3, which names pads and reads their D-pad in its own way.
+/// The answer is in the program itself: this setting's name exists only in SDL 3.
+fn uses_sdl3(folder: &Path) -> bool {
+    crate::emulators::emulator_motion::uses_sdl3(folder, "eden.exe")
+}
+
+/// The D-pad of a pad read through HIDAPI: four buttons in SDL 2, a hat in SDL 3.
+const DPAD: [(&str, &str, &str); 4] = [
+    ("_button_dup", "button:11", "direction:up"), ("_button_ddown", "button:12", "direction:down"),
+    ("_button_dleft", "button:13", "direction:left"), ("_button_dright", "button:14", "direction:right"),
+];
+
+/// Bindings written for the other SDL: same pad, other name, other D-pad. Whoever made them, they would
+/// find no pad any more, so they follow the Eden that is installed now.
+fn follow_sdl(text: &str, connected: &[String], sdl3: bool) -> String {
+    let mut inside = false;
+    let lines = text.lines().map(|line| {
+        if line.starts_with('[') { inside = line.trim() == "[Controls]"; }
+        if !inside || !line.starts_with("player_") { return line.to_owned(); }
+        let Some((key, binding)) = line.split_once('=') else { return line.to_owned() };
+        let mut fields: Vec<String> = binding.trim_matches('"').split(',').map(str::to_owned).collect();
+        if fields[0] != "engine:sdl" && !fields.iter().any(|field| field == "engine:sdl") { return line.to_owned(); }
+        let Some(at) = fields.iter().position(|field| field.strip_prefix("guid:")
+            .is_some_and(|guid| guid.len() == 32 && guid.bytes().all(|byte| byte.is_ascii_hexdigit()))) else { return line.to_owned() };
+        let guid = fields[at]["guid:".len()..].to_ascii_lowercase();
+        if !connected.contains(&guid) {
+            if let Some(same) = connected.iter().find(|other| other[4..] == guid[4..]) { fields[at] = format!("guid:{same}"); }
+        }
+        if guid[28..30] == *"68" {
+            if let Some((_, button, direction)) = DPAD.iter().find(|(name, _, _)| key.ends_with(name)) {
+                if sdl3 {
+                    if let Some(at) = fields.iter().position(|field| field == button) {
+                        fields.splice(at..=at, ["hat:0".to_owned(), (*direction).to_owned()]);
+                    }
+                } else if let Some(at) = fields.iter().position(|field| field == direction) {
+                    fields[at] = (*button).to_owned();
+                    fields.retain(|field| !field.starts_with("hat:"));
+                }
+            }
+        }
+        let next = fields.join(",");
+        if next == binding.trim_matches('"') { line.to_owned() } else { format!("{key}=\"{next}\"") }
+    }).collect::<Vec<_>>();
+    lines.join("\n") + if text.ends_with('\n') { "\n" } else { "" }
 }
 
 fn sdl_device(binding: &str) -> Option<(&str, usize)> {
@@ -136,15 +186,15 @@ fn same_binding(actual: &str, expected: &str) -> bool {
 }
 
 /// The mapping Eden makes when a pad is chosen in its settings, for player `player`.
-fn player_lines(player: usize, guid: &str, port: usize) -> Vec<(String, String)> {
+fn player_lines(player: usize, guid: &str, port: usize, sdl3: bool) -> Vec<(String, String)> {
     let base = format!("engine:sdl,port:{port},guid:{guid}");
     let hidapi = guid.get(28..30) == Some("68");
     // XInput: A B X Y LB RB Back Start LS RS Guide, D-pad on hat 0, triggers on axes 2 and 5.
-    // HIDAPI (PlayStation, Switch): SDL's gamepad order, D-pad on buttons 11-14, triggers on axes 4 and 5.
+    // HIDAPI (PlayStation, Switch): SDL's gamepad order, D-pad on buttons 11-14 (hat 0 in SDL 3), triggers on axes 4 and 5.
     let (a, b, x, y, l, r, minus, plus, ls, rs, home) =
         if hidapi { (1, 0, 3, 2, 9, 10, 4, 6, 7, 8, 5) } else { (1, 0, 3, 2, 4, 5, 6, 7, 8, 9, 10) };
     let button = |index: u32| format!("\"{base},button:{index}\"");
-    let pad = |direction: &str, index: u32| if hidapi { button(index) } else { format!("\"{base},hat:0,direction:{direction}\"") };
+    let pad = |direction: &str, index: u32| if hidapi && !sdl3 { button(index) } else { format!("\"{base},hat:0,direction:{direction}\"") };
     let (zl, zr, rx, ry) = if hidapi { (4, 5, 2, 3) } else { (2, 5, 3, 4) };
     let trigger = |axis: u32| format!("\"{base},axis:{axis},threshold:0.500000,invert:+\"");
     let stick = |x: u32, y: u32| format!("\"{base},axis_x:{x},axis_y:{y},offset_x:0.000000,offset_y:0.000000,invert_x:+,invert_y:+,deadzone:0.150000\"");
@@ -167,9 +217,11 @@ fn player_lines(player: usize, guid: &str, port: usize) -> Vec<(String, String)>
 
 /// Map available devices in connection order at each launch. A mapping made by Aster is identifiable
 /// by its complete set of exact bindings. A changed binding makes the slot user-owned.
-pub(crate) fn pads(text: &str, connected: &[[u8; 16]]) -> Option<String> {
+fn pads_for(original: &str, connected: &[[u8; 16]], sdl3: bool) -> Option<String> {
     if connected.is_empty() { return None; }
-    let guids: Vec<String> = connected.iter().copied().map(eden_guid).collect();
+    let guids: Vec<String> = connected.iter().map(|guid| eden_guid_for(*guid, sdl3)).collect();
+    let original = original.replace("\r\n", "\n");
+    let text = &follow_sdl(&original, &guids, sdl3);
     let mut available: Vec<_> = guids.iter().enumerate().map(|(index, guid)| {
         let port = guids[..index].iter().filter(|other| *other == guid).count();
         (guid.as_str(), port)
@@ -181,7 +233,7 @@ pub(crate) fn pads(text: &str, connected: &[[u8; 16]]) -> Option<String> {
         let connected_key = format!("player_{player}_connected");
         let sdl = sdl_device(binding);
         let owned_by_aster = sdl.is_some_and(|(guid, port)| {
-            player_lines(player, guid, port).iter().all(|(key, expected)| {
+            player_lines(player, guid, port, sdl3).iter().all(|(key, expected)| {
                 key == &connected_key || value(text, "Controls", key).is_some_and(|actual| same_binding(actual, expected))
             })
         });
@@ -197,12 +249,12 @@ pub(crate) fn pads(text: &str, connected: &[[u8; 16]]) -> Option<String> {
             }
         }
     }
-    let mut next = text.replace("\r\n", "\n");
+    let mut next = text.clone();
     let mut devices = available.into_iter();
-    let mut changed = false;
+    let mut changed = *text != original;
     for (player, was_managed, connected_key) in automatic {
         if let Some((guid, port)) = devices.next() {
-            for (key, setting) in player_lines(player, guid, port) {
+            for (key, setting) in player_lines(player, guid, port, sdl3) {
                 if !value(&next, "Controls", &key).is_some_and(|actual| same_binding(actual, &setting)) {
                     set(&mut next, "Controls", &key, &setting);
                     changed = true;
@@ -216,6 +268,9 @@ pub(crate) fn pads(text: &str, connected: &[[u8; 16]]) -> Option<String> {
     }
     changed.then_some(next)
 }
+
+#[cfg(test)]
+fn pads(text: &str, connected: &[[u8; 16]]) -> Option<String> { pads_for(text, connected, false) }
 
 fn read(file: &Path) -> Result<String, String> {
     match fs::read_to_string(file) {
@@ -245,18 +300,26 @@ pub(crate) fn prepare(user: &Path) -> Result<String, String> {
     let file = user.join("config").join("qt-config.ini");
     let current = read(&file)?;
     let connected = crate::guide::connected_pad_guids();
-    let pads = match pads(&current, &connected) {
+    let mut launch_config = current.clone();
+    // Eden's ConfirmStop enum is Always=0, BasedOnGame=1, Never=2.
+    if value(&launch_config, "UI", "confirmStop") != Some("2")
+        || value(&launch_config, "UI", "confirmStop\\default") != Some("false") {
+        set(&mut launch_config, "UI", "confirmStop", "2");
+    }
+    let sdl3 = user.parent().is_some_and(uses_sdl3);
+    let pads = match pads_for(&launch_config, &connected, sdl3) {
         Some(text) => {
-            if !current.is_empty() {
-                let backup = user.join("config").join("qt-config.ini.aster-original");
-                if !backup.exists() { let _ = fs::copy(&file, backup); }
-            }
-            fs::write(&file, text).map_err(|error| error.to_string())?;
-            format!("{} connected pad(s) set as Pro Controller", connected.len().min(8))
+            launch_config = text;
+            format!("{} connected pad(s) set as Pro Controller (SDL {})", connected.len().min(8), if sdl3 { 3 } else { 2 })
         }
         None if connected.is_empty() => "no controller seen by Aster".into(),
         None => "controller assignments unchanged".into(),
     };
+    if launch_config != current {
+        let backup = file.with_extension("ini.aster-original");
+        if !current.is_empty() && !backup.exists() { fs::copy(&file, backup).map_err(|error| error.to_string())?; }
+        crate::emulator_bios::write_emulator_config(&file, file.exists().then_some(current.as_str()), &launch_config, "Eden settings changed during launch")?;
+    }
     Ok(format!("{}{pads}", if wrote_defaults { "fullscreen defaults written; " } else { "" }))
 }
 
@@ -309,12 +372,41 @@ mod tests {
     }
 
     #[test]
+    fn an_eden_built_with_sdl_3_gets_the_pad_under_its_new_name() {
+        const BLUETOOTH: [u8; 16] = [5, 0, 0x9a, 0x21, 0x4c, 5, 0, 0, 0xe6, 0x0c, 0, 0, 0, 0, b'h', 0];
+        const NEW: &str = "050000004c050000e60c000000006800";
+        // What Aster wrote for the Eden with SDL 2, one button changed by hand and one motion bound by Eden.
+        let mut old = pads("", &[BLUETOOTH]).unwrap();
+        set(&mut old, "Controls", "player_0_button_home", "\"engine:keyboard,code:72\"");
+        set(&mut old, "Controls", "player_0_motionright", "\"engine:sdl,motion:0,port:0,guid:030000004c050000e60c000000006800\"");
+        let next = pads_for(&old, &[BLUETOOTH], true).unwrap();
+        let read = |key: &str| value(&next, "Controls", key).unwrap();
+        assert_eq!(read("player_0_button_a"), format!("\"engine:sdl,port:0,guid:{NEW},button:1\""));
+        assert_eq!(read("player_0_button_dup"), format!("\"engine:sdl,port:0,guid:{NEW},hat:0,direction:up\""));
+        assert_eq!(read("player_0_motionright"), format!("\"engine:sdl,motion:0,port:0,guid:{NEW}\""));
+        assert_eq!(read("player_0_button_home"), "\"engine:keyboard,code:72\"");
+        assert_eq!(pads_for(&next, &[BLUETOOTH], true), None);
+        // Written afresh it is the same, and going back to the older Eden brings the old names back.
+        let fresh = pads_for("", &[BLUETOOTH], true).unwrap();
+        assert_eq!(value(&fresh, "Controls", "player_0_button_dleft").unwrap(), format!("\"engine:sdl,port:0,guid:{NEW},hat:0,direction:left\""));
+        let back = pads(&next, &[BLUETOOTH]).unwrap();
+        assert_eq!(value(&back, "Controls", "player_0_button_dup"), value(&old, "Controls", "player_0_button_dup"));
+        assert_eq!(value(&back, "Controls", "player_0_button_a"), value(&old, "Controls", "player_0_button_a"));
+        // On the cable only the D-pad changes; an Xbox pad stays as it is.
+        const CABLE: [u8; 16] = [3, 0, 0x9a, 0x21, 0x4c, 5, 0, 0, 0xe6, 0x0c, 0, 0, 0, 0, b'h', 0];
+        let cable = pads_for(&pads("", &[CABLE]).unwrap(), &[CABLE], true).unwrap();
+        assert_eq!(value(&cable, "Controls", "player_0_button_dup"), Some("\"engine:sdl,port:0,guid:030000004c050000e60c000000006800,hat:0,direction:up\""));
+        let xbox = pads("", &[BITDO]).unwrap();
+        assert_eq!(pads_for(&xbox, &[BITDO], true), None);
+    }
+
+    #[test]
     fn defaults_and_pads_are_written_once() {
         let mut text = "[UI]\nfullscreen\\default=true\nfullscreen=false\n\n[Renderer]\nx=1\n".to_owned();
         for (section, key, value) in DEFAULTS { set(&mut text, section, key, value); }
         assert_eq!(value(&text, "UI", "fullscreen"), Some("true"));
         assert_eq!(value(&text, "UI", "fullscreen\\default"), Some("false"));
-        assert_eq!(value(&text, "UI", "confirmStop"), Some("0"));
+        assert_eq!(value(&text, "UI", "confirmStop"), Some("2"));
         assert_eq!(value(&text, "Renderer", "x"), Some("1"));
 
         let keyboard = "[Controls]\nplayer_0_button_a=\"engine:keyboard,code:67,toggle:0\"\n";

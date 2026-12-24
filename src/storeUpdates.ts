@@ -4,7 +4,7 @@ import { api, isTauri } from "./api";
 import { useStore } from "./store";
 import type { InstallProgress } from "./types";
 
-export type UpdateSource = "steam" | "epic" | "gog" | "xbox" | "battlenet";
+export type UpdateSource = "steam" | "epic" | "gog" | "ubisoft" | "amazon" | "xbox" | "battlenet" | "ea";
 
 export interface StoreUpdate {
   id: string;
@@ -26,6 +26,8 @@ interface SteamUpdate {
 interface ManagedUpdate {
   id: string;
   version: string;
+  /** Battle.net and the EA app: Aster can hand the update to the client and follow it. */
+  actionable?: boolean;
 }
 
 const scanInterval = 45_000;
@@ -42,11 +44,16 @@ export function useStoreUpdates(active = true) {
   const gogEnabled = useStore(s => s.settings?.sources.gog === true);
   const epicInstalled = epicEnabled && games.some(game => game.installed && game.managedInstall && game.source === "epic");
   const gogInstalled = gogEnabled && games.some(game => game.installed && game.managedInstall && game.source === "gog");
+  const ubisoftEnabled = useStore(s => s.settings?.sources.ubisoft === true);
+  const ubisoftInstalled = ubisoftEnabled && games.some(game => game.installed && game.managedInstall && game.source === "ubisoft");
+  const amazonEnabled = useStore(s => s.settings?.sources.amazon === true);
+  const amazonInstalled = amazonEnabled && games.some(game => game.installed && game.managedInstall && game.source === "amazon");
   const paused = useStore(s => Boolean(s.running.length || s.launching));
   // Games installed by the store's own client: Aster only tells where to update them.
   const [launcherUpdates, setLauncherUpdates] = useState<ManagedUpdate[]>([]);
   const battlenetEnabled = useStore(s => s.settings?.sources.battlenet === true);
-  const launcherSources = ([["battlenet", battlenetEnabled], ["gog", gogEnabled], ["epic", epicEnabled]] as const)
+  const eaEnabled = useStore(s => s.settings?.sources.ea === true);
+  const launcherSources = ([["battlenet", battlenetEnabled], ["gog", gogEnabled], ["epic", epicEnabled], ["ea", eaEnabled]] as const)
     .filter(([source, enabled]) => enabled && games.some(game => game.installed && !game.managedInstall && game.source === source))
     .map(([source]) => source).join(",");
 
@@ -70,7 +77,8 @@ export function useStoreUpdates(active = true) {
     };
     const off = api.on("install-progress", payload => {
       const progress = payload as InstallProgress;
-      if (progress.state === "done" && progress.id.startsWith("steam:")) {
+      if (progress.id.startsWith("steam:") && (progress.state === "done" ||
+          (progress.state === "untracked" && progress.updateSource === "steam" && !progress.error))) {
         const appId = progress.id.slice("steam:".length);
         completed.add(appId);
         setSteamUpdates(items => items.filter(item => item.appId !== appId));
@@ -124,8 +132,8 @@ export function useStoreUpdates(active = true) {
   }, [active, xboxEnabled, xboxInstalled, paused]);
 
   useEffect(() => {
-    if (!isTauri || !active || paused || (!epicInstalled && !gogInstalled)) return;
-    const sources = [...(epicInstalled ? ["epic"] : []), ...(gogInstalled ? ["gog"] : [])];
+    if (!isTauri || !active || paused || (!epicInstalled && !gogInstalled && !ubisoftInstalled && !amazonInstalled)) return;
+    const sources = [...(epicInstalled ? ["epic"] : []), ...(gogInstalled ? ["gog"] : []), ...(ubisoftInstalled ? ["ubisoft"] : []), ...(amazonInstalled ? ["amazon"] : [])];
     let disposed = false;
     let scanning = false;
     const completed = new Set<string>();
@@ -144,7 +152,7 @@ export function useStoreUpdates(active = true) {
     };
     const off = api.on("install-progress", payload => {
       const progress = payload as InstallProgress;
-      if (progress.state === "done" && /^(epic|gog):/.test(progress.id)) {
+      if (progress.state === "done" && /^(epic|gog|ubisoft|amazon):/.test(progress.id)) {
         completed.add(progress.id);
         setManagedUpdates(items => items.filter(item => item.id !== progress.id));
       }
@@ -158,7 +166,7 @@ export function useStoreUpdates(active = true) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", scan);
     };
-  }, [active, paused, epicInstalled, gogInstalled]);
+  }, [active, paused, epicInstalled, gogInstalled, ubisoftInstalled, amazonInstalled]);
 
   useEffect(() => {
     if (!isTauri || !active || paused || !launcherSources) return;
@@ -186,11 +194,12 @@ export function useStoreUpdates(active = true) {
     };
   }, [active, paused, launcherSources]);
 
-  const steam = (steamEnabled ? steamUpdates : []).map((update): StoreUpdate => {
+  const steam = (steamEnabled ? steamUpdates : []).flatMap((update): StoreUpdate[] => {
     const id = `steam:${update.appId}`;
     const game = games.find(game => game.id === id && game.installed);
-    return { id, title: game?.name ?? update.title, source: "steam", actionable: Boolean(game && update.actionable), scheduledAt: update.scheduledAt,
-      coverUrl: game?.art.squareCover?.[0] ?? game?.art.cover[0] };
+    if (game?.steamLicenseRevoked) return [];
+    return [{ id, title: game?.name ?? update.title, source: "steam", actionable: Boolean(game && update.actionable), scheduledAt: update.scheduledAt,
+      coverUrl: game?.art.squareCover?.[0] ?? game?.art.cover[0] }];
   });
   const availableXbox = new Set(xboxEnabled ? xboxUpdates : []);
   const xbox = games.filter(game => game.installed && game.source === "xbox" && availableXbox.has(game.id))
@@ -198,21 +207,23 @@ export function useStoreUpdates(active = true) {
       coverUrl: game.art.squareCover?.[0] ?? game.art.cover[0] }));
   const availableManaged = new Map(managedUpdates.map(item => [item.id, item.version]));
   const managed = games.flatMap((game): StoreUpdate[] => {
-    if (game.source !== "epic" && game.source !== "gog") return [];
+    if (game.source !== "epic" && game.source !== "gog" && game.source !== "ubisoft" && game.source !== "amazon") return [];
     const version = availableManaged.get(game.id);
-    const enabled = game.source === "epic" ? epicInstalled : gogInstalled;
+    const enabled = game.source === "epic" ? epicInstalled : game.source === "gog" ? gogInstalled : game.source === "amazon" ? amazonInstalled : ubisoftInstalled;
     return enabled && game.managedInstall && game.installed && version ? [{
       id: game.id, title: game.name, source: game.source, actionable: true, version,
       coverUrl: game.art.squareCover?.[0] ?? game.art.cover[0],
     }] : [];
   });
   const enabledLaunchers = new Set(launcherSources.split(","));
-  const availableLauncher = new Map(launcherUpdates.map(item => [item.id, item.version]));
+  const availableLauncher = new Map(launcherUpdates.map(item => [item.id, item]));
   const launcher = games.flatMap((game): StoreUpdate[] => {
-    const version = availableLauncher.get(game.id);
-    if ((game.source !== "battlenet" && game.source !== "epic" && game.source !== "gog") || !version
+    const found = availableLauncher.get(game.id);
+    const version = found?.version;
+    if ((game.source !== "battlenet" && game.source !== "epic" && game.source !== "gog" && game.source !== "ea") || !version
       || !enabledLaunchers.has(game.source) || game.managedInstall || !game.installed) return [];
-    return [{ id: game.id, title: game.name, source: game.source, actionable: false, version,
+    const handedToClient = game.source === "battlenet" || game.source === "ea";
+    return [{ id: game.id, title: game.name, source: game.source, actionable: handedToClient && found?.actionable === true, version,
       coverUrl: game.art.squareCover?.[0] ?? game.art.cover[0] }];
   });
   return [...steam, ...managed, ...launcher, ...xbox];

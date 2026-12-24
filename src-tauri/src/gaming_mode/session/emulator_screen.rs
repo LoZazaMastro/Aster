@@ -15,12 +15,18 @@ use windows_sys::Win32::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Scale { Auto, Fit, Integer }
+pub(crate) enum Scale { Auto, Fit, Integer, Own }
 
 fn extent(screen: RECT, original: (i32, i32), mode: Scale) -> Option<RECT> {
     let (w, h) = (screen.right.checked_sub(screen.left)?, screen.bottom.checked_sub(screen.top)?);
     let (x, y) = original;
     if w < 1 || h < 1 || x < 1 || y < 1 { return None; }
+    // A game that won't take another size keeps its own picture, without a frame, in the middle of a black screen.
+    if mode == Scale::Own {
+        if x > w || y > h { return extent(screen, original, Scale::Fit); }
+        let (left, top) = (screen.left + (w - x) / 2, screen.top + (h - y) / 2);
+        return Some(RECT { left, top, right: left + x, bottom: top + y });
+    }
     let factor = (w / x).min(h / y);
     // Prefer a whole multiple only if it fills at least 90% of the limiting
     // dimension. Otherwise keep the original proportions and use the screen.
@@ -83,6 +89,12 @@ pub(crate) fn refresh() {
             unsafe { PostMessageW(active.matte as HWND, REFRESH, 0, 0); }
         }
     }
+}
+
+/// The game filled the screen by itself: its window is no longer fitted, and the background behind it ends.
+pub(super) fn release(source: HWND) {
+    let ended = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(source as isize));
+    if let Some(active) = ended { unsafe { PostMessageW(active.matte as HWND, REFRESH, 0, 0); } }
 }
 
 pub(super) fn clear() {
@@ -287,6 +299,9 @@ mod tests {
         assert_eq!(edges(extent(hd, (1920, 1440), Scale::Integer).unwrap()), [160, 0, 1120, 720]);
         assert_eq!(edges(extent(hd, (640, 360), Scale::Integer).unwrap()), edges(hd));
         assert!(extent(hd, (0, 200), Scale::Fit).is_none());
+        // A game with a fixed size keeps it, centred.
+        assert_eq!(edges(extent(tv, (1030, 1035), Scale::Own).unwrap()), [-2435, 512, -1405, 1547]);
+        assert_eq!(edges(extent(hd, (1920, 1440), Scale::Own).unwrap()), [160, 0, 1120, 720]);
         assert!(extent(RECT::default(), (640, 480), Scale::Integer).is_none());
     }
     #[test]

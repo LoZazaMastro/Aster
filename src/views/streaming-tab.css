@@ -163,9 +163,9 @@
 @media (prefers-reduced-motion: no-preference) {
   .cinema-page[data-screen-entry] { animation: cinema-page-enter .28s cubic-bezier(.333, 0, .667, 1) backwards; }
 }
-.view:has(> .cinema-hero-backdrop) { transform: none; }
+.view[data-shows~="top-cinema-hero-backdrop"] { transform: none; }
 @starting-style {
-  .view.is-active:has(> .cinema-hero-backdrop) { transform: none; }
+  .view.is-active[data-shows~="top-cinema-hero-backdrop"] { transform: none; }
 }
 /* Rows arriving from the network fade in where they stay. */
 @keyframes cinema-content-enter { from { opacity: 0; } }

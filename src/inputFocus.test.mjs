@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
+import { HOME_BUTTONS, chordOwnsInput, homeButtonsDown, homeShortcutIndex } from "./homeShortcut.ts";
 import { focusedLevel, horizontalRepeater } from "./rightStick.ts";
 import { runInNewContext } from "node:vm";
 
@@ -18,7 +19,8 @@ function controller() {
   const window = { document, navigator: { getGamepads: () => pads }, requestAnimationFrame() {},
     addEventListener(name, fn) { handlers[name] = fn; } };
   const entry = { repeatPad: { current: () => true }, verticalStick: { current: (value) => stick.push(value) } };
-  const api = runInNewContext(script + "\nbindInputWindow(window); ({ poll, setNativeNavigation, setBackgroundInput })", {
+  const api = runInNewContext(script + "\nbindInputWindow(window); ({ poll, setNativeNavigation, setBackgroundInput, configureHomeShortcut })", {
+    HOME_BUTTONS, chordOwnsInput, homeButtonsDown, homeShortcutIndex,
     window, document, focusedLevel, horizontalRepeater, entries: [entry], leadEntry: () => entry, performance: { now: () => time },
     dispatch: (action, repeat, _, phase) => { events.push([action, repeat, phase]); return entry; },
     console: { error(error) { throw error; } }, padProfile: {}, padOwnership: {}, nativeState: null,
@@ -30,6 +32,7 @@ function controller() {
   return {
     events, stick, focus: (value) => { focus = value; }, blur() { focus = false; handlers.blur(); },
     background: () => api.setBackgroundInput(() => true),
+    shortcut: api.configureHomeShortcut,
     tick(t) { time = t; api.poll(t); },
     sdl(buttons, y = 0) { api.setNativeNavigation(buttons === null ? [] : [{ id: 1, axes: [0,y,0,0,0,0], buttons }]); },
     browser(mask) {
@@ -38,6 +41,26 @@ function controller() {
     },
   };
 }
+
+test("a staggered Home shortcut consumes both buttons, but a single stick click still works", () => {
+  for (const [index, first, second] of [[1,4,6], [2,7,4], [3,8,4], [4,7,6], [5,8,6]]) {
+    const p = controller();
+    p.shortcut(index);
+    p.sdl(0); p.tick(0);
+    p.sdl(1 << first); p.tick(15);
+    p.sdl((1 << first) | (1 << second)); p.tick(35);
+    p.sdl(1 << second); p.tick(65);
+    p.sdl(0); p.tick(80);
+    p.sdl(1 << 5); p.tick(100);
+    p.sdl(0); p.tick(120);
+    assert.deepEqual(p.events, []);
+    if (index > 1) {
+      p.sdl(1 << first); p.tick(150);
+      p.sdl(0); p.tick(175);
+      assert.deepEqual(p.events, [[first === 7 ? "l3" : "r3", false, "press"]]);
+    }
+  }
+});
 
 for (const [action, mask] of [["a", 1], ["b", 2]]) {
   for (const source of ["sdl", "browser"]) {

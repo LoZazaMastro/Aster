@@ -10,9 +10,12 @@ import "./filter-ribbon.css";
  *  the name stays for screen readers only. */
 type Entry<T extends string> = { id: T; label: string; count?: number; icon?: ReactNode; logoOnly?: boolean };
 
+// The last tab rests at the inner edge of the row's padding, never in it: the padding is the room
+// kept for the focus glow, and at the ends of the row it sits right against the L1/R1 hints.
 function naturalScrollEnd(list: HTMLElement, right: number) {
   const last = list.querySelector<HTMLElement>(".filter:not(.is-gone):last-child");
-  return last ? Math.max(0, last.getBoundingClientRect().right - right + list.scrollLeft) : 0;
+  const inner = right - (parseFloat(getComputedStyle(list).paddingInlineEnd) || 0);
+  return last ? Math.max(0, last.getBoundingClientRect().right - inner + list.scrollLeft) : 0;
 }
 
 export type FilterRibbonProps<T extends string> = {
@@ -64,9 +67,14 @@ export function FilterRibbon<T extends string>({ items, value, label, onSelect, 
   useLayoutEffect(() => {
     if (inTopBar && track.current) return observeSectionLabels(track.current);
   }, [contentKey, inTopBar]);
+  // Set when the mouse wheel has moved the row away from where the selection put it.
+  const wheeled = useRef(false);
   const reveal = () => {
     const list = track.current;
     const item = list?.querySelector<HTMLElement>(".is-focused") ?? list?.querySelector<HTMLElement>(".is-active");
+    // A row that follows its selection by layout never scrolls by itself: after the wheel it goes back to its start.
+    if (list && !showAll && !inTopBar && wheeled.current) list.scrollLeft = 0;
+    wheeled.current = false;
     if (!list || !item || !showAll && !inTopBar) return;
     // Child transforms can temporarily increase scrollWidth without moving the layout boxes.
     const viewport = list.getBoundingClientRect();
@@ -137,6 +145,28 @@ export function FilterRibbon<T extends string>({ items, value, label, onSelect, 
     return () => resize.disconnect();
   }, [contentKey, value, showAll, placement]);
   useEffect(reveal, [focused, value, showAll, placement]);
+  // The mouse wheel moves a row that is wider than its place, down towards the end and up towards the
+  // start. A row that fits, or one already at that end, leaves the wheel to the page behind it.
+  useEffect(() => {
+    const list = track.current;
+    if (!list) return;
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey || !event.deltaY) return;
+      const limit = naturalScrollEnd(list, list.getBoundingClientRect().right);
+      if (limit <= 1) return;
+      const step = event.deltaMode === 1 ? event.deltaY * 40 : event.deltaMode === 2 ? event.deltaY * list.clientWidth : event.deltaY;
+      const from = list.scrollLeft;
+      const to = Math.max(0, Math.min(from + step, limit));
+      if (Math.abs(to - from) < .5) return;
+      list.scrollLeft = to;
+      if (Math.abs(list.scrollLeft - from) < .5) return;
+      wheeled.current = true;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    list.addEventListener("wheel", wheel, { passive: false });
+    return () => list.removeEventListener("wheel", wheel);
+  }, []);
 
   const shoulder = (index: 0 | 1) => {
     const button = buttons[index];

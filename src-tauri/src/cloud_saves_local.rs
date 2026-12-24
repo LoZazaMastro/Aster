@@ -98,7 +98,7 @@ impl State {
 }
 
 /// What to do with a game's saves, from what changed on each side since the last sync.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Direction {
     Nothing,
     /// Only the cloud changed: its files replace the local ones (after a backup).
@@ -158,6 +158,32 @@ pub(crate) fn back_up_files(root: &Path, backups: &Path, game: &str, at: i64, fi
         let _ = fs::remove_dir_all(oldest);
     }
     Ok(Some(target))
+}
+
+/// Copies the save the player chose to write over to `<backups>\<game>\<side>-<unix time>`. Unlike
+/// `back_up_files`, Aster never removes these: the player can put them back by hand. Returns where it is.
+pub(crate) fn keep_aside(root: &Path, backups: &Path, game: &str, side: &str, at: i64, files: &[SaveFile]) -> io::Result<Option<PathBuf>> {
+    if files.is_empty() { return Ok(None); }
+    let folder = backups.join(file_name(game));
+    let mut target = folder.join(format!("{side}-{at}"));
+    let mut n = 1;
+    while target.exists() { target = folder.join(format!("{side}-{at}-{n}")); n += 1; }
+    let staging = folder.join(format!(".{side}-{at}.partial"));
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging)?;
+    for file in files {
+        let relative = safe_relative(&file.path).ok_or_else(|| io::Error::other("unsafe save path"))?;
+        let to = staging.join(&relative);
+        if let Some(parent) = to.parent() { fs::create_dir_all(parent)?; }
+        fs::copy(root.join(&relative), &to)?;
+    }
+    fs::rename(&staging, &target)?;
+    Ok(Some(target))
+}
+
+/// Size, newest change and number of a save folder's files, for the player's choice.
+pub(crate) fn summary(files: &[SaveFile]) -> (u64, Option<i64>, usize) {
+    (files.iter().map(|file| file.bytes).sum(), files.iter().map(|file| file.modified).filter(|&time| time > 0).max(), files.len())
 }
 
 /// A game id as a folder name.
@@ -223,6 +249,26 @@ mod tests {
         assert!(!kept.contains(&"1".to_string()) && kept.contains(&"7".to_string()));
         assert_eq!(fs::read(backups.join("epic_Game/7/slots/one.sav")).unwrap(), b"one");
         assert_eq!(fingerprint(&files), fingerprint(&list(&saves).unwrap()));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn copies_kept_for_a_choice_are_never_pruned() {
+        let base = std::env::temp_dir().join(format!("aster-saves-kept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let saves = base.join("saves");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("slot.sav"), b"mine").unwrap();
+        let files = list(&saves).unwrap();
+        let backups = base.join("backups");
+        let first = keep_aside(&saves, &backups, "epic:Game", "local", 9, &files).unwrap().unwrap();
+        let second = keep_aside(&saves, &backups, "epic:Game", "local", 9, &files).unwrap().unwrap();
+        assert_ne!(first, second);
+        for at in 1..=7 { back_up(&saves, &backups, "epic:Game", at).unwrap(); }
+        assert_eq!(fs::read(first.join("slot.sav")).unwrap(), b"mine");
+        assert!(second.join("slot.sav").is_file());
+        let (bytes, _, count) = summary(&files);
+        assert_eq!((bytes, count), (4, 1));
         fs::remove_dir_all(&base).unwrap();
     }
 }

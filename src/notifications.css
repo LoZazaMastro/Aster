@@ -10,19 +10,25 @@
 @property --ph-wipe { syntax: "<number>"; initial-value: 0; inherits: false; }
 @property --ph-rz { syntax: "<number>"; initial-value: 0; inherits: false; }
 @property --m3-x { syntax: "<length>"; initial-value: 0px; inherits: true; }
+/* Match the page zoom used for the same banner and inset in the main window. */
+.aster-notifications { --notice-gap: calc(34px * var(--notice-viewport, 1)); }
+/* Over the open navigation menu (Toasts.tsx): only the browser's own popover box goes away. */
+.aster-notifications:popover-open {
+  inset: auto; width: 0; height: 0; margin: 0; padding: 0; border: 0; overflow: visible; color: inherit; background: none;
+}
 .aster-notifications .toasts {
   position: fixed; inset: auto; gap: 0; align-items: center; pointer-events: none;
 }
-.aster-notifications .toasts[class*="toast-top-"] { top: 34px; }
-.aster-notifications .toasts[class*="toast-bottom-"] { bottom: 34px; flex-direction: column-reverse; }
+.aster-notifications .toasts[class*="toast-top-"] { top: var(--notice-gap); }
+.aster-notifications .toasts[class*="toast-bottom-"] { bottom: var(--notice-gap); flex-direction: column-reverse; }
 /* Leave the setup footer clear of the default notification stack. */
 @media (min-width: 1000px) and (min-height: 640px) {
-  .app.has-setup:has(> .hintbar) > .aster-notifications .toast-bottom-right {
-    bottom: max(34px, 5rem);
+  .app.has-setup[data-shows~="top-hintbar"] > .aster-notifications .toast-bottom-right {
+    bottom: max(var(--notice-gap), 5rem);
   }
 }
-.aster-notifications .toasts[class$="-left"] { left: 34px; align-items: flex-start; }
-.aster-notifications .toasts[class$="-right"] { right: 34px; align-items: flex-end; }
+.aster-notifications .toasts[class$="-left"] { left: var(--notice-gap); align-items: flex-start; }
+.aster-notifications .toasts[class$="-right"] { right: var(--notice-gap); align-items: flex-end; }
 .aster-notifications .toasts[class$="-center"] { left: 50%; transform: translateX(-50%); }
 .aster-notifications .aster-toast {
   /* One icon geometry for every theme: the tile is --art square, the glyph fills
@@ -65,6 +71,9 @@
 .aster-toast[data-compact][data-theme="playstation"] [data-part="copy"] { right: auto; }
 .aster-toast[data-compact][data-theme] [data-part="copy"] { left: var(--cn-pad); width: auto; }
 .aster-toast[data-compact] strong[data-part="title"] { display: flex; overflow: visible; }
+/* The signs share one 24-unit grid, a line as thick as the controller's own; the empty sides of the grid are taken back. */
+.aster-toast .aster-toast-input .shortcut-glyph { flex: none; width: calc(var(--cn-h) * 1.61); height: calc(var(--cn-h) * 1.61); margin: calc(var(--cn-h) * -.3) calc(var(--cn-h) * -.07); }
+.aster-toast .aster-toast-input .shortcut-glyph:first-child:not(:only-child) { margin-inline: calc(var(--cn-h) * -.34); }
 .aster-toast .aster-toast-controller { -webkit-line-clamp: unset; }
 /* Gaming Mode's volume (Andrea, 14 Dec): the same row as the controller notice. The speaker, the level as a bar
    that follows it, the number in figures of one width so nothing moves while it changes. */
@@ -108,7 +117,7 @@
 .aster-toast[data-theme="gog"] [data-part="star3"] { left:370px; top:111px; }
 .aster-toast[data-theme="gog"] [data-part="star4"] { left:580px; top:103px; }
 .aster-toast[data-theme="gog"] [data-part="ring"] { left:27px; top:25px; box-sizing:border-box; width:var(--art); height:var(--art); border-radius:var(--art-r); border:3px solid #c886ff; opacity:0; }
-.aster-toast[data-theme="gog"] [data-part="title"] { clip-path: inset(0 calc(var(--ph-wipe) * 1%) 0 0); }
+.aster-toast[data-theme="gog"] [data-part="title"] { clip-path: inset(-1em calc(var(--ph-wipe) * 1%) -1em 0); }
 .aster-toast [data-part="sweep"] { top:0; left:0; width:56px; height:100%; background:#ffffff15; }
 /* Epic, Android and Playhub keep the tile outside the surface: --art-x is
    the tile's settled left edge (after its motion offset) in the surface's coordinates. */
@@ -140,6 +149,20 @@
 .aster-toast:is([data-theme="epic"],[data-theme="android16"]) small { -webkit-line-clamp: 1; }
 @media(max-width:720px) { .aster-notifications .aster-toast { zoom:.72; } }
 @media(max-width:535px) { .aster-notifications .aster-toast { zoom:.48; } }
+/* Andrea, 19 Dec: banner size 75 % or 50 % (Settings › Notifications). It scales each banner the way the
+   compact and narrow-screen rules above do, multiplied with them; the stacks keep their place on screen. */
+.aster-notifications[data-size] .aster-toast { zoom: calc(var(--notice-viewport, 1) * var(--notice-size) * var(--notice-fit, 1) * var(--notice-narrow, 1)); }
+@media (min-width: 1920px) and (min-height: 1080px) {
+  .aster-notifications:not([data-size]) .aster-toast { zoom: var(--notice-viewport, 1); }
+  .aster-notifications:not([data-size]) .aster-toast[data-compact] { zoom: calc(.364 * var(--notice-viewport, 1)); }
+}
+/* These small notices (a controller, its mouse and keyboard, the volume) keep their one size whatever is chosen for
+   the banners: smaller still, they could not be read (Andrea, 21 Dec). */
+.aster-notifications[data-size] .aster-toast[data-compact] { --notice-fit: .364; --notice-size: 1; }
+.aster-notifications[data-size="75"] { --notice-size: .75; }
+.aster-notifications[data-size="50"] { --notice-size: .5; }
+@media(max-width:720px) { .aster-notifications[data-size] { --notice-narrow: .72; } }
+@media(max-width:535px) { .aster-notifications[data-size] { --notice-narrow: .48; } }
 /* Andrea, 15 Dec: Aster's and GOG's banners are drawn exactly as in the reference he approved
    (Anteprime/notifiche-animazioni): 343 × 96, a 64 px tile, title 21 px and detail 17 px.
    A Discord call keeps its own wider layout. */

@@ -33,20 +33,13 @@ pub(crate) use windows_audio::read;
 #[cfg(windows)]
 mod windows_audio {
     use super::{Format, SpatialAudio};
-    use serde::Deserialize;
-    use sha2::{Digest, Sha256};
-    use std::{
-        fs::{self, File, OpenOptions},
-        io::{Cursor, Read},
-        os::windows::{fs::OpenOptionsExt, process::CommandExt},
-        path::{Path, PathBuf},
-        process::{Child, Command, Stdio},
-        sync::{Arc, LazyLock},
-        time::{Duration, Instant},
-    };
+    use std::{sync::{Arc, LazyLock}, time::Duration};
     use windows::{
         core::HSTRING,
-        Media::{Audio::SpatialAudioDeviceConfiguration, Devices::{AudioDeviceRole, MediaDevice}},
+        Media::{
+            Audio::{SetDefaultSpatialAudioFormatStatus, SpatialAudioDeviceConfiguration},
+            Devices::{AudioDeviceRole, MediaDevice},
+        },
     };
 
     const OFF: &str = "{00000000-0000-0000-0000-000000000000}";
@@ -54,14 +47,11 @@ mod windows_audio {
     const CHANGED: &str = "The audio output or spatial format changed";
     const SET_FAILED: &str = "Windows could not apply the spatial audio format";
     const NOT_ACTIVE: &str = "Windows selected the format but has not activated it";
-    const TOOL_FAILED: &str = "Could not prepare the spatial audio tool";
+    const REFUSED: &str = "Windows did not let Aster change the spatial audio format. Change it in the Windows sound settings";
+    const NO_LICENCE: &str = "This spatial audio format has no valid licence on this PC";
 
-    struct PendingCommand {
-        child: Child,
-        _pinned: File,
-    }
-
-    static SET: LazyLock<Arc<tokio::sync::Mutex<Option<PendingCommand>>>> = LazyLock::new(Default::default);
+    // One change at a time: a second one would read the state the first is still changing.
+    static SET: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Default::default);
 
     // The Windows API probes capabilities by subtype. These are the Windows subtypes
     // used by Playhub, including the additional Dolby and DTS renderers.
@@ -129,128 +119,63 @@ mod windows_audio {
         Ok(current)
     }
 
-    #[derive(Deserialize)]
-    struct Pin {
-        version: String,
-        url: String,
-        size: usize,
-        sha256: String,
-        payload: String,
-        payload_size: usize,
-        payload_sha256: String,
+    /// Asks Windows itself for the format (SpatialAudioDeviceConfiguration), on the output that is
+    /// the default one now. Nothing is downloaded or started for this.
+    fn apply(format: &str) -> Result<(), String> {
+        let subtype = if format == OFF { HSTRING::new() } else { HSTRING::from(format) };
+        let status = MediaDevice::GetDefaultAudioRenderId(AudioDeviceRole::Default)
+            .and_then(|id| SpatialAudioDeviceConfiguration::GetForDeviceId(&id))
+            .and_then(|config| config.SetDefaultSpatialAudioFormatAsync(&subtype))
+            .and_then(|operation| operation.join())
+            .and_then(|result| result.Status())
+            .map_err(|error| {
+                crate::log::warn(&format!("spatial audio: Windows did not take the request, HRESULT {:08X}", error.code().0 as u32));
+                SET_FAILED.to_owned()
+            })?;
+        let refusal = match status {
+            SetDefaultSpatialAudioFormatStatus::Succeeded => return Ok(()),
+            SetDefaultSpatialAudioFormatStatus::AccessDenied => REFUSED,
+            SetDefaultSpatialAudioFormatStatus::LicenseExpired
+                | SetDefaultSpatialAudioFormatStatus::LicenseNotValidForAudioEndpoint => NO_LICENCE,
+            SetDefaultSpatialAudioFormatStatus::NotSupportedOnAudioEndpoint => UNAVAILABLE,
+            _ => SET_FAILED,
+        };
+        crate::log::warn(&format!("spatial audio: Windows answered {} to the format change", status.0));
+        Err(refusal.into())
     }
 
-    fn pin() -> Result<Pin, String> {
-        #[derive(Deserialize)]
-        struct Pins { svcl: Pin }
-        let pins: Pins = serde_json::from_str(include_str!("../external-binaries.json")).map_err(|_| TOOL_FAILED)?;
-        Ok(pins.svcl)
-    }
-
-    fn hash_matches(bytes: &[u8], size: usize, sha: &str) -> bool {
-        bytes.len() == size && format!("{:x}", Sha256::digest(bytes)) == sha
-    }
-
-    fn verified_executable(path: &Path, pin: &Pin) -> Option<File> {
-        if !fs::symlink_metadata(path).ok()?.is_file() { return None; }
-        // Share reads only. Keep the handle until our invocation exits.
-        let mut file = OpenOptions::new().read(true).share_mode(1).open(path).ok()?;
-        let mut bytes = Vec::new();
-        (&mut file).take(pin.payload_size as u64 + 1).read_to_end(&mut bytes).ok()?;
-        hash_matches(&bytes, pin.payload_size, &pin.payload_sha256).then_some(file)
-    }
-
-    fn install(archive: &[u8], dir: &Path, pin: &Pin) -> Result<(), String> {
-        if !hash_matches(archive, pin.size, &pin.sha256) { return Err(TOOL_FAILED.into()); }
-        let mut zip = zip::ZipArchive::new(Cursor::new(archive)).map_err(|_| TOOL_FAILED)?;
-        fs::create_dir_all(dir).map_err(|_| TOOL_FAILED)?;
-        // Cache the official package's files unmodified. Publish the executable last.
-        for name in ["readme.txt", "svcl.chm", pin.payload.as_str()] {
-            let mut entry = zip.by_name(name).map_err(|_| TOOL_FAILED)?;
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).map_err(|_| TOOL_FAILED)?;
-            if name == pin.payload && !hash_matches(&bytes, pin.payload_size, &pin.payload_sha256) {
-                return Err(TOOL_FAILED.into());
+    /// The tool earlier versions downloaded for this is of no use any more.
+    fn drop_old_tool() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let folder = crate::paths::get().tools().join("spatial-audio");
+            if folder.is_dir() && std::fs::remove_dir_all(&folder).is_ok() {
+                crate::log::info("spatial audio: removed the tool downloaded by an earlier version");
             }
-            let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
-            let destination = dir.join(name);
-            let published = fs::write(&tmp, &bytes).and_then(|_| fs::rename(&tmp, &destination));
-            if published.is_err() { let _ = fs::remove_file(&tmp); }
-            published.map_err(|_| TOOL_FAILED)?;
-        }
-        Ok(())
-    }
-
-    async fn prepare() -> Result<(PathBuf, File), String> {
-        let pin = pin()?;
-        let dir = crate::paths::get().tools().join("spatial-audio").join(&pin.version);
-        let path = dir.join(&pin.payload);
-        if let Some(file) = verified_executable(&path, &pin) { return Ok((path, file)); }
-        let client = reqwest::Client::builder().user_agent("Aster/0.1 (game launcher)")
-            .timeout(Duration::from_secs(15)).build().map_err(|_| TOOL_FAILED)?;
-        let mut response = client.get(&pin.url).send().await.and_then(reqwest::Response::error_for_status)
-            .map_err(|_| TOOL_FAILED)?;
-        let mut archive = Vec::with_capacity(pin.size);
-        while let Some(chunk) = response.chunk().await.map_err(|_| TOOL_FAILED)? {
-            if archive.len() + chunk.len() > pin.size { return Err(TOOL_FAILED.into()); }
-            archive.extend_from_slice(&chunk);
-        }
-        tauri::async_runtime::spawn_blocking(move || {
-            install(&archive, &dir, &pin)?;
-            let file = verified_executable(&path, &pin).ok_or(TOOL_FAILED)?;
-            Ok((path, file))
-        }).await.map_err(|_| TOOL_FAILED)?
+        });
     }
 
     pub(super) async fn set(endpoint: String, expected: String, format: String) -> Result<SpatialAudio, String> {
         if !is_render_id(&endpoint) || !is_guid(&expected) || !is_guid(&format) { return Err(UNAVAILABLE.into()); }
-        let mut pending = SET.clone().lock_owned().await;
-        if let Some(command) = pending.as_mut() {
-            if !matches!(command.child.try_wait(), Ok(Some(_))) { return Err(SET_FAILED.into()); }
-            *pending = None;
-        }
-        let initial = {
-            let (endpoint, expected, format) = (endpoint.clone(), expected.clone(), format.clone());
-            tauri::async_runtime::spawn_blocking(move || {
-                crate::audio_devices::with_spatial_output(&endpoint, |current| validate(current, &expected, &format))
-            }).await.map_err(|_| SET_FAILED)??
-        };
-        if confirmed(&initial, &format) { return Ok(initial); }
-
-        let (tool, pinned) = prepare().await?;
+        let _turn = SET.clone().lock_owned().await;
         tauri::async_runtime::spawn_blocking(move || {
-            let mut child = crate::audio_devices::with_spatial_output(&endpoint, |current| {
-                validate(current, &expected, &format)?;
-                Command::new(&tool).current_dir(tool.parent().ok_or(TOOL_FAILED)?)
-                    .args(["/SetSpatial", &endpoint, if format == OFF { "" } else { &format }])
-                    .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-                    .spawn().map_err(|_| SET_FAILED.into())
+            drop_old_tool();
+            let already = crate::audio_devices::with_spatial_output(&endpoint, |current| {
+                let current = validate(current, &expected, &format)?;
+                if confirmed(&current, &format) { return Ok(Some(current)); }
+                apply(&format).map(|_| None)
             })?;
-            let deadline = Instant::now() + Duration::from_secs(4);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(exit)) if exit.success() => break,
-                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
-                    Ok(Some(_)) => return Err(SET_FAILED.into()),
-                    _ => {
-                        let _ = child.kill();
-                        // Keep the process and binary locked if exit could not be established.
-                        if !matches!(child.try_wait(), Ok(Some(_))) {
-                            *pending = Some(PendingCommand { child, _pinned: pinned });
-                        }
-                        return Err(SET_FAILED.into());
-                    }
-                }
-            }
+            if let Some(current) = already { return Ok(current); }
             for attempt in 0..15 {
                 let current = crate::audio_devices::with_spatial_output(&endpoint, Ok)?;
                 if confirmed(&current, &format) {
+                    crate::log::info("spatial audio: format changed");
                     return Ok(current);
                 }
                 if attempt == 14 && current.selected == format { return Err(NOT_ACTIVE.into()); }
                 if attempt < 14 { std::thread::sleep(Duration::from_millis(50)); }
             }
+            crate::log::warn("spatial audio: Windows accepted the change but still reports the old format");
             Err(SET_FAILED.into())
         }).await.map_err(|_| SET_FAILED)?
     }
@@ -287,18 +212,6 @@ mod windows_audio {
             assert!(!confirmed(&observed, sonic));
             observed.active = sonic.into();
             assert!(confirmed(&observed, sonic));
-        }
-
-        #[test]
-        fn tool_is_pinned() {
-            let pin = pin().expect("SVCL pin");
-            assert!(!pin.version.is_empty());
-            assert_eq!(pin.url, "https://www.nirsoft.net/utils/svcl-x64.zip");
-            assert_eq!(pin.payload, "svcl.exe");
-            assert!(pin.size > 0 && pin.payload_size > 0);
-            for hash in [pin.sha256, pin.payload_sha256] {
-                assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
-            }
         }
     }
 }

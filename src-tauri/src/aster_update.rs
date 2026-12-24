@@ -21,6 +21,8 @@ const DOWNLOAD_ERROR: &str = "The update couldn't be downloaded";
 const DAMAGED: &str = "The downloaded update is damaged. Try again";
 const DECLINED: &str = "Windows didn't get permission to install the update";
 const INSTALL_ERROR: &str = "The update couldn't be installed";
+#[cfg(windows)]
+const BLOCKED: &str = "Windows blocked the update. Download it from Aster's page on GitHub";
 const RESTART_ERROR: &str = "Aster couldn't restart. Close it and open it again";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -176,7 +178,8 @@ async fn download(release: &Release, current: &str, progress: impl Fn(f64)) -> R
     file.flush().await.map_err(|_| DOWNLOAD_ERROR.to_owned())?;
     drop(file);
     let digest = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let intact = received == release.size && release.sha256.as_deref().is_none_or(|expected| expected == digest);
+    // A setup GitHub publishes without its SHA-256 is never run: the size alone proves nothing.
+    let intact = received == release.size && release.sha256.as_deref().is_some_and(|expected| expected == digest);
     if !intact {
         crate::log::warn(&format!("aster update: download rejected, {received} of {} bytes, digest match {}",
             release.size, release.sha256.as_deref().map_or("not published".into(), |expected| (expected == digest).to_string())));
@@ -305,11 +308,15 @@ mod native {
             if ShellExecuteExW(&mut info) == 0 {
                 let error = GetLastError();
                 crate::log::warn(&format!("aster update: setup not started, error {error}"));
-                return Err(if error == ERROR_CANCELLED { super::DECLINED } else { super::INSTALL_ERROR }.into());
+                return Err(if error == ERROR_CANCELLED { super::DECLINED }
+                    else if crate::launcher::blocked_by_windows(error as i32) { super::BLOCKED }
+                    else { super::INSTALL_ERROR }.into());
             }
             if info.hProcess.is_null() { return Err(super::INSTALL_ERROR.into()); }
             OwnedHandle::from_raw_handle(info.hProcess)
         };
+        // Permission given: the screen stops asking for it.
+        report(0.0);
         let mut last = -1.0;
         while unsafe { WaitForSingleObject(process.as_raw_handle(), 250) } == WAIT_TIMEOUT {
             if let Some(percent) = std::fs::read_to_string(progress).ok().and_then(|text| text.trim().parse::<f64>().ok()) {

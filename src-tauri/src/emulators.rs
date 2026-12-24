@@ -18,12 +18,14 @@ pub(crate) mod pcsx2_video;
 pub(crate) mod emulator_ini;
 #[path = "eden_game_improvements.rs"]
 pub(crate) mod eden_game_improvements;
+#[path = "eden_exit.rs"]
+mod eden_exit;
 #[path = "duckstation_video.rs"]
 pub(crate) mod duckstation_video;
 #[path = "azahar_video.rs"]
 pub(crate) mod azahar_video;
-#[path = "xemu_video.rs"]
-pub(crate) mod xemu_video;
+#[path = "xbased_setup.rs"]
+pub(crate) mod xbased_setup;
 #[path = "emulation_textures.rs"]
 pub(crate) mod emulation_textures;
 #[path = "emulator_audio.rs"]
@@ -72,7 +74,9 @@ const DETECTABLE: &[Preset] = &[
     Preset { id: "melonds", executables: &["melonds.exe"], systems: &["nds"] },
     Preset { id: "duckstation", executables: &["duckstation-qt-x64-releaseltcg.exe", "duckstation-qt-arm64-releaseltcg.exe", "duckstation-qt-x64.exe", "duckstation-qt.exe", "duckstation.exe", "duckstationarm64.exe"], systems: &["psx", "ps1"] },
     Preset { id: "flycast", executables: &["flycast.exe"], systems: &["dreamcast"] },
-    Preset { id: "xemu", executables: &["xemu.exe"], systems: &["xbox"] },
+    // xemu is no longer looked for (Andrea, 21 Dec): xbased plays the original Xbox. An xemu that is
+    // already installed stays on disk exactly as it is.
+    Preset { id: "xbased", executables: &["xbased.exe"], systems: &["xbox"] },
     Preset { id: "xenia", executables: &["xenia.exe", "xenia_canary.exe"], systems: &["xbox360"] },
     Preset { id: "mame", executables: &["mame.exe", "mame64.exe"], systems: &["mame", "arcade"] },
     Preset { id: "mednafen", executables: &["mednafen.exe"], systems: &["saturn"] },
@@ -383,8 +387,14 @@ fn native_general_value(
         ("ppsspp", "InternalResolution") => profile.psp_render_scale.as_ref().and_then(serde_json::Value::as_u64)
             .filter(|value| *value <= 10).map_or_else(|| scale(480, 272, 10).to_string(), |value| value.to_string()),
         ("azahar", "resolution_factor") => size.map_or(1, |(_, height)| height.div_ceil(480).clamp(1, 18)).to_string(),
-        ("xemu", "surface_scale") => scale(640, 480, 10).to_string(),
-        ("xemu", "aspect_ratio") => (if wide { "16x9" } else { "auto" }).into(),
+        ("xbased", "scale") => xbased_setup::scale(size).to_string(),
+        ("xbased", "video#10000") => u8::from(wide).to_string(),
+        ("xbased", "video#20000") => "1".into(),
+        ("xbased", "video#40000") => "0".into(),
+        ("xbased", "aspect") => "auto".into(),
+        ("xbased", "crt") => (if preference.crt { "2" } else { "0" }).into(),
+        ("xbased", "upscale") => xbased_setup::sharpness(preference.graphics).0.into(),
+        ("xbased", "aniso") => xbased_setup::sharpness(preference.graphics).1.into(),
         ("dolphin", "InternalResolution") => scale(640, 528, 12).to_string(),
         ("dolphin", "AspectRatio") => u8::from(wide).to_string(),
         ("dolphin", "MaxAnisotropy") => profile.dolphin_anisotropy.as_ref().and_then(serde_json::Value::as_i64)
@@ -420,8 +430,13 @@ fn apply_single_window_options(preset: &str, args: &mut Vec<String>) {
             ensure_emulator_flag(args, &["-batch"], "-batch");
             ensure_emulator_flag(args, &["-fullscreen"], "-fullscreen");
         }
-        "ppsspp" | "melonds" | "mupen64plus" => {
+        "ppsspp" | "melonds" => {
             ensure_emulator_flag(args, &["--fullscreen"], "--fullscreen");
+        }
+        "mupen64plus" => {
+            if !args.iter().any(|arg| arg.to_ascii_lowercase().starts_with("video-general[fullscreen]")) {
+                ensure_emulator_flag(args, &["--fullscreen", "--windowed"], "--fullscreen");
+            }
         }
         "mgba" => ensure_emulator_flag(args, &["-f", "--fullscreen"], "-f"),
         "snes9x" => ensure_emulator_flag(args, &["-fullscreen"], "-fullscreen"),
@@ -430,9 +445,54 @@ fn apply_single_window_options(preset: &str, args: &mut Vec<String>) {
             args.retain(|arg| !arg.starts_with("--Preferences.ConfirmExitResetPower="));
             args.insert(0, "--Preferences.ConfirmExitResetPower=false".into());
         }
-        "xemu" => ensure_emulator_flag(args, &["-full-screen"], "-full-screen"),
+        // xbased reads `name=value` options on its command line; the last one wins.
+        // It is only ever shown full screen, whatever an older profile says.
+        "xbased" => {
+            args.retain(|arg| !arg.starts_with("fullscreen=") && arg != "fullscreen");
+            args.insert(0, "fullscreen=1".into());
+        }
         _ => {}
     }
+}
+
+// Rice defaults to a 640x480 output even in fullscreen. Leave non-default
+// sizes and unreadable/ambiguous native settings under the player's control.
+fn mupen_default_output(config: &str) -> bool {
+    let value = |key| emulator_ini::optional_windows_value(config, "Video-General", key);
+    matches!((value("ScreenWidth"), value("ScreenHeight")),
+        (Some(None), Some(None)) | (Some(Some("640")), Some(Some("480"))))
+}
+
+fn mupen_output_size(app: &AppHandle, args: &[String]) -> Option<(u32, u32)> {
+    let dir = match args.iter().rposition(|arg| arg == "--configdir") {
+        Some(index) => PathBuf::from(args.get(index + 1)?),
+        None => app.path().config_dir().ok()?.join("Mupen64Plus"),
+    };
+    if !dir.is_absolute() { return None; }
+    let file = dir.join("mupen64plus.cfg");
+    if file.try_exists().ok()? {
+        if !rom_discovery::plain_path(&file) || !file.is_file() { return None; }
+        let config = crate::emulator_bios::read_firmware_config(&file, "Mupen64Plus").ok()??;
+        if !mupen_default_output(&config) { return None; }
+    }
+    crate::display_modes::launch_resolution(app)
+}
+
+fn configure_mupen_launch(args: &mut Vec<String>, extra: Vec<String>, output: impl FnOnce(&[String]) -> Option<(u32, u32)>) {
+    // The console UI only recognizes a ROM in the last argument.
+    let end = args.len() - 1;
+    args.splice(end..end, extra);
+    let options = &args[..args.len() - 1];
+    if options.iter().any(|arg| {
+        let name = arg.split('=').next().unwrap_or_default();
+        matches!(name, "--windowed" | "--resolution") ||
+            ["Video-General[ScreenWidth]", "Video-General[ScreenHeight]", "Video-General[Fullscreen]"]
+                .iter().any(|key| name.trim().eq_ignore_ascii_case(key))
+    }) { return; }
+    let Some((width, height)) = output(options) else { return };
+    if width == 0 || height == 0 { return; }
+    ensure_emulator_flag(args, &["--nosaveoptions"], "--nosaveoptions");
+    args.splice(0..0, ["--resolution".into(), format!("{width}x{height}")]);
 }
 
 fn apply_dolphin_graphics(
@@ -718,16 +778,32 @@ fn mame_default_game(template: &[String], rom: &Path, platform: Option<&str>) ->
         })
 }
 
-fn apply_mame_fullscreen(args: &mut Vec<String>, root: Option<&Path>, present: bool) {
+fn apply_mame_fullscreen(args: &mut Vec<String>, root: Option<&Path>, ini_dir: Option<&Path>, present: bool) {
     let bgfx = root.is_some_and(|root| mame_bgfx_allowed(args, root));
+    // Point 316: an option set in the user's INIs stays theirs, because MAME lets the command line win.
+    // Unknown when the launch names its own INI path, or when an INI can't be read.
+    let custom = args.iter().any(|arg| matches!(arg.as_str(), "-inipath" | "-readconfig" | "-rc" | "-noreadconfig" | "-norc"));
+    let user = ini_dir.filter(|_| !custom).and_then(|dir| mame_ini_options(dir, false));
+    let bgfx = bgfx && !user.as_ref().is_some_and(mame_layout_conflict);
     if bgfx && present {
         // Keep the machine first for launch_curtain::mame_shortname. Aster sizes the
         // verified renderer without MAME minimizing its native fullscreen on blur.
-        args.extend(["-window", "-maximize", "-noswitchres", "-video", "bgfx",
-            "-bgfx_backend", "d3d11", "-nowriteconfig"].map(str::to_owned));
+        // Skip the machine description only. Keep MAME warnings and the selected aspect preference.
+        // Point 320: each flag stays off when the user's INIs set its option, so their value is used.
+        let options = user.unwrap_or_default();
+        let flags: [&[&str]; 7] = [&["-window"], &["-maximize"], &["-noswitchres"], &["-skip_gameinfo"], &["-video", "bgfx"],
+            &["-bgfx_backend", "d3d11"], &["-nowriteconfig"]];
+        for flag in flags {
+            if mame_keep_flag(flag[0], &options) { args.extend(flag.iter().map(|arg| arg.to_string())); }
+        }
     } else {
-        if bgfx { args.splice(0..0, MAME_BGFX_FULLSCREEN_ARGS.map(str::to_owned)); }
-        args.push("-nowindow".into());
+        // launch_curtain::mame_shortname accepts only this exact prefix, and its -nowindow
+        // would override a user's window setting. It goes in whole or not at all.
+        let owned = user.as_ref().is_some_and(|options| ["window", "switchres", "video", "bgfx_backend", "writeconfig"]
+            .iter().any(|option| options.contains_key(option)));
+        if bgfx && !owned { args.splice(0..0, MAME_BGFX_FULLSCREEN_ARGS.map(str::to_owned)); }
+        if !user.as_ref().is_some_and(|options| options.contains_key("window")) { args.push("-nowindow".into()); }
+        if present && user.is_some_and(|options| !options.contains_key("skip_gameinfo")) { args.push("-skip_gameinfo".into()); }
     }
     args.push("-noconfirm_quit".into());
 }
@@ -739,17 +815,170 @@ fn mame_bgfx_allowed(args: &[String], root: &Path) -> bool {
         return false;
     }
 
+    mame_stock_layout(root, true)
+}
+
+fn mame_stock_layout(root: &Path, managed: bool) -> bool {
     // The distributed presets are under ini/presets. A user's root, parent,
     // driver and source INIs can set video options and retain native priority.
-    let has_native_profiles = ["", "source", "ini", "ini/source"].iter().any(|folder| {
-        match fs::read_dir(root.join(folder)) {
-            Ok(mut files) => files.any(|file| file.map_or(true, |file| {
-                file.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
-            })),
-            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    // Point 316: only display options do. An INI with `keyboardprovider win32` alone keeps Aster's layout.
+    // Point 320: and only display values Aster's window can't follow; `window 1` or `keepaspect 0` keep it.
+    mame_ini_options(root, managed).is_some_and(|options| !mame_layout_conflict(&options))
+}
+
+// Values the INIs give each option Aster reads, under its first MAME name. Any file may set them,
+// because Aster doesn't know the machine's source file, parent or screen type.
+type MameIni = std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>>;
+
+// Names and aliases from emuopts.cpp, osdobj_common.cpp and winopts.cpp in MAME 0.289. MAME matches
+// them case-sensitively. A boolean also answers to "no" + name, but an INI line keeps its value either way.
+const MAME_OPTIONS: [(&str, &str, bool); 33] = [
+    ("window", "window", true), ("w", "window", true), ("maximize", "maximize", true), ("max", "maximize", true),
+    ("switchres", "switchres", true), ("skip_gameinfo", "skip_gameinfo", true),
+    ("keepaspect", "keepaspect", true), ("ka", "keepaspect", true), ("writeconfig", "writeconfig", true),
+    ("wc", "writeconfig", true), ("readconfig", "readconfig", true), ("rc", "readconfig", true),
+    ("video", "video", false), ("bgfx_backend", "bgfx_backend", false), ("bgfx_path", "bgfx_path", false),
+    ("numscreens", "numscreens", false), ("attach_window", "attach_window", false), ("inipath", "inipath", false),
+    ("screen", "screen", false), ("screen0", "screen0", false), ("screen1", "screen1", false),
+    ("screen2", "screen2", false), ("screen3", "screen3", false),
+    ("resolution", "resolution", false), ("r", "resolution", false), ("resolution0", "resolution0", false),
+    ("r0", "resolution0", false), ("resolution1", "resolution1", false), ("r1", "resolution1", false),
+    ("resolution2", "resolution2", false), ("r2", "resolution2", false), ("resolution3", "resolution3", false),
+    ("r3", "resolution3", false),
+];
+
+// Defaults from the same MAME 0.289 tables. Andrea, 21 Dec: a full mame.ini from `mame -createconfig`
+// writes every option at its default, so a value equal to the default counts as not chosen and
+// Aster applies its own flags. A person who typed the default by hand gets the same result as MAME's.
+fn mame_default(option: &str) -> Option<&'static str> {
+    Some(match option {
+        "window" | "switchres" | "skip_gameinfo" | "writeconfig" => "0",
+        "maximize" | "keepaspect" | "readconfig" | "numscreens" => "1",
+        "video" | "bgfx_backend" => "auto",
+        "bgfx_path" => "bgfx",
+        "attach_window" => "",
+        "inipath" => ".;ini;ini/presets",
+        _ if option.starts_with("screen") || option.starts_with("resolution") => "auto",
+        _ => return None,
+    })
+}
+
+fn mame_option(name: &str) -> Option<(&'static str, bool)> {
+    let find = |name: &str| MAME_OPTIONS.iter().find(|(alias, ..)| *alias == name).map(|&(_, option, boolean)| (option, boolean));
+    find(name).or_else(|| name.strip_prefix("no").and_then(find).filter(|&(_, boolean)| boolean))
+}
+
+// entry::validate: `istream >> int` must read 0 or 1, or MAME leaves the option as it was.
+fn mame_boolean(value: &str) -> Option<&'static str> {
+    let (negative, digits) = match value.strip_prefix(['+', '-']) {
+        Some(rest) => (value.starts_with('-'), rest),
+        None => (false, value),
+    };
+    let end = digits.find(|ch: char| !ch.is_ascii_digit()).unwrap_or(digits.len());
+    match digits[..end].trim_start_matches('0') {
+        _ if end == 0 => None,
+        "" => Some("0"),
+        "1" if !negative => Some("1"),
+        _ => None,
+    }
+}
+
+// core_text_file::getc reads UTF-8 and UTF-16 byte order marks. UTF-32 counts as unreadable.
+fn mame_ini_text(bytes: &[u8]) -> Option<String> {
+    let utf16 = |rest: &[u8], big: bool| String::from_utf16_lossy(&rest.chunks_exact(2)
+        .map(|pair| if big { u16::from_be_bytes([pair[0], pair[1]]) } else { u16::from_le_bytes([pair[0], pair[1]]) })
+        .collect::<Vec<_>>());
+    match bytes {
+        [0, 0, 0xfe, 0xff, ..] | [0xff, 0xfe, 0, 0, ..] => None,
+        [0xfe, 0xff, rest @ ..] => Some(utf16(rest, true)),
+        [0xff, 0xfe, rest @ ..] => Some(utf16(rest, false)),
+        [0xef, 0xbb, 0xbf, rest @ ..] => Some(String::from_utf8_lossy(rest).into_owned()),
+        _ => Some(String::from_utf8_lossy(bytes).into_owned()),
+    }
+}
+
+// core_options::parse_ini_file: CR or LF ends a line, a name needs a value after it,
+// `#` outside quotes starts a comment, and the value loses its spaces and one pair of quotes.
+fn mame_ini_lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let space = |ch: char| matches!(ch, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r');
+    text.split(['\r', '\n']).filter_map(move |line| {
+        let line = line.trim_start_matches(space);
+        if line.starts_with('#') { return None; }
+        let (name, data) = line.split_once(space)?;
+        let mut quoted = false;
+        let end = data.char_indices().find(|&(_, ch)| {
+            if ch == '"' { quoted = !quoted; }
+            ch == '#' && !quoted
+        }).map_or(data.len(), |(index, _)| index);
+        let value = data[..end].trim_matches(space);
+        Some((name, value.strip_prefix('"').and_then(|inner| inner.strip_suffix('"')).unwrap_or(value)))
+    })
+}
+
+// Point 320: values Aster's borderless window can't follow. MAME then keeps the user's layout, as in 316.
+// A value equal to MAME's default behaves as no line at all.
+fn mame_layout_conflict(options: &MameIni) -> bool {
+    let other = |option: &str, safe: &[&str]| options.get(option)
+        .is_some_and(|values| values.iter().any(|value| !safe.contains(&value.as_str())));
+    other("window", &["1"]) || other("maximize", &["1"]) || other("video", &["bgfx"])
+        || other("bgfx_backend", &["d3d11", "dx11"]) || other("numscreens", &["1"]) || other("readconfig", &["1"])
+        || other("inipath", &[".;ini;ini/presets"]) || other("bgfx_path", &["bgfx"]) || other("attach_window", &[""])
+        || options.keys().any(|option| (option.starts_with("screen") || option.starts_with("resolution")) && other(option, &["auto"]))
+}
+
+// Option values set by the INIs MAME reads from its folder. None when one can't be read.
+fn mame_ini_options(root: &Path, managed: bool) -> Option<MameIni> {
+    let mut options = MameIni::new();
+    for folder in ["", "source", "ini", "ini/source"] {
+        let files = match fs::read_dir(root.join(folder)) {
+            Ok(files) => files,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        for file in files {
+            let file = file.ok()?;
+            let path = file.path();
+            if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ini"))
+                || managed && folder.is_empty() && file.file_name().eq_ignore_ascii_case("mame.ini")
+                    && native_settings::mame_preferences_only(&path) { continue; }
+            for (name, value) in mame_ini_lines(&mame_ini_text(&fs::read(&path).ok()?)?) {
+                let Some((option, boolean)) = mame_option(name) else { continue; };
+                let Some(value) = (if boolean { mame_boolean(value).map(str::to_owned) } else { Some(value.to_owned()) }) else { continue; };
+                if mame_default(option) == Some(value.as_str()) { continue; }
+                options.entry(option).or_default().insert(value);
+            }
         }
-    });
-    !has_native_profiles
+    }
+    Some(options)
+}
+
+// A flag Aster adds stays off when the user's INIs set that option under any of its names.
+// -noconfirm_quit isn't in MAME_OPTIONS, so Aster keeps passing it.
+fn mame_keep_flag(flag: &str, options: &MameIni) -> bool {
+    flag.strip_prefix('-').and_then(mame_option).map_or(true, |(option, _)| !options.contains_key(option))
+}
+
+// Windows MAME minimizes fullscreen windows on WA_INACTIVE, including when
+// opening the dashboard. For a stock Arcade launch, leave the external video
+// and joystick providers alone and let Aster fit the verified renderer.
+fn mame_external_window(binary: &Path, args: &[String], present: bool) -> Option<Vec<&'static str>> {
+    let root = binary.parent()?;
+    if !present || !binary.is_absolute() || !binary.file_name().is_some_and(|s| s.eq_ignore_ascii_case("mame.exe"))
+        || rom_discovery::network_rom_path(binary) || !rom_discovery::plain_path(root)
+        || !rom_discovery::plain_path(binary) || !binary.is_file() {
+        return None;
+    }
+    // mame_default_game already checked the exact template, ROM and platform.
+    // Only Aster's optional language pair may have been appended since then.
+    let [_, flag, paths, tail @ ..] = args else { return None; };
+    if flag != "-rompath" || !paths.ends_with(";roms") || paths.matches(';').count() != 1
+        || !(tail.is_empty() || matches!(tail, [opt, lang] if opt == "-language" && !lang.is_empty() && !lang.starts_with('-')))
+        || !root.join("bgfx/chains/default.json").is_file() || !mame_stock_layout(root, false) {
+        return None;
+    }
+    let options = mame_ini_options(root, false)?;
+    Some(["-window", "-maximize", "-noswitchres", "-keepaspect", "-skip_gameinfo", "-nowriteconfig", "-noconfirm_quit"]
+        .into_iter().filter(|flag| mame_keep_flag(flag, &options)).collect())
 }
 
 fn flycast_render_height(preference: GraphicsPreference, monitor: Option<(u32, u32)>) -> u32 {
@@ -1246,6 +1475,7 @@ fn scan(root: &str, profile: &Profile, require_executable: bool) -> Result<Scan,
     let mut roms = Vec::new();
     let mut titles = HashMap::new();
     let mut truncated = false;
+    let mut add_on_folders = 0;
     'walk: while let Some(dir) = todo.pop() {
         if profile.kind == "files" && titles.len() < MAX_ENTRIES {
             import_titles(&dir, &root, &mut titles);
@@ -1264,15 +1494,17 @@ fn scan(root: &str, profile: &Profile, require_executable: bool) -> Result<Scan,
             if !plain_child(&entry) { continue; }
             let path = entry.path();
             if path.is_dir() {
-                if switch.is_none() || !rom_discovery::skipped_folder(&path, switch) { todo.push(path); }
+                if rom_discovery::add_on_folder(&path) { add_on_folders += 1; }
+                else if switch.is_none() || !rom_discovery::skipped_folder(&path, switch) { todo.push(path); }
             } else if profile.kind == "rpcs3" && extension(&path) == "iso" {
                 if let Some(rom) = contained(&path, &root).and_then(|path| rom_discovery::ps3_iso(&path)) {
                     roms.push(rom);
                 }
             } else if profile.kind == "files" && (extensions.contains(&extension(&path))
-                || (gba_archives && extension(&path) == "zip"))
+                || (gba_archives && matches!(extension(&path).as_str(), "zip" | "7z")))
             {
                 let Some(resolved) = contained(&path, &root) else { continue };
+                if profile_system_archive(profile, &resolved) { continue; }
                 let Some(name) = profile_rom_title(profile, &extensions, &resolved) else { continue; };
                 roms.push(Rom { path: crate::library::real_path(&resolved.to_string_lossy()), name });
             }
@@ -1284,6 +1516,10 @@ fn scan(root: &str, profile: &Profile, require_executable: bool) -> Result<Scan,
                 rom.name = title.clone();
             }
         }
+    }
+    if add_on_folders > 0 {
+        crate::log::emulation("INFO", "import", "scan",
+            format_args!("profile={} update_dlc_folders={add_on_folders} left out", profile.preset));
     }
     let missing_parts = consolidate_discs(&mut roms, &root);
     // The disc numbers are read from the full names above; what is shown is the game's name.
@@ -1306,7 +1542,12 @@ fn import_key(path: &str, profile: &str) -> String {
 #[tauri::command]
 pub async fn emulator_install(app: AppHandle, preset: String, portable_only: Option<bool>) -> Result<(), String> {
     if let Some(package) = crate::emulator_portable::package(&preset) {
-        return crate::emulator_portable::install(app, package).await;
+        let installed = crate::emulator_portable::install(app.clone(), package).await;
+        // A new PCSX2 gets the newest Widescreen Patches right away.
+        if installed.is_ok() && preset == "pcsx2" {
+            crate::widescreen_patches::refresh_in_background_after(app, std::time::Duration::ZERO);
+        }
+        return installed;
     }
     if portable_only == Some(true) { return Err("Use the official emulator download".into()); }
     #[cfg(windows)]
@@ -1400,6 +1641,21 @@ pub(crate) fn game_emulation_platform(game: &CustomGame, settings: &Settings) ->
     })
 }
 
+/// Whether a saved record is the game's: one of its own console, or the record of another console the
+/// player picked for it (a port of an older game on a newer console's emulator). That choice names the
+/// console the game had then, so it stops counting once the game is moved to another one.
+pub(crate) fn catalog_record_applies(
+    settings: &Settings, game: &CustomGame, platform: Option<&str>, entry: &crate::store::EmulationCatalogMatch,
+) -> bool {
+    let Some(platform) = platform else { return false; };
+    if platform == entry.console { return true; }
+    let text = |value: &serde_json::Value, field| value.get(field).and_then(serde_json::Value::as_str).map(str::to_owned);
+    game.rom_path.as_deref().and_then(|path| reviewed_rom_value(settings, path, "associations")).is_some_and(|saved| {
+        text(saved, "chosenFor").as_deref() == Some(platform) && text(saved, "platform").as_deref() == Some(entry.console.as_str())
+            && saved.get("databaseId").and_then(serde_json::Value::as_u64) == Some(entry.id)
+    })
+}
+
 async fn exact_reviewed_catalog(
     ids: HashSet<crate::emulation_metadata::CatalogId>, offline: bool,
 ) -> Option<HashMap<crate::emulation_metadata::CatalogId, crate::emulation_metadata::ReviewMetadata>> {
@@ -1411,13 +1667,17 @@ async fn exact_reviewed_catalog(
 }
 
 fn catalog_match(console: &str, info: &crate::emulation_metadata::ReviewMetadata) -> crate::store::EmulationCatalogMatch {
-    crate::store::EmulationCatalogMatch { id: info.database_id, console: console.to_owned(), title: info.title.clone(), year: info.year }
+    crate::store::EmulationCatalogMatch { id: info.database_id, console: console.to_owned(), title: info.lookup_title().to_owned(), year: info.year }
 }
 
 #[tauri::command]
 pub(crate) async fn emulation_set_game_association(
-    app: AppHandle, id: String, database_id: Option<u64>,
+    app: AppHandle, id: String, database_id: Option<u64>, platform: Option<String>,
 ) -> Result<Vec<Game>, String> {
+    // The console to look the record up in, when the player picked another one than the game's own.
+    let chosen = platform.as_deref().filter(|id| !id.is_empty())
+        .map(|id| crate::emulation_catalog::console_by_id(id).map(|entry| entry.id).ok_or("Unknown emulation console"))
+        .transpose()?;
     let source_id = id.strip_prefix("custom:").ok_or("Game not found")?;
     let state = app.state::<AppState>();
     let (path, configured) = {
@@ -1426,21 +1686,30 @@ pub(crate) async fn emulation_set_game_association(
         (game.rom_path.clone().ok_or("Game not found")?, game_emulation_platform(game, &user.settings))
     };
     let inspect_path = path.clone();
-    let console = tauri::async_runtime::spawn_blocking(move || {
+    let (console, region) = tauri::async_runtime::spawn_blocking(move || {
         let read = rom_discovery::inspect_file(&inspect_path, None).ok();
-        read.as_ref().and_then(|item| item.metadata_identity().map(|(console, _)| console))
+        let region = |item: &rom_discovery::RomFileInspection| item.region().map(str::to_owned);
+        read.as_ref().and_then(|item| item.metadata_identity().map(|(console, _)| (console, region(item))))
             .or_else(|| {
                 let configured = configured?;
                 rom_discovery::inspect_file(&inspect_path, Some(configured)).ok()
-                    .and_then(|item| item.validated_console())
+                    .and_then(|item| item.validated_console().map(|console| (console, region(&item))))
             })
     }).await.map_err(|_| "Could not read the selected ROM")?.ok_or("Choose a supported console")?;
-    let catalog = if let Some(database_id) = database_id {
+    // Only the search moves to the other console: the game keeps its own, and with it its emulator.
+    let own = configured.unwrap_or(console);
+    let console = chosen.unwrap_or(console);
+    let (catalog, prepared) = if let Some(database_id) = database_id {
         let key = (console, database_id);
-        let found = exact_reviewed_catalog(HashSet::from([key]), crate::isolated_data_dir().is_some()).await;
-        let catalog = found.as_ref().and_then(|found| found.get(&key)).ok_or("Game not found on this console")?;
-        Some(catalog_match(console, catalog))
-    } else { None };
+        let mut found = exact_reviewed_catalog(HashSet::from([key]), crate::isolated_data_dir().is_some()).await;
+        let record = found.as_mut().and_then(|found| found.remove(&key)).ok_or("Game not found on this console")?;
+        let catalog = catalog_match(console, &record);
+        // Point 199: the new record's original box, prepared as the scan prepares it. Clearing the old art
+        // alone left the cover to SteamGridDB's portrait grid, and nothing fetched the box afterwards.
+        let info = crate::emulation_review_artwork::prepared_record(&app, record, console, region.as_deref()).await;
+        let art = crate::emulation_review_artwork::prepared_art(&info.covers, &info.square_covers, &info.backgrounds, &info.logos);
+        (Some(catalog), Some(art))
+    } else { (None, None) };
     {
         let mut cache = state.cache.lock().unwrap();
         let mut user = state.user.lock().unwrap();
@@ -1459,10 +1728,14 @@ pub(crate) async fn emulation_set_game_association(
         if !previous.is_object() { *previous = serde_json::json!({}); }
         let associations = previous.as_object_mut().unwrap();
         if let Some(entry) = &catalog {
-            associations.insert(path_key.clone(), serde_json::json!({"platform":entry.console,"databaseId":entry.id}));
+            let mut saved = serde_json::json!({"platform":entry.console,"databaseId":entry.id});
+            if entry.console != own { saved["chosenFor"] = own.into(); }
+            associations.insert(path_key.clone(), saved);
         } else if associations.remove(&path_key).is_some() {
-            if let Some(review) = preferences.get_mut("reviewCatalog").and_then(serde_json::Value::as_object_mut) {
-                review.remove(&path_key);
+            for field in ["reviewCatalog", "verifiedTitles"] {
+                if let Some(review) = preferences.get_mut(field).and_then(serde_json::Value::as_object_mut) {
+                    review.remove(&path_key);
+                }
             }
         }
         let meta = user.meta.entry(id.clone()).or_default();
@@ -1473,15 +1746,31 @@ pub(crate) async fn emulation_set_game_association(
             if let Some(meta) = previous_meta { user.meta.insert(id.clone(), meta); } else { user.meta.remove(&id); }
             return Err(error);
         }
-        cache.art.remove(&id);
-        cache.covers.remove(&id);
-        cache.local_meta.remove(&id);
-        cache.linked_cover_sources.remove(&id);
-        cache.linked_cover_associations.remove(&id);
+        clear_rom_cache(&mut cache, &id);
+        if let Some(art) = prepared.filter(|art| !art.is_empty()) {
+            let mut resolved = crate::store::ResolvedArt::default();
+            resolved.art = art;
+            resolved.at = now();
+            resolved.emulation_checked = true;
+            resolved.aliases = true;
+            cache.art.insert(id.clone(), resolved);
+        }
         state.save_cache(&cache);
+    }
+    match database_id {
+        Some(record) => crate::log::info(&format!("emulation: {id} ({own}) associated with record {record} of {console}")),
+        None => crate::log::info(&format!("emulation: {id} ({own}) back to its automatic match")),
     }
     crate::cover_cache::schedule_import_art(app.clone(), vec![id]);
     Ok(crate::snapshot(&state))
+}
+
+fn clear_rom_cache(cache: &mut crate::store::Cache, id: &str) {
+    cache.art.remove(id);
+    cache.covers.remove(id);
+    cache.local_meta.remove(id);
+    cache.linked_cover_sources.remove(id);
+    cache.linked_cover_associations.remove(id);
 }
 
 pub(crate) fn reviewed_emulation_name<'a>(settings: &'a Settings, rom: &str) -> Option<&'a str> {
@@ -1719,7 +2008,7 @@ async fn import_roms(app: &AppHandle, root: String, profile: Profile, paths: Vec
             let key = emulation_path_key(game.rom_path.as_deref()?);
             let (catalog, artwork) = if let Some(refresh) = &refresh {
                 let info = refresh.prepared.get(&key)?;
-                let catalog = crate::store::EmulationCatalogMatch { id: info.database_id, console: refresh.platform.to_owned(), title: info.title.clone(), year: info.year };
+                let catalog = crate::store::EmulationCatalogMatch { id: info.database_id, console: refresh.platform.to_owned(), title: info.lookup_title().to_owned(), year: info.year };
                 (catalog, PreparedArtwork { covers: info.covers.clone(), square_covers: info.square_covers.clone(), backgrounds: info.backgrounds.clone(), logos: info.logos.clone() })
             } else {
                 let catalog = reviewed_rom_entry(&user.settings, &key)?;
@@ -1749,7 +2038,7 @@ async fn import_roms(app: &AppHandle, root: String, profile: Profile, paths: Vec
         let known_roms = user.custom.iter().enumerate().filter_map(|(index, entry)| {
             let rom = entry.rom_path.as_deref()?;
             (entry.emulator_profile.as_deref() == Some(profile_id.as_str()) || entry.id == import_key(rom, &profile_id))
-                .then_some((rom.to_lowercase(), index))
+                .then_some((emulation_path_key(rom), index))
         }).collect::<HashMap<_, _>>();
         for mut custom in proposed {
             let Some(rom) = custom.rom_path.clone() else { continue; };
@@ -1791,32 +2080,47 @@ async fn import_roms(app: &AppHandle, root: String, profile: Profile, paths: Vec
                 });
             let official_title = catalog.as_ref().map(|entry| entry.title.as_str());
             if let Some(title) = reviewed_title.as_deref().or(official_title) { custom.name = title.to_owned(); }
-            let existing = known.get(&custom.id).copied().or_else(|| {
-                known_roms.get(&custom.rom_path.as_ref()?.to_lowercase()).copied()
-            });
+            let existing = known.get(&custom.id).or_else(|| known_roms.get(&key)).copied();
             if new_only && existing.is_some() { continue; }
             if let Some(index) = existing {
                 let previous = &user.custom[index];
-                if previous.rom_path != custom.rom_path || previous.emulator_profile.as_deref().is_some_and(|id| id != profile_id) {
+                if !previous.rom_path.as_deref().is_some_and(|path| emulation_path_key(path) == key)
+                    || previous.emulator_profile.as_deref().is_some_and(|id| id != profile_id) {
                     continue;
                 }
-                if reviewed_title.is_none() && official_title.is_none() { custom.name = previous.name.clone(); }
                 custom.id = previous.id.clone();
+                if reviewed_title.is_none() && official_title.is_none() {
+                    let has_catalog = user.meta.get(&format!("custom:{}", custom.id))
+                        .is_some_and(|meta| meta.emulation_catalog.is_some() || meta.association.is_some());
+                    let verified = (current.is_none() && !has_catalog).then(|| {
+                        let title = reviewed_rom_title(&user.settings, &key, "verifiedTitles")?;
+                        let record = reviewed_rom_entry(&user.settings, &key);
+                        record.is_none_or(|entry| Some(entry.console.as_str()) == platform && entry.title == title)
+                            .then_some(title)
+                    }).flatten();
+                    custom.name = reimport_title(&file_title(Path::new(&rom)), &previous.name, verified);
+                    if custom.name != previous.name {
+                        crate::log::info(&format!("emulation: «{}» is now named «{}»", previous.name, custom.name));
+                    }
+                }
                 let game = crate::library::custom_game(&custom);
                 let previous_meta = user.meta.get(&game.id);
                 let mut meta = previous_meta.cloned().unwrap_or_default();
                 let catalog_changed = catalog.is_some() && meta.emulation_catalog != catalog;
+                let reset = catalog_changed && meta.emulation_catalog.as_ref().map(|old| (&old.console, old.id))
+                    != catalog.as_ref().map(|new| (&new.console, new.id));
                 if catalog_changed { meta.emulation_catalog = catalog; meta.association = None; }
                 // A game already in the library gets the pictures prepared for it too: a reimport used to keep
                 // only the names' generic search, and games it could not find stayed with no picture at all.
-                if let Some((source, artwork)) = prepared_art.remove(&key) {
-                    if meta.association.is_none() && prepared_art_current(&source, refresh.as_ref().map(|refresh| refresh.platform),
-                        scanned_metadata, &user.settings, &key, meta.emulation_catalog.as_ref()) {
-                        imported_art.push((game.id.clone(), artwork, !catalog_changed));
-                    }
+                let prepared = prepared_art.remove(&key).and_then(|(source, artwork)| {
+                    (meta.association.is_none() && prepared_art_current(&source, platform,
+                        scanned_metadata, &user.settings, &key, meta.emulation_catalog.as_ref())).then_some(artwork)
+                });
+                if reset || prepared.is_some() {
+                    imported_art.push((game.id.clone(), meta.emulation_catalog.clone(), reset, prepared));
                 }
                 let artwork_changed = apply_review_artwork(&user.settings, &rom, state.dir(), &mut meta.art);
-                let game_changed = previous.path != custom.path || previous.args != custom.args ||
+                let game_changed = previous.path != custom.path || previous.args != custom.args || previous.rom_path != custom.rom_path ||
                     previous.emulator_profile != custom.emulator_profile || previous.name != custom.name;
                 if artwork_changed || catalog_changed { original_meta.push((game.id.clone(), user.meta.insert(game.id.clone(), meta))); }
                 if game_changed { original.push((index, std::mem::replace(&mut user.custom[index], custom))); }
@@ -1836,9 +2140,9 @@ async fn import_roms(app: &AppHandle, root: String, profile: Profile, paths: Vec
                 if catalog_changed { meta.emulation_catalog = catalog; meta.association = None; }
                 // Judged after the association is settled: a changed one has just cleared the old manual choice.
                 if let Some((source, artwork)) = prepared_art.remove(&key) {
-                    if meta.association.is_none() && prepared_art_current(&source, refresh.as_ref().map(|refresh| refresh.platform),
+                    if meta.association.is_none() && prepared_art_current(&source, platform,
                         scanned_metadata, &user.settings, &key, meta.emulation_catalog.as_ref()) {
-                        imported_art.push((game.id.clone(), artwork, false));
+                        imported_art.push((game.id.clone(), meta.emulation_catalog.clone(), true, Some(artwork)));
                     }
                 }
                 let artwork_changed = apply_review_artwork(&user.settings, &rom, state.dir(), &mut meta.art);
@@ -1877,8 +2181,16 @@ async fn import_roms(app: &AppHandle, root: String, profile: Profile, paths: Vec
     let curtain_ids = added.iter().map(|game| game.id.clone()).collect();
     if count > 0 || !imported_art.is_empty() {
         let mut cache = state.cache.lock().unwrap();
-        for (id, mut art, same_catalog) in imported_art {
-            let mut resolved = if same_catalog { cache.art.remove(&id).unwrap_or_default() } else { Default::default() };
+        let user = state.user.lock().unwrap();
+        for (id, expected, reset, prepared) in imported_art {
+            let current = user.meta.get(&id);
+            if current.and_then(|meta| meta.emulation_catalog.as_ref()) != expected.as_ref()
+                || current.is_some_and(|meta| meta.association.is_some()) {
+                continue;
+            }
+            if reset { clear_rom_cache(&mut cache, &id); }
+            let Some(mut art) = prepared else { continue; };
+            let mut resolved = cache.art.remove(&id).unwrap_or_default();
             art.extend(&resolved.art);
             art.launch_background = resolved.art.launch_background;
             resolved.art = art;
@@ -1887,24 +2199,46 @@ async fn import_roms(app: &AppHandle, root: String, profile: Profile, paths: Vec
             resolved.aliases = true;
             cache.art.insert(id, resolved);
         }
+        drop(user);
         cache.library.retain(|existing| !added.iter().any(|game| game.id == existing.id));
         cache.library.extend(added);
         cache.library.sort_by_key(|game| crate::library::sort_key(&game.name));
         state.save_cache(&cache);
     }
     crate::cover_cache::schedule_emulated_curtains(app.clone(), curtain_ids);
+    // Andrea, 21 Dec: the patches of the games just added, in the background, without a button.
+    if count > 0 {
+        match profile_preset.as_str() {
+            "xbased" => emulation_textures::game_enhancements::xbased_game::apply_all_in_background(app.clone()),
+            "pcsx2" => crate::widescreen_patches::refresh_in_background_after(app.clone(), std::time::Duration::ZERO),
+            _ => {}
+        }
+    }
     Ok((count, incomplete))
+}
+
+fn reimport_title(raw: &str, saved: &str, verified: Option<String>) -> String {
+    let corrected = rom_discovery::corrected_import_title(raw, saved);
+    if let Some(title) = verified {
+        if corrected.is_some() || saved.eq_ignore_ascii_case(raw) || saved == rom_discovery::clean_title(raw).0 {
+            return title;
+        }
+    }
+    corrected.unwrap_or_else(|| saved.to_owned())
 }
 
 /// Whether the pictures prepared at review still belong to the record the game has now.
 fn prepared_art_current(
-    source: &crate::store::EmulationCatalogMatch, refresh_platform: Option<&str>,
+    source: &crate::store::EmulationCatalogMatch, platform: Option<&str>,
     scanned: Option<&crate::emulation_metadata::ReviewMetadata>, settings: &crate::store::Settings, key: &str,
     catalog: Option<&crate::store::EmulationCatalogMatch>,
 ) -> bool {
     if source.id != 0 { return catalog == Some(source); }
-    match refresh_platform {
-        Some(platform) => platform == source.console && scanned.is_some_and(|info| info.database_id == 0 && info.title == source.title),
+    if catalog.is_some() || platform != Some(source.console.as_str()) || reviewed_rom_value(settings, key, "associations").is_some() {
+        return false;
+    }
+    match scanned {
+        Some(info) => info.database_id == 0 && info.title == source.title,
         None => reviewed_rom_entry(settings, key).as_ref() == Some(source),
     }
 }
@@ -1916,6 +2250,9 @@ fn selected_rom(root: &str, file: &str, profile: &Profile) -> Result<Vec<Rom>, S
     root.canonicalize().ok().filter(|root| rom_discovery::rom_search_roots(root).any(|folder| rom_discovery::inside_rom_folder(&path, &folder)))
         .ok_or("Choose a local ROM file")?;
     let (path, title) = validate_rom_with_title(file, profile)?;
+    if profile_system_archive(profile, &path) {
+        return Err("The selected ROM does not match this emulator profile".into());
+    }
     let parent = path.parent().ok_or("Choose a local ROM file")?;
     let mut rom = if profile.kind == "rpcs3" {
         rom_discovery::selected_ps3(&path).ok_or("Choose a PS3 disc image or its EBOOT.BIN file")?
@@ -1932,9 +2269,19 @@ fn saved_profiles(settings: &crate::store::Settings) -> Vec<Profile> {
         .into_iter().flatten().filter_map(|value| serde_json::from_value(value.clone()).ok()).collect()
 }
 
+pub(crate) fn has_bundled_melonds(settings: &crate::store::Settings, executable: &Path) -> bool {
+    saved_profiles(settings).iter().any(|profile| {
+        profile.preset == "retroarch" && profile.kind == "files"
+            && Path::new(&profile.executable) == executable
+            && crate::emulator_portable::melonds_core::stock_arguments(executable, &profile.arguments)
+    })
+}
+
 /// An emulator the player set up, as the BIOS folder (request 128) needs it.
 pub(crate) struct BiosTarget {
     pub id: String,
+    pub platform: Option<String>,
+    pub core: Option<String>,
     pub preset: String,
     pub name: String,
     pub executable: String,
@@ -1948,13 +2295,23 @@ pub(crate) fn bios_targets(settings: &crate::store::Settings) -> Vec<BiosTarget>
 
 pub(crate) fn bios_targets_for(settings: &crate::store::Settings, ids: Option<&[String]>, automatic_only: bool) -> Vec<BiosTarget> {
     let mut seen = HashSet::new();
+    let bindings = settings.aster.as_ref().and_then(|aster| aster.get("emulatorProfiles"))
+        .and_then(serde_json::Value::as_array);
     saved_profiles(settings).into_iter()
         .filter(|profile| !profile.preset.is_empty() && Path::new(&profile.executable).is_file())
         .filter(|profile| !automatic_only || profile.auto_system_files)
         .filter(|profile| ids.is_none_or(|ids| ids.contains(&profile.id)))
-        .filter(|profile| seen.insert((profile.preset.clone(), profile.executable.to_lowercase(), profile.arguments.clone(), profile.bios_folder.clone())))
-        .map(|profile| BiosTarget { id: profile.id, preset: profile.preset, name: profile.name, executable: profile.executable,
-            bios_folder: profile.bios_folder, arguments: profile.arguments })
+        .filter_map(|profile| {
+            // Genesis Plus GX also runs cartridge systems with different BIOS requirements.
+            let platform = bindings?.iter().find(|value| value.get("id").and_then(serde_json::Value::as_str) == Some(profile.id.as_str()))
+                .and_then(|value| value.get("platform")?.as_str()).filter(|_| profile.preset == "retroarch").map(str::to_owned);
+            let core = platform.as_deref().and_then(|id| configured_retroarch_core(&profile, id))
+                .and_then(|path| path.to_str().map(str::to_owned));
+            if !seen.insert((profile.preset.clone(), profile.executable.to_lowercase(), profile.arguments.clone(),
+                profile.bios_folder.clone(), platform.clone())) { return None; }
+            Some(BiosTarget { id: profile.id, preset: profile.preset, name: profile.name, executable: profile.executable,
+                bios_folder: profile.bios_folder, arguments: profile.arguments, platform, core })
+        })
         .collect()
 }
 
@@ -2002,7 +2359,7 @@ pub(crate) async fn emulators_needed_for_review(app: &AppHandle, games: &[rom_di
                 let formats = crate::emulator_portable::retroarch_extensions(id);
                 return item.cores.contains_key(id) && extensions.iter().all(|ext| formats.contains(&ext.as_str()));
             }
-            if id == "gba" && extensions.contains("zip") { return false; }
+            if id == "gba" && (extensions.contains("zip") || extensions.contains("7z")) { return false; }
             if id == "snes" && extensions.contains("zip") { return item.preset == "snes9x"; }
             item.preset == preset || rom_discovery::profile_preset(console) == Some(item.preset) ||
                 id == "snes" && matches!(item.preset, "snes9x" | "mesen")
@@ -2033,11 +2390,21 @@ fn has_retroarch_core(profile: &Profile, platform: &str) -> bool {
 fn gba_archive_formats(profile: &Profile) -> bool {
     profile.preset == "retroarch"
         && profile.extensions.iter().any(|format| format.trim().trim_start_matches('.').eq_ignore_ascii_case("gba"))
-        && profile.extensions.iter().all(|format| matches!(format.trim().trim_start_matches('.').to_ascii_lowercase().as_str(), "gba" | "zip"))
+        && profile.extensions.iter().all(|format| matches!(format.trim().trim_start_matches('.').to_ascii_lowercase().as_str(), "gba" | "zip" | "7z"))
 }
 
 fn gba_archive_profile(profile: &Profile) -> bool {
     gba_archive_formats(profile) && has_retroarch_core(profile, "gba")
+}
+
+// Only filter additions. Do not change launch validation for existing entries.
+fn profile_system_archive(profile: &Profile, path: &Path) -> bool {
+    match profile.preset.as_str() {
+        "mame" => rom_discovery::arcade_system_set(path, &extension(path), "arcade"),
+        "retroarch" => rom_discovery::arcade_system_set(path, &extension(path), "fbneo")
+            && has_retroarch_core(profile, "fbneo"),
+        _ => false,
+    }
 }
 
 fn profile_rom_title(profile: &Profile, formats: &HashSet<String>, path: &Path) -> Option<String> {
@@ -2046,9 +2413,10 @@ fn profile_rom_title(profile: &Profile, formats: &HashSet<String>, path: &Path) 
     if profile.preset == "vita3k" {
         return formats.contains(&format).then(|| crate::vita3k_launch::title(path)).flatten().map(|title| title.name);
     }
-    if format == "zip" && gba_archive_formats(profile) {
+    if matches!(format.as_str(), "zip" | "7z") && gba_archive_formats(profile) {
         if !has_retroarch_core(profile, "gba") { return None; }
-        return crate::rom_signatures::zip_cartridge(path).filter(|archive| archive.platform == "gba").map(|archive| archive.name);
+        let archive = if format == "zip" { crate::rom_signatures::zip_cartridge(path) } else { crate::rom_signatures::sevenz_cartridge(path) };
+        return archive.filter(|archive| archive.platform == "gba").map(|archive| archive.name);
     }
     formats.contains(&format).then(|| file_title(path))
 }
@@ -2112,7 +2480,7 @@ fn preferred_refresh_binding(bindings: &[RefreshBinding], path: &str, platform: 
     let mut ranked = bindings.iter().enumerate().filter(|(_, entry)| {
         let preset = entry.profile.preset.as_str();
         let extension = Path::new(path).extension().and_then(|ext| ext.to_str()).unwrap_or_default();
-        let gba_archive = platform == "gba" && extension.eq_ignore_ascii_case("zip");
+        let gba_archive = platform == "gba" && (extension.eq_ignore_ascii_case("zip") || extension.eq_ignore_ascii_case("7z"));
         let format = if gba_archive { gba_archive_profile(&entry.profile) } else {
             entry.profile.kind == "rpcs3" || entry.profile.reads_format(extension)
         };
@@ -2253,18 +2621,6 @@ async fn prune_missing_roms(app: &AppHandle, bindings: &[RefreshBinding], allowe
     removed
 }
 
-pub(crate) fn xemu_firmware_consumers(state: &AppState) -> (Vec<(String, Vec<String>)>, bool) {
-    let user = state.user.lock().unwrap();
-    let profiles = saved_profiles(&user.settings);
-    let per_game_options = user.custom.iter().any(|game| {
-        game_profile(game, &profiles).is_some_and(|profile| profile.preset == "xemu")
-            && !crate::launch_arguments::configured_text(&user.settings, &format!("custom:{}", game.id)).trim().is_empty()
-    });
-    let consumers = profiles.into_iter().filter(|profile| profile.preset == "xemu" && !profile.executable.is_empty())
-        .map(|profile| (profile.executable, profile.arguments)).collect();
-    (consumers, per_game_options)
-}
-
 fn game_profile<'a>(game: &CustomGame, profiles: &'a [Profile]) -> Option<&'a Profile> {
     let rom = game.rom_path.as_deref()?;
     if let Some(profile) = &game.emulator_profile {
@@ -2299,7 +2655,7 @@ fn profile_has_managed_graphics(profile: &Profile, settings: &crate::store::Sett
         "azahar" => azahar_video::managed(binary).is_some(),
         "flycast" => managed_emulator_root(binary, "flycast", "flycast.exe").is_some(),
         "xenia" => managed_emulator_root(binary, "xenia", "xenia_canary.exe").is_some() && !xenia_config_from_cli(entire()),
-        "xemu" => xemu_video::managed(binary).is_some() && !xemu_video::native_configuration(entire()),
+        "xbased" => xbased_setup::managed(binary).is_some() && !xbased_setup::own_configuration(entire()),
         "ppsspp" => ppsspp_video::managed(binary, entire()).is_some(),
         "pcsx2" => pcsx2_video::managed(binary).is_some() && !pcsx2_video::native_configuration(before_separator()),
         "duckstation" => duckstation_video::managed(binary).is_some() && !duckstation_video::native_configuration(before_separator()),
@@ -2312,7 +2668,7 @@ fn profile_has_managed_graphics(profile: &Profile, settings: &crate::store::Sett
 fn graphics_options(profile: &Profile) -> Option<&'static [&'static str]> {
     match profile.preset.as_str() {
         "ppsspp" | "azahar" => Some(&[]),
-        "dolphin" | "xenia" | "flycast" | "xemu" => Some(&["widescreen"]),
+        "dolphin" | "xenia" | "flycast" => Some(&["widescreen"]),
         _ => None,
     }
 }
@@ -2570,7 +2926,7 @@ pub(crate) fn game_for_launch(app: &AppHandle, game: &Game) -> Result<Option<Emu
     let _diagnostics = crate::log::emulator_config_scope(&game.id, "prepare");
     let (profile, rom, platform, graphics, per_game, audio, vita_title) = {
         let user = state.user.lock().unwrap();
-        // Codex (E15): an emulated game that lost its record, ROM or emulator stops here with a message;
+        // An emulated game that lost its record, ROM or emulator stops here with a message;
         // Ok(None) let the launcher fall back to an old cached command, past every check below.
         let Some(custom) = user.custom.iter().find(|entry| entry.id == game.source_id) else { return Err("This game is missing one or more files".into()); };
         let Some(rom) = custom.rom_path.as_ref() else { return Err("Choose a local ROM file".into()); };
@@ -2597,7 +2953,14 @@ pub(crate) fn game_for_launch(app: &AppHandle, game: &Game) -> Result<Option<Emu
     let executable = crate::library::real_path(&profile.executable);
     let binary = Path::new(&executable);
     native_settings::apply_aster_defaults(&profile, binary);
-    let native = native_settings::overrides(&profile, binary);
+    let settings = state.user.lock().unwrap().settings.clone();
+    native_settings::follow_profile(&profile, binary, &settings);
+    let mut native = native_settings::overrides(&profile, binary);
+    // Andrea, 21 Dec: «il gioco selezionato parta con quelle impostazioni particolari… invece che rispettare le
+    // impostazioni generali».
+    let own_settings = native_settings::game_settings::for_launch(
+        &native_settings::game_settings::Subject { profile: &profile, binary, rom: Path::new(&rom), vita_title: vita_title.as_deref() },
+        &native_settings::game_settings::kept_folder(), &mut native);
     let audio = match profile.preset.as_str() {
         "pcsx2" if native.has("SPU2/Output", "ExpansionMode") => None,
         "rpcs3" if native.has("Audio", "Audio Format") => None,
@@ -2645,6 +3008,9 @@ pub(crate) fn game_for_launch(app: &AppHandle, game: &Game) -> Result<Option<Emu
             &mut args, extra, &rom, &path, binary.parent().unwrap_or(binary), data.as_deref());
         crate::log::emulation(if decision.starts_with("firmware found") { "INFO" } else { "WARN" },
             "launch", &game.id, format_args!("RPCS3: {decision}"));
+    } else if profile.preset == "mupen64plus" && binary_is(&["mupen64plus-ui-console.exe", "mupen64plus.exe"])
+        && args.last() == Some(&rom) {
+        configure_mupen_launch(&mut args, extra, |options| mupen_output_size(app, options));
     } else {
         let end = if matches!(profile.preset.as_str(), "dolphin" | "retroarch" | "pcsx2" | "duckstation") {
             args.iter().position(|arg| arg == "--").unwrap_or(args.len())
@@ -2693,6 +3059,19 @@ pub(crate) fn game_for_launch(app: &AppHandle, game: &Game) -> Result<Option<Emu
         if let Ok(guard) = eden_game_improvements::LAUNCH.lock() {
             video_cleanup = eden_game_improvements::prepare(binary, Path::new(&rom), &args);
             video_launch = Some(guard);
+        }
+    } else if profile.preset == "eden" && profile.kind == "files" && binary_is(&["eden.exe"])
+        && !managed && eden_game_improvements::direct_launch(&args, Path::new(&rom)) {
+        if let Ok(guard) = eden_game_improvements::LAUNCH.lock() {
+            match eden_exit::prepare(binary) {
+                Ok(Some(cleanup)) => {
+                    crate::log::emulation("INFO", "config", &game.id, format_args!("Eden: temporary exit setting"));
+                    video_cleanup = Some(cleanup);
+                    video_launch = Some(guard);
+                }
+                Ok(None) => {}
+                Err(error) => crate::log::emulation("WARN", "config", &game.id, format_args!("{error}")),
+            }
         }
     }
     if profile.preset == "dolphin" && binary_is(&["Dolphin.exe"]) {
@@ -2755,7 +3134,7 @@ pub(crate) fn game_for_launch(app: &AppHandle, game: &Game) -> Result<Option<Emu
     } else if profile.preset == "ppsspp" {
         (video_launch, video_cleanup) = ppsspp_video::prepare(
             binary, &mut args, graphics.map(|preference| preference.graphics), per_game, render_target,
-            &profile, &native,
+            &profile, &native, &own_settings.as_ref().map(|own| own.values()).unwrap_or_default(),
         )?;
     } else if profile.preset == "pcsx2" {
         let filter = profile.pcsx2_texture_filter.as_ref().and_then(serde_json::Value::as_u64);
@@ -2763,8 +3142,19 @@ pub(crate) fn game_for_launch(app: &AppHandle, game: &Game) -> Result<Option<Emu
     } else if profile.preset == "duckstation" {
         let filter = profile.duckstation_texture_filter.as_ref().and_then(serde_json::Value::as_str);
         (video_launch, video_cleanup) = duckstation_video::prepare(binary, supplied, graphics, per_game, render_target, filter.filter(|_| !native.has("GPU", "TextureFilter")), &native)?;
-    } else if profile.preset == "xemu" {
-        (video_launch, video_cleanup) = xemu_video::prepare(binary, &args, graphics, render_target, &native)?;
+    } else if profile.preset == "xbased" {
+        if managed && !xbased_setup::own_configuration(args.iter().map(String::as_str)) {
+            xbased_setup::launch_options(&mut args, graphics, render_target, audio, &native);
+            // The patches xbased ships, matched to this screen before the game starts (a game the player
+            // set by hand in Improvements keeps its choice).
+            if let Some(root) = binary.parent() {
+                match emulation_textures::game_enhancements::xbased_game::apply_for_screen(app, root, &game.id, Path::new(&rom)) {
+                    Ok(Some(done)) => crate::log::emulation("INFO", "config", &game.id, format_args!("xbased patches: {done}")),
+                    Ok(None) => {}
+                    Err(error) => crate::log::emulation("WARN", "config", &game.id, format_args!("[{}] xbased patches: {error}", crate::failure::Code::XbasedPatchesFailed)),
+                }
+            }
+        }
     } else if profile.preset == "xenia" {
         if managed {
             apply_xenia_graphics(&mut args, graphics, render_target, &native);
@@ -2793,9 +3183,17 @@ pub(crate) fn game_for_launch(app: &AppHandle, game: &Game) -> Result<Option<Emu
     } else if profile.preset == "mame" {
         if binary_is(&["mame.exe", "mame64.exe"]) {
             let root = managed_emulator_root(binary, "mame", "mame.exe");
-            let present = cfg!(windows) && root.is_some() && mame_default
+            let present = cfg!(windows) && mame_default
                 && app.get_window("main").is_some_and(|window| window.is_focused().unwrap_or(false));
-            apply_mame_fullscreen(&mut args, root.as_deref(), present);
+            let external = root.is_none() && present
+                && !state.user.lock().unwrap_or_else(|error| error.into_inner()).settings.aster.as_ref()
+                    .and_then(|prefs| prefs.get("gameCompositorOff")).and_then(|games| games.get(&game.id))
+                    .and_then(serde_json::Value::as_bool).unwrap_or(false);
+            if let Some(flags) = mame_external_window(binary, &args, external) {
+                args.extend(flags.into_iter().map(str::to_owned));
+            } else {
+                apply_mame_fullscreen(&mut args, root.as_deref(), binary.parent().filter(|_| binary.is_absolute()), present);
+            }
             // Andrea, 17 Dec, the DualSense in every emulator: MAME's default joystick provider on Windows is
             // XInput plus DirectInput, which get nothing from a Bluetooth DualSense in SDL's full reports. This
             // build carries SDL's joystick provider; a provider chosen in mame.ini or the options stays as chosen.
@@ -2836,6 +3234,22 @@ pub(crate) fn game_for_launch(app: &AppHandle, game: &Game) -> Result<Option<Emu
                 video.push_str("input_player1_joypad_index = \"0\"\n");
             }
         }
+        if managed && supplied.len() == 3 && supplied[0] == "-L" && supplied[2] == rom {
+            video.push_str(&emulation_textures::game_enhancements::retro_cheats::launch(
+                &profile, platform.as_deref(), &path, &state,
+            )?);
+            // Only a stock Nintendo DS command may use the optional verified core.
+            // Keep the profile and cached command unchanged for rollback.
+            if args.len() == 3 && platform.as_deref() == Some("nds") && profile.kind == "files"
+                && Path::new(&profile.executable) == binary
+                && crate::emulator_portable::melonds_core::stock_arguments(binary, &profile.arguments)
+                && args[1] == profile.arguments[1] {
+                if let Some(core) = crate::emulator_portable::melonds_core::selected(binary) {
+                    args[1] = core;
+                }
+            }
+        }
+        if let Some(own) = own_settings.as_ref().filter(|_| managed) { own.retroarch(&mut video)?; }
         if let Some(config) = crate::emulator_bios::retroarch_launch_config(&state, profile.bios_folder.as_deref(), &video)? {
             retroarch_append_config(&mut args, &config)?;
         }
@@ -2896,6 +3310,12 @@ pub(crate) fn game_for_launch(app: &AppHandle, game: &Game) -> Result<Option<Emu
                 "RPCS3 shared GUI preferences left to the emulator; using game command line"));
         }
     }
+    if let Some(own) = &own_settings {
+        own.arguments(&mut args)?;
+        if own.count() > 0 {
+            crate::log::emulation("INFO", "config", &game.id, format_args!("{} settings of this game alone applied", own.count()));
+        }
+    }
     crate::emulator_bios::log_launch_firmware(&game.id, &profile.preset, &executable, &args, platform.as_deref(), managed);
     #[cfg(windows)]
     let executable = if profile.preset == "cemu" && platform.as_deref() == Some("wiiu") && managed {
@@ -2923,6 +3343,102 @@ pub(crate) fn game_for_launch(app: &AppHandle, game: &Game) -> Result<Option<Emu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reimport_updates_archive_stems_but_keeps_distinct_titles_and_ids() {
+        let title = || Some("Metal Slug".to_owned());
+        assert_eq!(reimport_title("mslug", "mslug", title()), "Metal Slug");
+        assert_eq!(reimport_title("MSLUG", "mslug", title()), "Metal Slug");
+        assert_eq!(reimport_title("mslug", "My edition", title()), "My edition");
+        assert_eq!(reimport_title("mslug", "mslug", None), "mslug");
+        let rom = "D:/Arcade/mslug.zip";
+        assert_eq!(emulation_path_key(rom), emulation_path_key(r"d:\arcade\MSLUG.ZIP"));
+        assert_eq!(import_key(rom, "arcade"), import_key("d:/arcade/MSLUG.ZIP", "arcade"));
+        assert_ne!(import_key(rom, "arcade"), import_key(rom, "another-profile"));
+    }
+
+    #[test]
+    fn unnumbered_rom_art_cannot_override_a_picked_record_or_another_console() {
+        let source = crate::store::EmulationCatalogMatch {
+            id: 0, console: "arcade".into(), title: "Metal Slug".into(), year: None,
+        };
+        let picked = crate::store::EmulationCatalogMatch { id: 42, ..source.clone() };
+        let key = "mslug.zip";
+        let mut settings = Settings::default();
+        settings.aster = Some(serde_json::json!({"emulation":{"reviewCatalog":{(key):source}}}));
+        assert!(prepared_art_current(&source, Some("arcade"), None, &settings, key, None));
+        assert!(!prepared_art_current(&source, Some("nes"), None, &settings, key, None));
+        assert!(!prepared_art_current(&source, Some("arcade"), None, &settings, key, Some(&picked)));
+        settings.aster.as_mut().unwrap()["emulation"]["associations"] =
+            serde_json::json!({(key):{"platform":"arcade","databaseId":42}});
+        assert!(!prepared_art_current(&source, Some("arcade"), None, &settings, key, None));
+        assert!(prepared_art_current(&picked, Some("arcade"), None, &settings, key, Some(&picked)));
+    }
+
+    #[test]
+    fn changing_a_rom_match_invalidates_only_its_automatic_art() {
+        let mut cache = crate::store::Cache::default();
+        let mut picked = crate::model::Art::default();
+        picked.cover.push("my-cover.png".into());
+        cache.art.insert("custom:one".into(), Default::default());
+        cache.art.insert("custom:two".into(), Default::default());
+        cache.linked_cover_sources.insert("custom:one".into(), vec!["old".into()]);
+        cache.linked_cover_associations.insert("custom:one".into(), "old".into());
+        clear_rom_cache(&mut cache, "custom:one");
+        assert!(!cache.art.contains_key("custom:one"));
+        assert!(cache.art.contains_key("custom:two"));
+        assert!(!cache.linked_cover_sources.contains_key("custom:one"));
+        assert!(!cache.linked_cover_associations.contains_key("custom:one"));
+        let mut settings = Settings::default();
+        settings.aster = Some(serde_json::json!({"emulation":{"reviewArtwork":{
+            "mslug.zip":{"cover":"https://example.test/other.png", "logo":"https://example.test/logo.png"}
+        }}}));
+        assert!(apply_review_artwork(&settings, "mslug.zip", Path::new("."), &mut picked));
+        assert_eq!(picked.cover, ["my-cover.png"]);
+        assert_eq!(picked.logo, ["https://example.test/logo.png"]);
+    }
+
+    #[test]
+    fn mupen_fullscreen_uses_the_physical_output_without_saving_or_moving_the_rom() {
+        let mut args = ["--configdir", "Profile A", "--fullscreen", "Game 1.v64"].map(str::to_owned).to_vec();
+        configure_mupen_launch(&mut args, vec!["--set".into(), "Core[OnScreenDisplay]=False".into()], |_| Some((3440, 1440)));
+        apply_single_window_options("mupen64plus", &mut args);
+        assert_eq!(args, ["--resolution", "3440x1440", "--nosaveoptions", "--configdir", "Profile A",
+            "--fullscreen", "--set", "Core[OnScreenDisplay]=False", "Game 1.v64"]);
+        let mut args = vec!["--nosaveoptions".into(), "Game.z64".into()];
+        configure_mupen_launch(&mut args, Vec::new(), |_| Some((3840, 2160)));
+        assert_eq!(args, ["--resolution", "3840x2160", "--nosaveoptions", "Game.z64"]);
+    }
+
+    #[test]
+    fn mupen_manual_video_options_take_priority_over_the_desktop() {
+        for manual in [vec!["--windowed"], vec!["--resolution", "1280x720"], vec!["--resolution=800x600"],
+            vec!["--set", "Video-General[ScreenWidth]=960"], vec!["--set", "Video-General[ScreenHeight]=720"],
+            vec!["--set", "Video-General[Fullscreen]=False"]] {
+            let mut args = vec!["Game.v64".into()];
+            configure_mupen_launch(&mut args, manual.iter().map(|s| s.to_string()).collect(), |_| panic!("explicit output"));
+            assert_eq!(args.last().unwrap(), "Game.v64");
+            assert_eq!(&args[..args.len() - 1], manual.as_slice());
+            apply_single_window_options("mupen64plus", &mut args);
+            if manual[0] == "--windowed" || manual.last().unwrap().contains("[Fullscreen]") {
+                assert!(!args.iter().any(|s| s == "--fullscreen"));
+            }
+        }
+        for size in [None, Some((0, 1080)), Some((1920, 0))] {
+            let mut args = vec!["--fullscreen".into(), "Game.z64".into()];
+            configure_mupen_launch(&mut args, Vec::new(), |_| size);
+            assert_eq!(args, ["--fullscreen", "Game.z64"]);
+        }
+    }
+
+    #[test]
+    fn mupen_native_sizes_other_than_the_rice_default_are_preserved() {
+        assert!(mupen_default_output(""));
+        assert!(mupen_default_output("[Video-General]\r\nFullscreen = True\r\nScreenWidth = 640\r\nScreenHeight = 480\r\n"));
+        assert!(!mupen_default_output("[Video-General]\nScreenWidth=640\nScreenHeight=512"));
+        assert!(!mupen_default_output("[Video-General]\nScreenHeight=480"));
+        assert!(!mupen_default_output("[Video-General]\nScreenWidth=640\nScreenWidth=1280\nScreenHeight=480"));
+    }
 
     #[cfg(windows)]
     #[test]
@@ -2952,22 +3468,60 @@ mod tests {
     }
 
     #[test]
+    fn mame_external_window_requires_stock_arcade_launch_without_native_profiles() {
+        let root = std::env::temp_dir().join(format!("aster-mame-external-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let binary = root.join("mame.exe");
+        fs::write(&binary, []).unwrap();
+        let args = ["gridlee", "-rompath", "games;roms"].map(str::to_owned);
+        assert_eq!(mame_external_window(&binary, &args, true), None);
+        fs::create_dir_all(root.join("bgfx/chains")).unwrap();
+        fs::write(root.join("bgfx/chains/default.json"), "{}").unwrap();
+        assert_eq!(mame_external_window(&binary, &args, true),
+            Some(vec!["-window", "-maximize", "-noswitchres", "-keepaspect", "-skip_gameinfo", "-nowriteconfig", "-noconfirm_quit"]));
+        assert_eq!(mame_external_window(&binary, &args, false), None);
+        for option in ["-noskip_gameinfo", "-nokeepaspect"] {
+            let mut custom = args.to_vec();
+            custom.push(option.into());
+            assert_eq!(mame_external_window(&binary, &custom, true), None);
+        }
+        let legacy = root.join("mame64.exe");
+        fs::write(&legacy, []).unwrap();
+        assert_eq!(mame_external_window(&legacy, &args, true), None);
+        for (pair, allowed) in [(["-language", "Italian"], true), (["-language", "-window"], false),
+            (["-video", "gdi"], false), (["-inipath", "custom"], false)] {
+            let mut configured = args.to_vec();
+            configured.extend(pair.map(str::to_owned));
+            assert_eq!(mame_external_window(&binary, &configured, true).is_some(), allowed);
+        }
+        for dir in ["", "source", "ini", "ini/source"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            let config = root.join(dir).join("mame.INI");
+            fs::write(&config, "video gdi").unwrap();
+            assert_eq!(mame_external_window(&binary, &args, true), None);
+            assert_eq!(fs::read_to_string(&config).unwrap(), "video gdi");
+            fs::remove_file(config).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn mame_borderless_keeps_legacy_options_outside_default_launch() {
         let root = std::env::temp_dir().join(format!("aster-mame-window-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let run = |managed: bool, present, flags: &[&str]| {
             let mut args = ["gridlee", "-rompath", "games;roms"].map(str::to_owned).to_vec();
             args.extend(flags.iter().map(|s| s.to_string()));
-            apply_mame_fullscreen(&mut args, managed.then_some(root.as_path()), present);
+            apply_mame_fullscreen(&mut args, managed.then_some(root.as_path()), Some(root.as_path()), present);
             args
         };
-        let native = ["gridlee", "-rompath", "games;roms", "-nowindow", "-noconfirm_quit"];
+        let native = ["gridlee", "-rompath", "games;roms", "-nowindow", "-skip_gameinfo", "-noconfirm_quit"];
         assert_eq!(run(true, true, &[]), native);
         fs::create_dir_all(root.join("bgfx/chains")).unwrap();
         fs::write(root.join("bgfx/chains/default.json"), "{}").unwrap();
         assert_eq!(run(false, true, &[]), native);
         assert_eq!(run(true, true, &["-language", "Italian"]), ["gridlee", "-rompath", "games;roms",
-            "-language", "Italian", "-window", "-maximize", "-noswitchres", "-video", "bgfx",
+            "-language", "Italian", "-window", "-maximize", "-noswitchres", "-skip_gameinfo", "-video", "bgfx",
             "-bgfx_backend", "d3d11", "-nowriteconfig", "-noconfirm_quit"]);
         assert_eq!(run(true, false, &["-video", "gdi"]), ["-nowindow", "-noswitchres", "-video", "bgfx",
             "-bgfx_backend", "d3d11", "-nowriteconfig", "gridlee", "-rompath", "games;roms",
@@ -2981,6 +3535,92 @@ mod tests {
             assert_eq!(run(true, true, &[]), native);
             fs::remove_file(config).unwrap();
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mame_user_ini_keeps_its_own_keys_and_aster_defaults() {
+        let root = std::env::temp_dir().join(format!("aster-mame-user-ini-{}", std::process::id()));
+        fs::create_dir_all(root.join("bgfx/chains")).unwrap();
+        fs::write(root.join("bgfx/chains/default.json"), "{}").unwrap();
+        let run = |ini: &str| {
+            fs::write(root.join("mame.ini"), ini).unwrap();
+            let mut args = ["gridlee", "-rompath", "games;roms"].map(str::to_owned).to_vec();
+            apply_mame_fullscreen(&mut args, Some(&root), Some(&root), true);
+            args[3..].join(" ")
+        };
+        let aster = "-window -maximize -noswitchres -skip_gameinfo -video bgfx -bgfx_backend d3d11 -nowriteconfig -noconfirm_quit";
+        assert_eq!(run("keyboardprovider win32\r\n"), aster);
+        assert_eq!(run("\u{feff}# mine\r\nKeyboardProvider   win32\r\n"), aster);
+        // A value equal to MAME's default counts as not chosen (Andrea, 21 Dec).
+        assert_eq!(run("skip_gameinfo 0\r\n"), aster);
+        assert_eq!(run("skip_gameinfo 1\r\n"), "-window -maximize -noswitchres -video bgfx -bgfx_backend d3d11 -nowriteconfig -noconfirm_quit");
+        assert_eq!(run("window 1\r\nkeyboardprovider win32\r\n"), "-maximize -noswitchres -skip_gameinfo -video bgfx -bgfx_backend d3d11 -nowriteconfig -noconfirm_quit");
+        assert_eq!(run("window 0\r\nskip_gameinfo 0\r\n"), aster);
+        assert_eq!(run("video gdi\r\n"), "-nowindow -skip_gameinfo -noconfirm_quit");
+        let binary = root.join("mame.exe");
+        fs::write(&binary, []).unwrap();
+        let args = ["gridlee", "-rompath", "games;roms"].map(str::to_owned);
+        let external = || mame_external_window(&binary, &args, true).map(|flags| flags.join(" "));
+        fs::write(root.join("mame.ini"), "keyboardprovider win32\r\n").unwrap();
+        assert_eq!(external().as_deref(), Some("-window -maximize -noswitchres -keepaspect -skip_gameinfo -nowriteconfig -noconfirm_quit"));
+        fs::write(root.join("mame.ini"), "skip_gameinfo 1\r\nkeepaspect 0\r\n").unwrap();
+        assert_eq!(external().as_deref(), Some("-window -maximize -noswitchres -nowriteconfig -noconfirm_quit"));
+        fs::write(root.join("mame.ini"), "window 1\r\n").unwrap();
+        assert_eq!(external().as_deref(), Some("-maximize -noswitchres -keepaspect -skip_gameinfo -nowriteconfig -noconfirm_quit"));
+        fs::write(root.join("mame.ini"), "window 0\r\n").unwrap();
+        assert_eq!(external().as_deref(), Some("-window -maximize -noswitchres -keepaspect -skip_gameinfo -nowriteconfig -noconfirm_quit"));
+        fs::write(root.join("mame.ini"), "maximize 0\r\n").unwrap();
+        assert_eq!(external(), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mame_user_ini_options_merge_one_by_one_as_mame_reads_them() {
+        let root = std::env::temp_dir().join(format!("aster-mame-per-option-{}", std::process::id()));
+        fs::create_dir_all(root.join("bgfx/chains")).unwrap();
+        fs::write(root.join("bgfx/chains/default.json"), "{}").unwrap();
+        let run = |ini: &[u8], present| {
+            fs::write(root.join("mame.ini"), ini).unwrap();
+            let mut args = ["gridlee", "-rompath", "games;roms"].map(str::to_owned).to_vec();
+            apply_mame_fullscreen(&mut args, Some(&root), Some(&root), present);
+            args.join(" ")
+        };
+        let game = "gridlee -rompath games;roms";
+        let aster = format!("{game} -window -maximize -noswitchres -skip_gameinfo -video bgfx -bgfx_backend d3d11 -nowriteconfig -noconfirm_quit");
+        let without = |flag: &str| aster.replacen(&format!(" {flag}"), "", 1);
+        let native = format!("{game} -nowindow -skip_gameinfo -noconfirm_quit");
+        for (ini, expected) in [
+            // Aliases and "no" names; an INI line keeps its literal value.
+            ("nowindow 1\r\n", without("-window")), ("w 1\n", without("-window")), ("ka 0\r\n", aster.clone()),
+            ("wc 1\r\n", without("-nowriteconfig")), ("noswitchres 0\r\n", aster.clone()), ("noswitchres 1\r\n", without("-noswitchres")),
+            ("video \"bgfx\" # mine\r\n", without("-video bgfx")), ("bgfx_backend dx11\r\n", without("-bgfx_backend d3d11")),
+            // MAME ignores these lines: wrong case, invalid boolean, name without value.
+            ("Window 0\r\n", aster.clone()), ("window yes\r\n", aster.clone()), ("window\r\n", aster.clone()),
+            // Look-only options and default values keep Aster's window.
+            ("bgfx_screen_chains crt-geom\r\nnumscreens 1\r\nscreen auto\r\nr0 auto\r\n", aster.clone()),
+            // A full `mame -createconfig` file: every option at its default counts as not chosen.
+            ("window 0\r\nmaximize 1\r\nvideo auto\r\nbgfx_backend auto\r\nkeepaspect 1\r\nskip_gameinfo 0\r\nswitchres 0\r\nwriteconfig 0\r\nreadconfig 1\r\nnumscreens 1\r\ninipath .;ini;ini/presets\r\nbgfx_path bgfx\r\nattach_window \"\"\r\nresolution auto\r\n", aster.clone()),
+            // Values the borderless window can't follow keep MAME's own layout.
+            ("video gdi\r\n", native.clone()), ("video auto\r\n", aster.clone()), ("video BGFX\r\n", native.clone()),
+            ("bgfx_backend vulkan\r\n", native.clone()), ("maximize 0\r\n", native.clone()), ("numscreens 2\r\n", native.clone()),
+            ("r 1920x1080\r\n", native.clone()), ("bgfx_path D:\\bgfx\r\n", native.clone()),
+            ("keepaspect 0\rvideo gdi\r", native.clone()),
+            ("now 0\r\n", aster.clone()), ("now 1\r\n", without("-window")),
+        ] {
+            assert_eq!(run(ini.as_bytes(), true), expected, "{ini:?}");
+        }
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend("maximize 0\r\n".encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(run(&utf16, true), native.clone());
+        assert_eq!(run(&[0xff, 0xfe, 0, 0, b'w', 0, 0, 0], true), format!("{game} -nowindow -noconfirm_quit"));
+        fs::write(root.join("gridlee.ini"), "maximize 0\r\n").unwrap();
+        assert_eq!(run(b"window 1\r\n", true), format!("{game} -skip_gameinfo -noconfirm_quit"));
+        fs::remove_file(root.join("gridlee.ini")).unwrap();
+        // Outside the dashboard the exact prefix goes in whole, or not at all when it would override the user.
+        let prefix = MAME_BGFX_FULLSCREEN_ARGS.join(" ");
+        assert_eq!(run(b"keepaspect 0\r\n", false), format!("{prefix} {game} -nowindow -noconfirm_quit"));
+        assert_eq!(run(b"window 1\r\n", false), format!("{game} -noconfirm_quit"));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -3383,11 +4023,11 @@ mod tests {
     fn automatic_system_files_only_target_requested_guided_profiles() {
         let directory = std::env::temp_dir().join(format!("aster-bios-targets-{}-{}", std::process::id(), now()));
         fs::create_dir(&directory).unwrap();
-        let binary = directory.join("xemu.exe");
+        let binary = directory.join("flycast.exe");
         fs::write(&binary, []).unwrap();
         let make_profile = |id, automatic| serde_json::json!({
-            "id": id, "name": id, "executable": binary, "extensions": ["iso"],
-            "kind": "files", "preset": "xemu", "arguments": [], "autoSystemFiles": automatic,
+            "id": id, "name": id, "executable": binary, "extensions": ["chd"],
+            "kind": "files", "preset": "flycast", "arguments": [], "autoSystemFiles": automatic,
         });
         let settings = crate::store::Settings {
             aster: Some(serde_json::json!({ "emulatorProfiles": [

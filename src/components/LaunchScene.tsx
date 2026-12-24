@@ -54,7 +54,7 @@ const TEXT = {
   error: () => [t("Couldn’t launch"), ""],
 };
 
-export function LaunchScene({ game, settings, phase = "starting", message, transition, hold, preview = false, interactive = false }: {
+export function LaunchScene({ game, settings, phase = "starting", message, transition, hold, preview = false, interactive = false, covered = false }: {
   game: Game;
   settings?: CurtainSettings;
   phase?: keyof typeof TEXT;
@@ -63,6 +63,7 @@ export function LaunchScene({ game, settings, phase = "starting", message, trans
   hold?: HideHold;
   preview?: boolean;
   interactive?: boolean;
+  covered?: boolean;
 }) {
   const [title, sub] = TEXT[phase](sourceLabel(game));
   const reduced = useReducedMotion();
@@ -97,7 +98,7 @@ export function LaunchScene({ game, settings, phase = "starting", message, trans
   const foregroundEntry = { delay, duration: reduced ? .12 : screenEntryDuration, ease };
 
   return <div className={`launch phase-${phase}${transition ? " launch-onda" : ""}${transition?.from ? " launch-with-flight" : ""}${preview ? " launch-preview-scene" : ""}`}
-    data-interactive={interactive || undefined} style={style}>
+    data-interactive={interactive || undefined} data-covered={covered || undefined} style={style}>
     <motion.div className="launch-art" initial={preview || reduced ? false : { "--launch-drift": zoom * 1.06, opacity: 0 }}
       animate={backdrop} transition={{ opacity: { delay, duration: interactive || reduced ? 0 : transition ? transition.releaseMs / 1000 : .55, ease: transition ? "easeOut" : ease },
         "--launch-drift": { delay, duration: interactive || reduced ? 0 : preview ? .2 : 12, ease: "easeOut" } }}>

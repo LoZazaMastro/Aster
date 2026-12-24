@@ -32,6 +32,10 @@ struct State {
     manual: bool,
     offer: bool,
     pending: bool,
+    /// The mouse and keyboard turned on with the shortcut: the hints stay until R3, for this time only.
+    mouse: bool,
+    mouse_off: bool,
+    keyboard: bool,
     setup_gesture: Option<(u32, u64)>,
     shown: bool,
     last: Option<Instant>,
@@ -40,7 +44,7 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     off: false, full: false, browser: false, configuration: None, dialog: false, manual: false,
-    offer: false, pending: false, setup_gesture: None,
+    offer: false, pending: false, mouse: false, mouse_off: false, keyboard: false, setup_gesture: None,
     shown: false, last: None, held: [false; 2],
 });
 static SHOWN: AtomicU64 = AtomicU64::new(0);
@@ -54,6 +58,8 @@ pub struct Hints {
     manual: bool,
     offer: bool,
     pending: bool,
+    mouse: bool,
+    keyboard: bool,
     language: String,
     theme: &'static str,
     accent: Option<String>,
@@ -71,6 +77,8 @@ fn hints(app: &AppHandle, state: &State) -> Hints {
         manual: state.manual,
         offer: state.offer,
         pending: state.pending,
+        mouse: state.mouse,
+        keyboard: state.keyboard,
         language: match user.settings.language.as_str() {
             id @ ("en" | "de" | "es" | "fr" | "it" | "ru") => id.to_owned(),
             _ => String::new(),
@@ -99,13 +107,19 @@ fn setup_identity(window: isize) -> Option<(u32, u64)> {
     Some((pid, crate::launch_curtain::live_process_creation(pid)?))
 }
 
+/// The shortcut just turned the pad into a mouse and keyboard: its hints show again even if R3 hid them last time.
+#[cfg(windows)]
+pub(crate) fn mouse_started() {
+    STATE.lock().unwrap_or_else(|error| error.into_inner()).mouse_off = false;
+}
+
 /// Only current pad activity may reveal hints on a game's configuration window.
 #[cfg(windows)]
 pub(crate) fn tick(app: &AppHandle, front: isize, scope: Option<Scope>, activity: bool, l3: bool, r3: bool) {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     let pressed = [l3 && !state.held[0], r3 && !state.held[1]];
     state.held = [l3, r3];
-    let dialog = matches!(scope, Some(Scope::GameDialog(_) | Scope::SteamPrompt(_)));
+    let dialog = matches!(scope, Some(Scope::AppDialog | Scope::GameDialog(_) | Scope::SteamPrompt(_)));
     let manual = scope == Some(Scope::ManualConfiguration);
     let offer = scope == Some(Scope::OfferSetup);
     let pending = offer && crate::setup_pad::pending();
@@ -130,22 +144,26 @@ pub(crate) fn tick(app: &AppHandle, front: isize, scope: Option<Scope>, activity
         return;
     };
     let browser = scope == Scope::Browser;
-    let mut changed = state.browser != browser;
+    let mouse = scope == Scope::Anywhere;
+    let keyboard = crate::external_keyboard::manual_scope(scope);
+    let mut changed = state.browser != browser || state.mouse != mouse || state.keyboard != keyboard;
     state.browser = browser;
+    state.mouse = mouse;
+    state.keyboard = keyboard;
     if pressed[1] {
-        state.off = !state.off;
-        if state.off && state.shown { state.shown = false; conceal(app, hints(app, &state), FADE); }
+        if mouse { state.mouse_off = !state.mouse_off; } else { state.off = !state.off; }
+        if (if mouse { state.mouse_off } else { state.off }) && state.shown { state.shown = false; conceal(app, hints(app, &state), FADE); }
     }
     if pressed[0] {
         if !manual && !offer { state.full = !state.full; }
-        state.off = false;
+        if mouse { state.mouse_off = false; } else { state.off = false; }
         changed = true;
     }
-    if state.off { return; }
+    if if mouse { state.mouse_off } else { state.off } { return; }
     let now = Instant::now();
     if activity || pressed[0] || pressed[1] { state.last = Some(now); }
     if setup && activity && state.setup_gesture.is_none() { state.setup_gesture = setup_identity(front); }
-    let fresh = state.last.is_some_and(|at| now.duration_since(at) < STAY);
+    let fresh = mouse || state.last.is_some_and(|at| now.duration_since(at) < STAY);
     if fresh && (!state.shown || changed) {
         state.shown = true;
         reveal(app, front, scope, hints(app, &state));

@@ -5,8 +5,8 @@ use std::{fs, io, path::{Path, PathBuf}};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
-use super::{local, tell, Direction, EpicCloudObservation, Phase, Synced, SyncOutcome, BACKUPS, STATE, TOLD};
-use crate::{epic_manifest::writer, model::{now, Game}, store::AppState};
+use super::{local, tell, Direction, EpicCloudObservation, Found, Phase, Resolution, SaveCopy, Synced, SyncOutcome, BACKUPS, STATE};
+use crate::{epic_manifest::writer, failure::{self, Code}, model::{now, Game}, store::AppState};
 
 #[path = "cloud_saves_epic_folders.rs"]
 mod folders;
@@ -54,16 +54,16 @@ impl Cloud {
     }
 }
 
-pub(super) async fn sync(app: &AppHandle, game: &Game, phase: Phase) -> SyncOutcome {
+pub(super) async fn sync(app: &AppHandle, game: &Game, phase: Phase, resolution: Option<&Resolution>) -> (SyncOutcome, Option<Found>) {
     let result = if phase != Phase::BeforeLaunch {
-        tokio::time::timeout(std::time::Duration::from_secs(300), sync_game(app, game, phase))
+        tokio::time::timeout(std::time::Duration::from_secs(300), sync_game(app, game, phase, resolution))
             .await.unwrap_or(Err(Failure::Service(Error::Unavailable)))
     } else {
-        sync_game(app, game, phase).await
+        sync_game(app, game, phase, resolution).await
     };
     result.unwrap_or_else(|error| {
         log_failure(&error);
-        SyncOutcome::Unavailable
+        (SyncOutcome::Unavailable, None)
     })
 }
 
@@ -143,9 +143,9 @@ async fn observe_game(app: &AppHandle, game: &Game, read_bundle: bool) -> Result
     }))
 }
 
-async fn sync_game(app: &AppHandle, game: &Game, phase: Phase) -> Result<SyncOutcome, Failure> {
+async fn sync_game(app: &AppHandle, game: &Game, phase: Phase, resolution: Option<&Resolution>) -> Result<(SyncOutcome, Option<Found>), Failure> {
     let Some(SaveContext { cloud, attributes, root, filters }) = prepare(app, game).await? else {
-        return Ok(SyncOutcome::Unavailable);
+        return Ok((SyncOutcome::Unavailable, None));
     };
     let state = app.state::<AppState>();
     let listing = cloud.list().await?;
@@ -178,8 +178,26 @@ async fn sync_game(app: &AppHandle, game: &Game, phase: Phase) -> Result<SyncOut
     if latest.is_none() && matches!(direction, Direction::Conflict) && !inventory.files.is_empty() {
         direction = Direction::Upload;
     }
+    let seen = format!("{key}|{}|{cloud_marker}", inventory.marker);
+    if let Some(resolution) = resolution {
+        if seen != resolution.seen {
+            failure::log("INFO", Code::SaveConflictChanged, &format!("saves {}: the saves changed after the choice was shown, nothing written", game.id));
+            return Ok((SyncOutcome::Unavailable, None));
+        }
+        if direction == Direction::Conflict { direction = resolution.keep; }
+    }
+    if phase != Phase::Resolve && direction == Direction::Conflict {
+        // The player chooses first (save_conflict.rs); nothing is written before.
+        let (files, bytes) = match remote.as_ref() {
+            Some((_, manifest)) => restore::contents(manifest, &filters).map_err(restore_failure)?,
+            None => (0, 0),
+        };
+        let modified = latest.and_then(|(_, object)| object.modified());
+        let copy = SaveCopy { modified, bytes: Some(bytes), files: Some(files) };
+        return Ok((SyncOutcome::Conflict, Some(Found { local: SaveCopy::of(&inventory.files), cloud: copy, seen })));
+    }
     let (updated, outcome) = match (direction, phase) {
-        (Direction::Download, Phase::BeforeLaunch | Phase::Manual) if latest.is_some() => {
+        (Direction::Download, Phase::BeforeLaunch | Phase::Manual | Phase::Resolve) if latest.is_some() => {
             let work = Staging::new(state.dir())?;
             let (_, manifest) = remote.ok_or(Failure::InvalidSave)?;
             let staged = restore::stage(&cloud.http, &listing, &manifest, &filters, &work.0.join("download"))
@@ -194,33 +212,46 @@ async fn sync_game(app: &AppHandle, game: &Game, phase: Phase) -> Result<SyncOut
             folders::safe_target(&root)?;
             let backups = state.dir().join(BACKUPS);
             folders::safe_target(&backups)?;
-            local::back_up_files(&root, &backups, &key, now(), &inventory.files)?;
+            // A copy the player chose to replace is kept for good; a plain sync keeps the newest five.
+            if phase == Phase::Resolve {
+                if local::keep_aside(&root, &backups, &game.id, "local", now(), &inventory.files)?.is_some() {
+                    failure::log("INFO", Code::SaveBackupKept, &format!("saves {}: this PC's copy kept in Save backups before the cloud's", game.id));
+                }
+            } else {
+                local::back_up_files(&root, &backups, &key, now(), &inventory.files)?;
+            }
             if inventory.marker != fingerprint(&root, &filters)? { return Err(Failure::Changed); }
             restore::commit(&staged, &root).map_err(restore_failure)?;
             (Synced { local: fingerprint(&root, &filters)?, cloud: cloud_marker, at: now() }, "downloaded")
         }
-        (Direction::Upload, Phase::AfterSession | Phase::Manual) if !inventory.files.is_empty() => {
+        (Direction::Upload, Phase::AfterSession | Phase::Manual | Phase::Resolve) if !inventory.files.is_empty() => {
+            if let (Phase::Resolve, Some((_, manifest))) = (phase, remote.as_ref()) {
+                // The cloud's copy, verified and kept before this PC's goes up over it.
+                let work = Staging::new(state.dir())?;
+                let staged = restore::stage(&cloud.http, &listing, manifest, &filters, &work.0.join("download"))
+                    .await.map_err(restore_failure)?;
+                let copy = staged.files_root();
+                let backups = state.dir().join(BACKUPS);
+                folders::safe_target(&backups)?;
+                if local::keep_aside(&copy, &backups, &game.id, "cloud", now(), &local::list(&copy)?)?.is_some() {
+                    failure::log("INFO", Code::SaveBackupKept, &format!("saves {}: the cloud's copy kept in Save backups before this PC's", game.id));
+                }
+            }
             let cloud_marker = upload(&cloud, state.dir(), &root, &filters, &attributes, &inventory, (&listing, &cloud_marker), |manifest, length, digest| {
                 history.0.insert(pending_key.clone(), Synced { local: inventory.marker.clone(), cloud: format!("{manifest}|{length}|{digest}"), at: now() });
                 history.save(&state_path).map_err(Failure::from)
             }).await?;
             (Synced { local: inventory.marker, cloud: cloud_marker, at: now() }, "uploaded")
         }
-        (Direction::Conflict, _) => {
-            let seen = format!("{key}|{}|{cloud_marker}", inventory.marker);
-            let first = TOLD.lock().unwrap_or_else(|error| error.into_inner()).insert(seen);
-            if first || phase == Phase::Manual {
-                tell(app, game, "conflict");
-            }
-            return Ok(SyncOutcome::Conflict);
-        }
-        _ => return Ok(SyncOutcome::Unchanged),
+        // A conflict is asked above, and the choice replaces it before it gets here.
+        (Direction::Conflict, _) => return Ok((SyncOutcome::Conflict, None)),
+        _ => return Ok((SyncOutcome::Unchanged, None)),
     };
     history.0.insert(key, updated);
     history.0.remove(&pending_key);
     history.save(&state_path)?;
     tell(app, game, outcome);
-    Ok(SyncOutcome::Synced)
+    Ok((SyncOutcome::Synced, None))
 }
 
 fn state_key(game: &Game, account: &str, root: &Path, attributes: &transport::CloudAttributes) -> String {

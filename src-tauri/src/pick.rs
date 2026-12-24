@@ -92,14 +92,33 @@ pub fn list_dir(path: Option<&str>, images: bool, audio: bool, all_files: bool) 
 
 fn top_level() -> Listing {
     #[cfg(windows)]
-    let entries = windows_drives();
+    let entries = drives(true);
     #[cfg(not(windows))]
     let entries = vec![Entry { name: "/".into(), path: "/".into(), kind: "drive".into(), size: None }];
     Listing { path: None, parent: None, entries }
 }
 
+/// The drives of this PC, for what must stay on it (moving a game).
 #[cfg(windows)]
-pub(crate) fn windows_drives() -> Vec<Entry> {
+pub(crate) fn windows_drives() -> Vec<Entry> { drives(false) }
+
+/// Issue #22: a music library kept on a NAS was on a drive (Z:, N:) the picker didn't list, and its path
+/// had to be typed. Mapped network drives are listed after the local ones, named by their share. The name
+/// comes from the mapping itself, so a share that is switched off never keeps the picker waiting.
+#[cfg(windows)]
+fn network_share(letter: &str) -> Option<String> {
+    #[link(name = "mpr")]
+    extern "system" { fn WNetGetConnectionW(local: *const u16, remote: *mut u16, length: *mut u32) -> u32; }
+    let local: Vec<u16> = letter.encode_utf16().chain([0]).collect();
+    let mut remote = [0u16; 520];
+    let mut length = remote.len() as u32;
+    if unsafe { WNetGetConnectionW(local.as_ptr(), remote.as_mut_ptr(), &mut length) } != 0 { return None; }
+    let share = String::from_utf16_lossy(remote.split(|&ch| ch == 0).next().unwrap_or_default()).trim().to_owned();
+    (!share.is_empty()).then_some(share)
+}
+
+#[cfg(windows)]
+fn drives(network: bool) -> Vec<Entry> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{
         Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW},
@@ -114,8 +133,14 @@ pub(crate) fn windows_drives() -> Vec<Entry> {
         if logical & (1 << (letter - b'A')) == 0 { return None; }
         let path = format!("{}:\\", letter as char);
         let wide: Vec<_> = path.encode_utf16().chain([0]).collect();
-        // A mapped network drive belongs to Network locations, not the local drive list.
-        if !matches!(unsafe { GetDriveTypeW(wide.as_ptr()) }, 2 | 3 | 5 | 6) { return None; }
+        let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+        if kind == 4 {
+            if !network { return None; }
+            let letter = format!("{}:", letter as char);
+            let name = network_share(&letter).map(|share| format!("{share} ({letter})")).unwrap_or(letter);
+            return Some((true, Entry { name, path, kind: "drive".into(), size: None }));
+        }
+        if !matches!(kind, 2 | 3 | 5 | 6) { return None; }
         let mut file = SHFILEINFOW::default();
         let has_display = unsafe {
             SHGetFileInfoW(wide.as_ptr(), 0, &mut file, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_DISPLAYNAME)
@@ -134,10 +159,12 @@ pub(crate) fn windows_drives() -> Vec<Entry> {
             if label.is_empty() { letter.clone() } else { format!("{label} ({letter})") }
         };
         let name = if name.is_empty() { letter } else { name };
-        Some(Entry { name, path, kind: "drive".into(), size: None })
-    }).collect();
+        Some((false, Entry { name, path, kind: "drive".into(), size: None }))
+    }).collect::<Vec<_>>();
     if com >= 0 { unsafe { CoUninitialize() }; }
-    entries
+    let mut entries = entries;
+    entries.sort_by_key(|(remote, _)| *remote);
+    entries.into_iter().map(|(_, entry)| entry).collect()
 }
 
 #[cfg(all(test, windows))]

@@ -68,11 +68,12 @@ mod native {
     pub(crate) fn install(app: &AppHandle) {
         unsafe { SetUnhandledExceptionFilter(Some(on_crash)); }
         let started = Instant::now();
-        if let Some(main) = app.get_webview("main") { watch_processes(&main); }
+        follow_views(app);
         let app = app.clone();
         let _ = std::thread::Builder::new().name("main-thread-watch".into()).spawn(move || {
             let mut stuck_since: Option<u64> = None;
             loop {
+                follow_views(&app);
                 if !QUEUED.swap(true, Ordering::AcqRel) && app.run_on_main_thread(move || {
                     BEAT.store(started.elapsed().as_millis() as u64, Ordering::Release);
                     QUEUED.store(false, Ordering::Release);
@@ -85,8 +86,8 @@ mod native {
                         stuck_since = Some(now - silent);
                         let mut foreground_pid = 0;
                         unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut foreground_pid)); }
-                        crate::log::warn(&format!("main thread unresponsive for {} s (aster pid {}, foreground pid {})",
-                            silent / 1000, std::process::id(), foreground_pid));
+                        crate::log::warn(&format!("main thread unresponsive for {} s (aster pid {}, foreground pid {}){}",
+                            silent / 1000, std::process::id(), foreground_pid, super::held_by()));
                     }
                     Some(since) if silent < 2_000 => {
                         crate::log::warn(&format!("main thread responsive again after {} s", now.saturating_sub(since) / 1000));
@@ -96,6 +97,30 @@ mod native {
                 }
             }
         });
+    }
+
+    /// Labels of the views already followed. A label that disappears and comes back is a view
+    /// recreated, and is followed again.
+    static WATCHED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+    static FAILURES: std::sync::Mutex<super::Dedupe> = std::sync::Mutex::new(super::Dedupe::new());
+
+    /// Follows every WebView2 view Aster has, the ones opened later included (checked each second).
+    pub(crate) fn follow_views(app: &AppHandle) {
+        let labels: Vec<(String, tauri::Webview)> = app.webviews().into_iter().collect();
+        let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+        let watched = watched.get_or_insert_with(Default::default);
+        let gone: Vec<String> = watched.iter().filter(|label| !labels.iter().any(|(l, _)| l == *label)).cloned().collect();
+        for label in gone { watched.remove(&label); super::note_view_gone(&label); }
+        for (label, view) in labels {
+            if watched.insert(label.clone()) {
+                // Home's panel and the app views come and go all the time; only a view back
+                // after the browser process fell is a recreation worth a line.
+                if super::note_view_back(&label) && super::after_browser_exit(Instant::now()) {
+                    crate::failure::warn(crate::failure::Code::WebviewRecreated, &format!("webview {label}: view created again"));
+                }
+                watch_processes(&view);
+            }
+        }
     }
 
     pub(crate) fn watch_processes(webview: &tauri::Webview) {
@@ -116,15 +141,25 @@ mod native {
                 let Some(args) = args else { return Ok(()) };
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
                 let _ = args.ProcessFailedKind(&mut kind);
-                let mut detail = String::new();
+                let (mut reason, mut code) = (None, None);
                 if let Ok(more) = args.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
-                    let mut reason = Default::default();
-                    let mut code = 0i32;
-                    let _ = more.Reason(&mut reason);
-                    let _ = more.ExitCode(&mut code);
-                    detail = format!(" reason={} exit=0x{:08x}", reason.0, code as u32);
+                    let mut value = Default::default();
+                    let mut exit = 0i32;
+                    if more.Reason(&mut value).is_ok() { reason = Some(value.0); }
+                    if more.ExitCode(&mut exit).is_ok() { code = Some(exit); }
                 }
-                crate::log::warn(&format!("webview {label}: a WebView2 process failed, kind={}{detail}", kind.0));
+                let failure = super::Failed { kind: kind.0, reason, exit: code };
+                if failure.code() == crate::failure::Code::WebviewBrowserExited { super::note_browser_exit(Instant::now()); }
+                let first = FAILURES.lock().unwrap_or_else(|e| e.into_inner()).note(failure, Instant::now());
+                if first {
+                    let home = crate::home_timing::last_step();
+                    crate::failure::warn(failure.code(), &super::failure_line(&label, failure, home.as_ref()));
+                    // Near a Home transition the failure also goes on the Home timeline, so a flash or a
+                    // black frame between two steps can be told apart from a process that fell.
+                    if home.is_some_and(|(_, ago)| ago < super::HOME_NEAR) {
+                        crate::home_timing::mark(&format!("webview-{}", failure.code().as_str().trim_start_matches("webview.")));
+                    }
+                }
                 if label == "main"
                     && (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
                         || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED)
@@ -150,6 +185,198 @@ mod native {
             let mut token = Default::default();
             let _ = core.add_ProcessFailed(&handler, &mut token);
         });
+    }
+}
+
+/// One ProcessFailed report: COREWEBVIEW2_PROCESS_FAILED_KIND, and with the newer
+/// interface COREWEBVIEW2_PROCESS_FAILED_REASON and the process exit code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Failed { kind: i32, reason: Option<i32>, exit: Option<i32> }
+
+/// A Home step this close to a failure is put next to it on the Home timeline.
+#[cfg_attr(not(windows), allow(dead_code))]
+const HOME_NEAR: std::time::Duration = std::time::Duration::from_secs(10);
+/// One failure of a process every view shares (browser, GPU) reaches each view: within this
+/// time the same report from another view is counted, not written again.
+const SAME_FAILURE: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl Failed {
+    /// Microsoft's process-related events page: the browser process takes every view with it and
+    /// they must be created again; a renderer that exited or hangs needs its page reloaded; the GPU
+    /// process and the utility helpers are started again by WebView2 itself.
+    fn code(self) -> crate::failure::Code {
+        use crate::failure::Code;
+        match self.kind {
+            0 => Code::WebviewBrowserExited,
+            1 => Code::WebviewRendererExited,
+            2 => Code::WebviewRendererUnresponsive,
+            3 => Code::WebviewFrameExited,
+            6 => Code::WebviewGpuExited,
+            _ => Code::WebviewHelperExited,
+        }
+    }
+
+    /// What the failure means for what the player sees.
+    fn effect(self) -> &'static str {
+        match self.kind {
+            0 => "every view is gone until it is created again",
+            1 => "this page is blank until it is reloaded",
+            2 => "this page is frozen, its renderer does not answer",
+            3 => "a frame inside the page went blank",
+            6 => "WebView2 restarts its GPU process by itself; at most a flash",
+            _ => "WebView2 restarts the helper by itself; nothing to see",
+        }
+    }
+
+    /// Reports from several views about one process: the browser and GPU processes are shared.
+    fn shared(self) -> bool { !matches!(self.kind, 1..=3) }
+}
+
+fn reason_name(reason: i32) -> &'static str {
+    match reason {
+        0 => "unexpected",
+        1 => "unresponsive",
+        2 => "terminated",
+        3 => "crashed",
+        4 => "launch_failed",
+        5 => "out_of_memory",
+        6 => "profile_deleted",
+        _ => "other",
+    }
+}
+
+/// What was last written, so a shared failure reported by every view is one line.
+struct Dedupe { last: Option<(Failed, std::time::Instant)> }
+
+impl Dedupe {
+    const fn new() -> Self { Self { last: None } }
+
+    /// Whether this report must be written: false for the same shared failure from another view.
+    fn note(&mut self, failure: Failed, now: std::time::Instant) -> bool {
+        if self.last.is_some_and(|(last, at)| failure.shared() && last == failure
+            && now.saturating_duration_since(at) < SAME_FAILURE) {
+            return false;
+        }
+        self.last = Some((failure, now));
+        true
+    }
+}
+
+fn failure_line(label: &str, failure: Failed, home: Option<&(String, std::time::Duration)>) -> String {
+    let reason = failure.reason.map_or("unknown", reason_name);
+    let exit = failure.exit.map_or_else(|| "unknown".to_owned(), |code| format!("0x{:08x}", code as u32));
+    let home = home.map_or_else(|| "none".to_owned(), |(step, ago)| format!("{step} {} ms before", ago.as_millis()));
+    format!("webview {label}: WebView2 process failed, kind={} reason={reason} exit={exit}: {}; last Home step: {home}",
+        failure.kind, failure.effect())
+}
+
+/// The command the page asked for that is running right now, so a main thread that stops answering can be
+/// told apart from one that is only busy: the log line names what held it.
+static RUNNING: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+pub(crate) struct Running;
+
+impl Running {
+    pub(crate) fn start(command: &str) -> Self {
+        *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some((command.to_owned(), std::time::Instant::now()));
+        Self
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) { *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+}
+
+/// « while it ran the command x for n s», or nothing when no command of the page is running.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn held_by() -> String {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .filter(|(_, since)| since.elapsed() >= std::time::Duration::from_secs(1))
+        .map(|(command, since)| format!(", while it ran the command {command} for {} s", since.elapsed().as_secs()))
+        .unwrap_or_default()
+}
+
+static BROWSER_EXIT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// A view opened again this soon after the browser process exited is its recreation.
+const RECREATION_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn note_browser_exit(now: std::time::Instant) {
+    *BROWSER_EXIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn after_browser_exit(now: std::time::Instant) -> bool {
+    BROWSER_EXIT.lock().unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|at| now.saturating_duration_since(at) < RECREATION_WINDOW)
+}
+
+/// Views seen closed, so their return reads as a recreation rather than a first start.
+static CLOSED_VIEWS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn note_view_gone(label: &str) {
+    let mut closed = CLOSED_VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    if !closed.iter().any(|l| l == label) { closed.push(label.to_owned()); }
+}
+
+/// Whether this view had been seen closed before: it is a recreation.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn note_view_back(label: &str) -> bool {
+    let mut closed = CLOSED_VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let before = closed.len();
+    closed.retain(|l| l != label);
+    closed.len() != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::failure::Code;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn each_process_failure_has_its_own_code_and_effect() {
+        let of = |kind| Failed { kind, reason: Some(3), exit: Some(-1) };
+        assert_eq!(of(0).code(), Code::WebviewBrowserExited);
+        assert_eq!(of(1).code(), Code::WebviewRendererExited);
+        assert_eq!(of(2).code(), Code::WebviewRendererUnresponsive);
+        assert_eq!(of(3).code(), Code::WebviewFrameExited);
+        assert_eq!(of(6).code(), Code::WebviewGpuExited);
+        assert_eq!(of(4).code(), Code::WebviewHelperExited);
+        assert_eq!(of(9).code(), Code::WebviewHelperExited);
+        assert!(of(6).effect().contains("by itself"));
+        let line = failure_line("main", of(6), Some(&("panel-shown".into(), Duration::from_millis(240))));
+        assert!(line.contains("kind=6 reason=crashed exit=0xffffffff") && line.contains("panel-shown 240 ms before"), "{line}");
+        assert!(failure_line("main", Failed { kind: 1, reason: None, exit: None }, None).contains("reason=unknown exit=unknown"));
+    }
+
+    #[test]
+    fn a_shared_failure_reported_by_every_view_is_written_once() {
+        let mut seen = Dedupe::new();
+        let now = Instant::now();
+        let gpu = Failed { kind: 6, reason: Some(3), exit: Some(5) };
+        assert!(seen.note(gpu, now));
+        assert!(!seen.note(gpu, now + Duration::from_millis(40)));
+        assert!(!seen.note(gpu, now + Duration::from_secs(1)));
+        // Later, it is a new failure.
+        assert!(seen.note(gpu, now + Duration::from_secs(5)));
+        // A renderer belongs to one view: two renderers exiting together are both written.
+        let page = Failed { kind: 1, reason: Some(3), exit: Some(5) };
+        assert!(seen.note(page, now + Duration::from_secs(6)));
+        assert!(seen.note(page, now + Duration::from_secs(6)));
+    }
+
+    #[test]
+    fn a_view_closed_and_opened_again_is_a_recreation() {
+        assert!(!note_view_back("test-view"));
+        note_view_gone("test-view");
+        assert!(note_view_back("test-view"));
+        assert!(!note_view_back("test-view"));
+        let now = Instant::now();
+        note_browser_exit(now);
+        assert!(after_browser_exit(now + Duration::from_secs(5)));
+        assert!(!after_browser_exit(now + RECREATION_WINDOW));
     }
 }
 
@@ -184,10 +411,27 @@ impl ::log::Log for LibraryLog {
             crate::log::write(level, &format!("{}: (message withheld: it mentions credentials)", record.target()));
             return;
         }
-        crate::log::write(level, &format!("{}: {}", record.target(), crate::log::emulation_line(&text)));
+        crate::log::write(level, &format!("{}: {}", record.target(), crate::log::emulation_line(&spelled_for_the_log(&text))));
     }
 
     fn flush(&self) {}
+}
+
+/// Spotify's player says «error audio key 0 1» and «Unable to load key (…); refusal code Some((0, 1))». The log
+/// cuts a line at the word «key» followed by a space, as it would a secret, so the one thing worth reading (the
+/// code of the refusal) never reached it (the UK player's report, 23 Dec). These lines carry codes, not keys.
+fn spelled_for_the_log(text: &str) -> String {
+    text.replace("audio key ", "audiokey ").replace("load key ", "load key, ")
+}
+
+#[test]
+fn spotifys_refusal_code_reaches_the_log() {
+    for said in ["error audio key 0 1", "Unable to load key (try after a 500 ms pause): Service unavailable; refusal code Some((0, 1))",
+        "Unable to load key for about a minute and a half; the track is skipped"] {
+        let logged = crate::log::emulation_line(&spelled_for_the_log(said));
+        assert!(!logged.contains("[redacted]"), "{logged}");
+    }
+    assert!(crate::log::emulation_line(&spelled_for_the_log("error audio key 0 1")).ends_with("0 1"));
 }
 
 static LIBRARY_LOG: LibraryLog = LibraryLog;

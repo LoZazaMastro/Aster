@@ -134,6 +134,8 @@
   opacity: .62;
 }
 .np-stage[data-effect="lyrics"] .np-effect-label {
+  /* Over the lyrics the clock and the weather hold the top right corner: the name goes above the hints. */
+  inset: auto var(--pad-x) calc(clamp(14px, 3.4vh, 72px) + clamp(34px, 4.8vh, 100px)) auto;
   color: #fff;
 }
 @media (prefers-reduced-motion: reduce) {

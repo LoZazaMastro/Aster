@@ -167,7 +167,7 @@
 
    <!-- Pages: only one is visible; Setup.cs cross-fades them. -->
    <Grid x:Name="Pages" Grid.Row="2" Margin="48,30,48,0">
-    <!-- One question per page. Installing: Welcome, Terms, Where, Shortcuts. Uninstalling: Welcome, Keep. Then Result. -->
+    <!-- One question per page. Installing: Welcome, Terms, Where, Access, Shortcuts. Uninstalling: Welcome, Keep. Then Result. -->
     <StackPanel x:Name="Welcome" VerticalAlignment="Top">
      <TextBlock x:Name="WelcomeTitle" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
      <TextBlock x:Name="WelcomeText" Style="{StaticResource Body}"/>
@@ -177,6 +177,7 @@
      <ScrollViewer x:Name="TermsView" MaxHeight="202" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="True">
       <StackPanel Margin="0,0,8,0">
        <TextBlock x:Name="TermsUse" Style="{StaticResource Body}" MaxWidth="736"/>
+            <TextBlock x:Name="TermsController" Style="{StaticResource Body}" MaxWidth="736" Margin="0,10,0,0"/>
        <TextBlock x:Name="TermsWarranty" Style="{StaticResource Body}" MaxWidth="736" Margin="0,10,0,0"/>
        <TextBlock x:Name="TermsRights" Style="{StaticResource Body}" MaxWidth="736" Margin="0,10,0,0" Foreground="#202022"/>
       </StackPanel>
@@ -192,6 +193,13 @@
        <TextBlock x:Name="Folder" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" FontSize="14"/>
       </DockPanel>
      </Border>
+    </StackPanel>
+    <!-- What the controller helper for administrator windows adds to this PC, said plainly (ControllerAccess in Setup.cs). -->
+    <StackPanel x:Name="Access" VerticalAlignment="Top" Visibility="Collapsed">
+     <TextBlock x:Name="AccessTitle" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+     <TextBlock x:Name="AccessText" Style="{StaticResource Body}" FontSize="13.5" LineHeight="20"/>
+     <TextBlock x:Name="AccessKey" Style="{StaticResource Body}" FontSize="13.5" LineHeight="20" Margin="0,8,0,0"/>
+     <TextBlock x:Name="AccessNote" Style="{StaticResource Label}" Margin="0,16,0,0"/>
     </StackPanel>
     <StackPanel x:Name="Shortcuts" VerticalAlignment="Top" Visibility="Collapsed">
      <TextBlock x:Name="ShortcutsTitle" Style="{StaticResource Heading}" Margin="0,0,0,8"/>

@@ -7,6 +7,7 @@ use futures::stream::{self, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::failure::{Code, Failure};
 use crate::library::steam_cdn_art;
 use crate::model::{now, Art};
 use crate::store::{GameAssociation, ResolvedArt};
@@ -54,6 +55,8 @@ pub async fn resolve(games: Vec<Lookup>, sgdb_key: String) -> HashMap<String, Re
                 }
                 if g.source == "gog" {
                     if let Some(a) = gog(&http, &g.source_id).await {
+                        // Andrea, 21 Dec: GOG's portrait is 342×482, not 600×900. It comes after the
+                        // 600×900 grids, and is the cover only when there is none.
                         art.extend(&a);
                     }
                 }
@@ -218,11 +221,14 @@ pub(crate) async fn discord_game_art(state: tauri::State<'_, crate::AppState>, t
 enum SceneProvider { Grid, Steam, Xbox }
 
 async fn activity_sources(state: &crate::AppState, title: &str, provider: SceneProvider) -> Vec<String> {
-    let budget = Duration::from_secs(2);
+    let budget = Duration::from_secs(5);
     if matches!(provider, SceneProvider::Steam) {
         let http = client();
         return match tokio::time::timeout(budget, steam_exact(&http, title)).await {
-            Ok(Some(appid)) => activity_heroes(steam_cdn_art(appid).hero),
+            // The store's wide capsule stands in where a game has no library background.
+            Ok(Some(appid)) => activity_heroes(steam_cdn_art(appid).hero.into_iter().take(1)
+                .chain([format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/capsule_616x353.jpg")])
+                .chain(steam_cdn_art(appid).hero.into_iter().skip(1))),
             _ => Vec::new(),
         };
     }
@@ -241,7 +247,8 @@ async fn activity_sources(state: &crate::AppState, title: &str, provider: SceneP
             let urls = activity_heroes(items.into_iter()
                 .filter(|item| !item.animated && !item.sensitive_motion
                     && item.width.zip(item.height).is_none_or(|(w, h)| w > h))
-                .map(|item| item.url));
+                // The card is a few hundred pixels wide: the provider's reduced copy, not the 4K original.
+                .map(|item| if item.thumb.is_empty() { item.url } else { item.thumb }));
             if !urls.is_empty() { return urls; }
         }
     }
@@ -275,7 +282,10 @@ async fn gog(http: &reqwest::Client, id: &str) -> Option<Art> {
     let links = v.get("_links")?;
     let href = |k: &str| links.get(k).and_then(|l| l.get("href")).and_then(Value::as_str).map(String::from);
     Some(Art {
-        cover: href("boxArtImage").into_iter().collect(),
+        cover: href("boxArtImage").map(|box_art| {
+            let vertical = gog_vertical_cover(&box_art);
+            if vertical == box_art { vec![box_art] } else { vec![vertical, box_art] }
+        }).unwrap_or_default(),
         hero: [href("galaxyBackgroundImage"), href("backgroundImage")].into_iter().flatten().collect(),
         logo: href("logo").into_iter().collect(),
         icon: href("iconSquare").into_iter().collect(),
@@ -306,7 +316,24 @@ pub(crate) async fn gog_portrait(product_id: String) -> Result<Option<String>, S
         && url.password().is_none() && url.query().is_none() && url.fragment().is_none()
         && matches!(url.host_str(), Some("images.gog-statics.com" | "images-1.gog-statics.com"
             | "images-2.gog-statics.com" | "images-3.gog-statics.com" | "images-4.gog-statics.com"));
+    // Keep the original in the portrait cache. The UI can request the Galaxy
+    // variant without losing an existing offline copy or changing cache keys.
     Ok(approved.then(|| url.into()))
+}
+
+/// Older GOG products can return a 171×241 box. Try Galaxy's 342×482
+/// variant first, with the original next in the list if the variant is absent.
+fn gog_vertical_cover(href: &str) -> String {
+    let Some((base, name)) = href.rsplit_once('/') else { return href.to_owned() };
+    let Some((hash, ext)) = name.split_once('.') else { return href.to_owned() };
+    let plain = (32..=64).contains(&hash.len()) && hash.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if matches!(base, "https://images.gog-statics.com" | "https://images-1.gog-statics.com"
+        | "https://images-2.gog-statics.com" | "https://images-3.gog-statics.com" | "https://images-4.gog-statics.com")
+        && plain && ext.eq_ignore_ascii_case("jpg") {
+        format!("{base}/{hash}_glx_vertical_cover.{ext}")
+    } else {
+        href.to_owned()
+    }
 }
 
 const SGDB: &str = "https://www.steamgriddb.com/api/v2";
@@ -329,6 +356,14 @@ async fn sgdb_search(http: &reqwest::Client, auth: &str, name: &str) -> Option<V
 }
 
 pub(crate) const SGDB_KEY_REJECTED: &str = "SteamGridDB rejected the API key";
+const SGDB_REJECTED: Failure = Failure::fixed(Code::SgdbKeyRejected, SGDB_KEY_REJECTED);
+const SGDB_LIMITED: Failure = Failure::fixed(Code::SgdbRateLimited, "SteamGridDB request limit reached");
+pub(crate) const SGDB_UNREACHABLE: Failure = Failure::fixed(Code::SgdbUnreachable, "Could not reach SteamGridDB");
+
+/// A rejected key or the request limit: further SteamGridDB reads in the same pass would fail the same way.
+pub(crate) fn sgdb_stops_for_now(error: &Failure) -> bool {
+    error.is(Code::SgdbKeyRejected) || error.is(Code::SgdbRateLimited)
+}
 
 /// Retry idempotent artwork reads once on a brief transport or service outage.
 pub(crate) async fn send_art_read(request: reqwest::RequestBuilder) -> Result<reqwest::Response, reqwest::Error> {
@@ -353,14 +388,15 @@ pub(crate) async fn send_art_read(request: reqwest::RequestBuilder) -> Result<re
     retry.send().await
 }
 
-pub(crate) async fn sgdb_checked_data(request: reqwest::RequestBuilder) -> Result<Vec<Value>, &'static str> {
+pub(crate) async fn sgdb_checked_data(request: reqwest::RequestBuilder) -> Result<Vec<Value>, Failure> {
     use reqwest::StatusCode as Status;
     match sgdb_read(request).await {
-        Ok(response) => response.get("data").and_then(Value::as_array).cloned().ok_or("Invalid SteamGridDB response"),
-        Err(SgdbReadError::Status(Status::UNAUTHORIZED | Status::FORBIDDEN)) => Err(SGDB_KEY_REJECTED),
-        Err(SgdbReadError::Status(Status::TOO_MANY_REQUESTS)) => Err("SteamGridDB request limit reached"),
+        Ok(response) => response.get("data").and_then(Value::as_array).cloned()
+            .ok_or(Failure::fixed(Code::SgdbInvalidResponse, "Invalid SteamGridDB response")),
+        Err(SgdbReadError::Status(Status::UNAUTHORIZED | Status::FORBIDDEN)) => Err(SGDB_REJECTED),
+        Err(SgdbReadError::Status(Status::TOO_MANY_REQUESTS)) => Err(SGDB_LIMITED),
         Err(SgdbReadError::Status(Status::NOT_FOUND)) => Ok(Vec::new()),
-        Err(_) => Err("Could not reach SteamGridDB"),
+        Err(_) => Err(SGDB_UNREACHABLE),
     }
 }
 
@@ -514,27 +550,34 @@ fn artwork_choice_matches(item: &Value, kind: &str, filters: &ChoiceFilters) -> 
 
 /// SteamGridDB's images of one kind for a game, best rated first, for the player to pick from.
 pub async fn choices(key: &str, kind: &str, store_path: Option<String>, steam_app_id: Option<u32>, name: &str, filters: &ChoiceFilters, selected: Option<u64>, cursor: Option<&str>) -> Result<ChoicePage, String> {
-    choices_with_matching(key, kind, store_path, steam_app_id, name, filters, false, selected, cursor).await
+    choices_with_matching(key, kind, store_path, steam_app_id, name, filters, false, selected, cursor).await.map_err(String::from)
 }
 
 pub(crate) async fn exact_missing_art_choices(
     key: &str, kind: &str, store_path: Option<String>, steam_app_id: Option<u32>, name: &str,
-) -> Result<Vec<Choice>, String> {
+) -> Result<Vec<Choice>, Failure> {
     choices_with_matching(key, kind, store_path, steam_app_id, name, &ChoiceFilters::default(), true, None, None).await.map(|page| page.options)
 }
 
-pub(crate) async fn emulation_art_choices(key: &str, kind: &str, title: &str, console: &str) -> Result<Vec<Choice>, String> {
+pub(crate) async fn store_grid_choices(
+    key: &str, store_path: Option<String>, steam_app_id: Option<u32>, name: &str,
+) -> Result<Vec<Choice>, Failure> {
+    let filters = ChoiceFilters { dimensions: Some("600x900".into()), ..ChoiceFilters::default() };
+    choices_with_matching(key, "cover", store_path, steam_app_id, name, &filters, true, None, None).await.map(|page| page.options)
+}
+
+pub(crate) async fn emulation_art_choices(key: &str, kind: &str, title: &str, console: &str) -> Result<Vec<Choice>, Failure> {
     let Some(id) = emulation_art_game(key, title, console).await? else { return Ok(Vec::new()); };
     let filters = ChoiceFilters { emulation_square: kind == "square_cover", ..ChoiceFilters::default() };
     choices_with_matching(key, kind, None, None, title, &filters, true, Some(id), None).await.map(|page| page.options)
 }
 
-pub(crate) async fn emulation_hero_choices(key: &str, id: u64, high_resolution: bool) -> Result<Vec<Choice>, String> {
+pub(crate) async fn emulation_hero_choices(key: &str, id: u64, high_resolution: bool) -> Result<Vec<Choice>, Failure> {
     let filters = ChoiceFilters { dimensions: high_resolution.then(|| "3840x1240".to_owned()), ..ChoiceFilters::default() };
     choices_with_matching(key, "hero", None, None, "", &filters, true, Some(id), None).await.map(|page| page.options)
 }
 
-pub(crate) async fn emulation_art_game(key: &str, title: &str, console: &str) -> Result<Option<u64>, String> {
+pub(crate) async fn emulation_art_game(key: &str, title: &str, console: &str) -> Result<Option<u64>, Failure> {
     if let Some(id) = emulation_art_game_named(key, title, console).await? { return Ok(Some(id)); }
     // Request 153: catalogs name games with their subtitle («Alpha Protocol: The Espionage RPG») where
     // SteamGridDB often has only the main title. Only when the full title finds nothing.
@@ -551,7 +594,7 @@ fn main_title(title: &str) -> Option<&str> {
     (main.split_whitespace().count() >= 2 || main.chars().filter(|c| c.is_alphanumeric()).count() >= 6).then_some(main)
 }
 
-async fn emulation_art_game_named(key: &str, title: &str, console: &str) -> Result<Option<u64>, String> {
+async fn emulation_art_game_named(key: &str, title: &str, console: &str) -> Result<Option<u64>, Failure> {
     let http = client();
     let auth = format!("Bearer {key}");
     let Some(request) = sgdb_search_request(&http, &auth, title) else { return Ok(None); };
@@ -568,11 +611,11 @@ async fn emulation_art_game_named(key: &str, title: &str, console: &str) -> Resu
         use reqwest::StatusCode as Status;
         let data = match sgdb_read(http.get(format!("{SGDB}/games/id/{id}")).header("Authorization", &auth)).await {
             Ok(data) => data,
-            Err(SgdbReadError::Status(Status::TOO_MANY_REQUESTS)) => return Err("SteamGridDB request limit reached".into()),
-            Err(SgdbReadError::Status(Status::UNAUTHORIZED | Status::FORBIDDEN)) => return Err(SGDB_KEY_REJECTED.into()),
+            Err(SgdbReadError::Status(Status::TOO_MANY_REQUESTS)) => return Err(SGDB_LIMITED),
+            Err(SgdbReadError::Status(Status::UNAUTHORIZED | Status::FORBIDDEN)) => return Err(SGDB_REJECTED),
             Err(SgdbReadError::Status(_)) => continue,
-            Err(SgdbReadError::InvalidJson) => return Err("Could not read the SteamGridDB game".into()),
-            Err(SgdbReadError::Transport) => return Err("Could not reach SteamGridDB".into()),
+            Err(SgdbReadError::InvalidJson) => return Err(Failure::fixed(Code::SgdbInvalidResponse, "Could not read the SteamGridDB game")),
+            Err(SgdbReadError::Transport) => return Err(SGDB_UNREACHABLE),
         };
         told |= data.get("data").and_then(|data| data.get("platforms")).and_then(Value::as_array).is_some_and(|platforms| !platforms.is_empty());
         if sgdb_console(data.get("data"), console) { explicit.push(candidate.clone()); }
@@ -636,7 +679,7 @@ fn dated_edition_id(rows: &[Value], base: &str, release: i64) -> Option<u64> {
     rows[index].get("id")?.as_u64()
 }
 
-async fn sgdb_gog_edition(http: &reqwest::Client, auth: &str, store_path: Option<&str>, name: &str) -> Result<Option<u64>, &'static str> {
+async fn sgdb_gog_edition(http: &reqwest::Client, auth: &str, store_path: Option<&str>, name: &str) -> Result<Option<u64>, Failure> {
     let Some(id) = store_path.and_then(|s| s.strip_prefix("gog/")) else { return Ok(None); };
     let Some(base) = gog_edition_base(name) else { return Ok(None); };
     let response = send_art_read(http.get(format!("https://api.gog.com/v2/games/{id}")).query(&[("locale", "en-US")]))
@@ -646,7 +689,7 @@ async fn sgdb_gog_edition(http: &reqwest::Client, auth: &str, store_path: Option
         .json().await.map_err(|_| "Could not reach GOG")?;
     let Some(release) = product.pointer("/_embedded/product/globalReleaseDate").and_then(Value::as_str)
         .and_then(|date| date.get(..19)).and_then(crate::accounts::parse_iso) else { return Ok(None); };
-    let request = sgdb_search_request(http, auth, &base).ok_or("Could not reach SteamGridDB")?;
+    let request = sgdb_search_request(http, auth, &base).ok_or(SGDB_UNREACHABLE)?;
     Ok(dated_edition_id(&sgdb_checked_data(request).await?, &base, release))
 }
 pub(crate) struct ChoicePage {
@@ -659,7 +702,7 @@ fn empty_choice_page() -> ChoicePage {
     ChoicePage { options: Vec::new(), next: None, fingerprint: None }
 }
 
-async fn choices_with_matching(key: &str, kind: &str, store_path: Option<String>, steam_app_id: Option<u32>, name: &str, filters: &ChoiceFilters, exact: bool, selected: Option<u64>, cursor: Option<&str>) -> Result<ChoicePage, String> {
+async fn choices_with_matching(key: &str, kind: &str, store_path: Option<String>, steam_app_id: Option<u32>, name: &str, filters: &ChoiceFilters, exact: bool, selected: Option<u64>, cursor: Option<&str>) -> Result<ChoicePage, Failure> {
     let (path, dimensions) = match kind {
         "cover" if exact => ("grids", Some("600x900,342x482,660x930")),
         "cover" => ("grids", None),
@@ -668,7 +711,7 @@ async fn choices_with_matching(key: &str, kind: &str, store_path: Option<String>
         "hero" => ("heroes", None),
         "logo" => ("logos", None),
         "icon" => ("icons", None),
-        other => return Err(format!("Unknown kind of art: {other}")),
+        other => return Err(format!("Unknown kind of art: {other}").into()),
     };
     let http = client();
     let auth = format!("Bearer {key}");
@@ -756,11 +799,11 @@ async fn choices_with_matching(key: &str, kind: &str, store_path: Option<String>
     }
     if cursor.is_none() && selected.is_none() && found.is_empty() {
         let gid = if exact {
-            let request = sgdb_search_request(&http, &auth, name).ok_or("Could not reach SteamGridDB")?;
+            let request = sgdb_search_request(&http, &auth, name).ok_or(SGDB_UNREACHABLE)?;
             let mut games = sgdb_checked_data(request).await?;
             let cleaned = crate::art_match::search_title(name);
             if exact_sgdb_id(&games, name).is_none() && normalize(&cleaned) != normalize(name) {
-                let request = sgdb_search_request(&http, &auth, &cleaned).ok_or("Could not reach SteamGridDB")?;
+                let request = sgdb_search_request(&http, &auth, &cleaned).ok_or(SGDB_UNREACHABLE)?;
                 games.extend(sgdb_checked_data(request).await?);
             }
             match exact_sgdb_id(&games, name) {
@@ -771,7 +814,7 @@ async fn choices_with_matching(key: &str, kind: &str, store_path: Option<String>
                 },
             }
         } else {
-            let request = sgdb_search_request(&http, &auth, name).ok_or("Could not reach SteamGridDB")?;
+            let request = sgdb_search_request(&http, &auth, name).ok_or(SGDB_UNREACHABLE)?;
             let games = sgdb_checked_data(request).await?;
             exact_sgdb_id(&games, name).or_else(|| games.first()?.get("id")?.as_u64())
                 .ok_or("SteamGridDB found no game for this title")?
@@ -987,6 +1030,28 @@ fn steam_details_page(appid: u32, language: &str, response: &Value) -> Option<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gog_box_art_takes_the_sharper_galaxy_vertical_cover() {
+        let hash = "e7f0f2a2a6d5c49e8a5a9fd0b6d7a7ad1b3b7c8a3b8b0f0c5d9c4f6b1a2e3d4c";
+        assert_eq!(gog_vertical_cover(&format!("https://images.gog-statics.com/{hash}.jpg")),
+            format!("https://images.gog-statics.com/{hash}_glx_vertical_cover.jpg"));
+        assert_eq!(gog_vertical_cover(&format!("https://images-3.gog-statics.com/{hash}.jpg")),
+            format!("https://images-3.gog-statics.com/{hash}_glx_vertical_cover.jpg"));
+        for unchanged in [
+            format!("https://images.gog-statics.com/{hash}_glx_vertical_cover.jpg"),
+            format!("https://images.gog-statics.com/{hash}_392.jpg"),
+            format!("https://images.gog-statics.com/{hash}.png"),
+            format!("https://images.gog-statics.com.evil.test/{hash}.jpg"),
+            format!("https://example.test/other.gog-statics.com/{hash}.jpg"),
+            format!("http://images.gog-statics.com/{hash}.jpg"),
+            format!("https://images-5.gog-statics.com/{hash}.jpg"),
+            "https://images.gog-statics.com/not-a-hash.jpg".to_owned(),
+            "https://cdn.steamgriddb.com/grid/abc.jpg".to_owned(),
+        ] {
+            assert_eq!(gog_vertical_cover(&unchanged), unchanged);
+        }
+    }
 
     #[test]
     fn activity_lookup_takes_a_title_and_returns_only_trusted_backgrounds() {

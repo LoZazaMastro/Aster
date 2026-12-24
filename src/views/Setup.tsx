@@ -3,7 +3,7 @@ import { previewPadLight } from "../padLight";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion, type Variants } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { SetupGuide, type GuideSlot } from "../components/SetupGuide";
-import { preloadHeadphoneSong, startHeadphoneLeak } from "../headphoneLeak";
+import { headphoneStep, preloadHeadphoneSong, startHeadphoneLeak, useHeadphoneSongSilent } from "../headphoneLeak";
 import { SetupAccentCarousel } from "../components/SetupAccentCarousel";
 import { SetupProgress } from "../components/SetupProgress";
 import { ChatScene, CatalogScene, CoversScene, FarewellScene, FolderScene, GreetScene, MusicScene, NewsScene, ScreenScene, StartScene, ThemeScene, WeatherScene, AccentScene } from "../components/asterScenes";
@@ -11,7 +11,7 @@ import { api, toSrc } from "../api";
 import { preloadImages } from "../artLoader";
 import { useEaConnection } from "../useEaConnection";
 import { externalStoreStatus, type ExternalStore, type ExternalStoreStatus } from "../asterApi";
-import { DEFAULT_ACCENT, patchAster, saveSetupPad, saveStartupMode } from "../aster";
+import { DEFAULT_ACCENT, patchAster, saveSetupPad, saveStartupChoice, saveStartupMode } from "../aster";
 import { useWindowsStartupMode } from "../runtimeMode";
 import { useAutomaticAccent } from "../artworkAccent";
 import { AccountFlow, steamCopy, xboxCopy } from "../components/AccountFlow";
@@ -22,6 +22,7 @@ import { SettingsShortcutIcon } from "../components/SettingsShortcutIcon";
 import { AmazonGamesIcon } from "../components/AmazonGamesIcon";
 import { SetupDiscord } from "../components/DiscordAccount";
 import { SetupControllerArt, SetupGameBar } from "../components/SetupGameBar";
+import { SetupPadShortcuts } from "../components/PadShortcuts";
 import { SetupEmulation } from "../components/SetupEmulation";
 import { SetupRetroAchievements } from "../components/SetupRetroAchievements";
 import { clearFolderDrafts, GameFolderImport, gameFolderGuideSlot } from "../components/GameFolderImport";
@@ -50,12 +51,13 @@ import { EmulationCoverStage, useLaunchBoxExamples } from "../components/SetupEm
 import { SetupBoxExample, useBoxExample } from "../components/SetupBoxExample";
 import "../components/startup-welcome.css";
 
-const ALL_STEPS = ["language", "appearance", "artwork", "iidb", "games", "folders", "coverShape", "emulationCoverShape", "emulation", "retroAchievements", "music", "streaming", "discord", "weather", "news", "gameBar", "setupPad", "start", "done"] as const;
+const ALL_STEPS = ["language", "appearance", "artwork", "iidb", "games", "folders", "coverShape", "emulationCoverShape", "emulation", "retroAchievements", "music", "streaming", "discord", "weather", "news", "gameBar", "padShortcuts", "setupPad", "start", "done"] as const;
 // Andrea (173): emulated games follow the games' cover shape, so their own step is no longer shown.
-const STEPS: readonly (typeof ALL_STEPS)[number][] = ALL_STEPS.filter((step) => step !== "emulationCoverShape");
+// Andrea, 21 Dec: the controller in game installers is part of accepting the setup's terms, so its step is gone too.
+const STEPS: readonly (typeof ALL_STEPS)[number][] = ALL_STEPS.filter((step) => step !== "emulationCoverShape" && step !== "setupPad");
 const STEP_LABEL: Record<(typeof STEPS)[number], string> = {
   language: "Language", appearance: "Appearance", games: "Libraries", folders: "Your games", emulation: "Emulation", retroAchievements: "RetroAchievements", music: "Music", streaming: "Stremio", discord: "Discord", weather: "Weather",
-  coverShape: "Game cover shape", emulationCoverShape: "Emulated game cover shape", news: "News", artwork: "SteamGridDB", iidb: "iiDB", gameBar: "Xbox Game Bar", setupPad: "Game installers", start: "Startup mode", done: "Let's start",
+  coverShape: "Game cover shape", emulationCoverShape: "Emulated game cover shape", news: "News", artwork: "SteamGridDB", iidb: "iiDB", gameBar: "Xbox Game Bar", padShortcuts: "Controller shortcuts", setupPad: "Game installers", start: "Startup mode", done: "Let's start",
 };
 
 /** A language was confirmed in this setup. Module state: choosing one remounts the interface. */
@@ -117,8 +119,8 @@ function LanguageRail({ index, active, reduced, onMove, variants, children }: {
 }
 const nativeName = (id: string) => LANGUAGES.find((l) => l.id === id)?.label ?? id;
 const modeChoices = [
-  ["desktop", "Desktop Mode", "Start Windows at the desktop. Open Aster full screen whenever you want."],
-  ["gaming", "Gaming Mode", "Aster opens full screen when you sign in to Windows and prepares the PC for gaming."],
+  ["desktop", "Desktop Mode", "Windows starts at the desktop and Aster opens by itself when Windows starts."],
+  ["gaming", "Gaming Mode", "Windows loads the Aster shell instead of the desktop, without the other Windows processes."],
 ] as const;
 const coverChoices = [["square", "Square format"], ["portrait", "Portrait"]] as const;
 const emulationCoverChoices = [["original", "Original box"], ["square", "Square format"]] as const;
@@ -242,6 +244,13 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
   const [startupModeDraft, setStartupModeDraft] = useState<boolean>();
   const startupGaming = startupModeDraft ?? (startupMode.failed ? undefined : startupMode.enabled);
   const desktopMode = startupGaming !== true;
+  // Whether Aster opens when the PC starts at all: the two modes are a choice only then.
+  const [startupEntry, setStartupEntry] = useState(false);
+  const [startupOpenDraft, setStartupOpenDraft] = useState<boolean>();
+  useEffect(() => {
+    if (id === "start" && interactive) void api.getAutostart().then(setStartupEntry, () => {});
+  }, [id, interactive]);
+  const startupOpen = startupOpenDraft ?? (startupGaming === true || startupEntry);
   const [startupStage, setStartupStage] = useState<StartupStage>("modes");
   const [startupReady, setStartupReady] = useState<StartupStage>("modes");
   // The stage on screen: the guide's line (and the room the heading keeps for it) changes only once the
@@ -290,15 +299,21 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
   const [leaving, setLeaving] = useState(false);
   // The folder picker unmounts the mascot. The music belongs to the whole step.
   const beat = useRef<((strength: number) => void) | null>(null);
+  const songSilent = useHeadphoneSongSilent();
   useEffect(() => {
-    if (id !== "music" || leaving || reducedMotion) return;
+    if (id !== "music" || leaving) return;
+    headphoneStep(true);
+    return () => headphoneStep(false);
+  }, [id, leaving]);
+  useEffect(() => {
+    if (id !== "music" || leaving || reducedMotion || songSilent) return;
     return startHeadphoneLeak(strength => beat.current?.(strength));
-  }, [id, leaving, reducedMotion]);
+  }, [id, leaving, reducedMotion, songSilent]);
   /** A was pressed on the last step: the launch plays, then Home. */
   const [launching, setLaunching] = useState(false);
   const welcomeTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(welcomeTimer.current), []);
-  const extra = id === "folders" || id === "emulation" || id === "retroAchievements" || isSetupExtra(id) || id === "news" || id === "discord" || id === "gameBar";
+  const extra = id === "folders" || id === "emulation" || id === "retroAchievements" || isSetupExtra(id) || id === "news" || id === "discord" || id === "gameBar" || id === "padShortcuts";
   const canSkip = id !== "language" && id !== "appearance" && id !== "done";
   const current = resolveLanguageId(settings?.language);
   const [index, setIndex] = useState(0);
@@ -359,6 +374,7 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
       const prefs = settings?.aster;
       const suggested = !setupDone() && prefs?.gamingModeDefault === true ? true : undefined;
       setStartupModeDraft(suggested);
+      setStartupOpenDraft(undefined);
       setStartupStage("modes");
       setStartupReady("modes");
       setStartupShown("modes");
@@ -370,7 +386,7 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
         gamingCursorAutoHide: prefs?.gamingCursorAutoHide !== false,
         gamingCursorDelay: prefs?.gamingCursorDelay ?? 250,
       });
-      setIndex((suggested ?? startupMode.enabled) ? 1 : 0);
+      setIndex(0);
     } else {
       setIndex(0);
       if (id === "language") {
@@ -450,10 +466,11 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
   const steam = accounts?.steam;
   const xboxTag = accounts?.xboxGamertag?.trim() || null;
   const completeStartup = async () => {
-    const startInGaming = !desktopMode;
     setStartupBusy(true);
     try {
-      await saveStartupMode(startInGaming, startInGaming ? gamingOptions : {});
+      if (!startupOpen) await saveStartupChoice("off");
+      else if (desktopMode) await saveStartupChoice("desktop");
+      else await saveStartupMode(true, gamingOptions);
       next();
     } catch (reason) {
       toast(errorText(reason), "warn");
@@ -462,8 +479,8 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
     }
   };
   const startupNext = () => {
-    if (startupGaming === undefined) return;
-    if (desktopMode || startupStage === "options") { void completeStartup(); return; }
+    if (startupOpen && startupGaming === undefined) return;
+    if (!startupOpen || desktopMode || startupStage === "options") { void completeStartup(); return; }
     setStartupStage("options");
     setIndex(0);
   };
@@ -547,8 +564,11 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
   } else if (id === "start") {
     choices = startupStage === "options" ? runtimeChoices
       : [
-          { id: "desktop", run: () => setStartupModeDraft(false) },
-          { id: "gaming", run: () => setStartupModeDraft(true) },
+          { id: "open", run: () => setStartupOpenDraft(!startupOpen) },
+          ...(startupOpen ? [
+            { id: "desktop", run: () => setStartupModeDraft(false) },
+            { id: "gaming", run: () => setStartupModeDraft(true) },
+          ] : []),
           { id: "next", run: startupNext },
         ];
   } else if (id === "done") {
@@ -841,6 +861,8 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
     content = <SetupNews onBack={() => go(step - 1)} onNext={next} />;
   } else if (id === "gameBar") {
     content = <SetupGameBar onBack={() => go(step - 1)} onNext={next} back={dir.current.back} />;
+  } else if (id === "padShortcuts") {
+    content = <SetupPadShortcuts onBack={() => go(step - 1)} onNext={next} back={dir.current.back} />;
   } else if (id === "setupPad") {
     content = <section className="setup-extra setup-game-bar" aria-labelledby="setup-pad-title">
       <div className="setup-extra-heading">
@@ -919,7 +941,12 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
                 <svg className="setup-gaming-row-open" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="m8 5 5 5-5 5" /></svg>
               </motion.button>
             </motion.div>
-          </> : <motion.div className="setup-startup-cards" role="group" aria-label={t("Startup mode")} aria-busy={startupMode.reading || undefined} variants={groupMotion}>
+          </> : <>
+          <motion.div className="setup-startup-open" variants={groupMotion}>
+            {optionToggle("open", t("Open Aster when the PC starts"), startupOpen, "startup-open")}
+          </motion.div>
+          <motion.div className="setup-startup-cards" role="group" aria-label={t("Startup mode")} aria-busy={startupMode.reading || undefined}
+            data-locked={startupOpen ? undefined : ""} inert={!startupOpen} variants={groupMotion}>
             {modeChoices.map(([option, label, detail]) => {
               const f = focus(option);
               return <motion.div key={option} className="setup-startup-choice" variants={piece}>
@@ -931,12 +958,12 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
                 <small>{t(detail)}</small>
               </motion.div>;
             })}
-          </motion.div>}
+          </motion.div></>}
           {!config && startupMode.failed && <small role="status">
             {t("Could not read the mode configured for Windows sign-in")}
           </small>}
           <motion.div className="setup-gaming-actions" variants={groupMotion} layout={reducedMotion ? false : "position"}>
-            {action("next", t("Continue"), startupBusy || startupGaming === undefined)}
+            {action("next", t("Continue"), startupBusy || startupOpen && startupGaming === undefined)}
           </motion.div>
           </motion.div>
         </motion.div>
@@ -985,8 +1012,17 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
         return "silent";
       }
       if (id === "start" && startupStage === "modes" && !matchMedia("(max-width: 550px)").matches) {
-        if (a === "down") return i < 2 ? setIndex(2) : "edge";
-        if (a === "up") return i === 2 ? setIndex(desktopMode ? 0 : 1) : "edge";
+        // The switch, then the two modes side by side (only while it is on), then Continue.
+        const at = choices[i]?.id;
+        const to = (name: string) => setIndex(choices.findIndex((choice) => choice.id === name));
+        const mode = desktopMode ? "desktop" : "gaming";
+        if (a === "down") return at === "open" ? to(startupOpen ? mode : "next") : at === "next" ? "edge" : to("next");
+        if (a === "up") return at === "open" ? "edge" : at === "next" && startupOpen ? to(mode) : to("open");
+        if (a === "left" || a === "right") {
+          if (at === "desktop" && a === "right") return to("gaming");
+          if (at === "gaming" && a === "left") return to("desktop");
+          return "edge";
+        }
       }
       if ((id === "coverShape" || id === "emulationCoverShape") && !matchMedia("(max-width: 550px)").matches) {
         if (a === "down") return i < 2 ? setIndex(2) : "edge";
@@ -999,7 +1035,7 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
       if (id === "start" && startupStage === "options") {
         if (a === "b") {
           setStartupStage("modes");
-          setIndex(1);
+          setIndex(2);
           return;
         }
         if (a === "up" || a === "down" || a === "left" || a === "right") {
@@ -1088,7 +1124,7 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
       case "artwork": return <CoversScene reduced={reduced} />;
       case "iidb": return <CatalogScene reduced={reduced} />;
       case "start": return <StartScene reduced={reduced}
-        mode={startupStage === "options" || i === 1 || i > 1 && !desktopMode ? "gaming" : "desktop"} />;
+        mode={startupStage === "options" || choices[i]?.id === "gaming" || choices[i]?.id !== "desktop" && startupOpen && !desktopMode ? "gaming" : "desktop"} />;
       case "folders": return <FolderScene reduced={reduced} />;
       case "music": return <MusicScene beatRef={beat} reduced={reduced} focus={look} />;
       case "streaming": return <ScreenScene reduced={reduced} side="right" />;
@@ -1167,8 +1203,8 @@ function SetupScreen({ step, paused }: { step: number; paused: boolean }) {
       {id === "language" && restoreBackup && <div className="setup-backup-panel">
         <AsterBackupPanel restoreOnly onClose={() => setRestoreBackup(false)} onRestore={() => { closeSetup(); toast({ key: "Backup restored" }, "good"); }} />
       </div>}
-      {(flow === "steam" || flow === "xbox") &&
-        <AccountFlow onboarding copy={(flow === "steam" ? steamCopy : xboxCopy)(accounts)} onChange={(a) => useStore.setState({ accounts: a })} onClose={() => setFlow(null)} />}
+      <AnimatePresence>{(flow === "steam" || flow === "xbox") &&
+        <AccountFlow key={flow} onboarding copy={(flow === "steam" ? steamCopy : xboxCopy)(accounts)} onChange={(a) => useStore.setState({ accounts: a })} onClose={() => setFlow(null)} />}</AnimatePresence>
       {id === "start" && startupProcesses && <GamingStartupProcesses inputPriority={Layer.modal + 2}
         portalHost={setupRoot.current ?? undefined} onClose={() => setStartupProcesses(false)} />}
       {flow && flow !== "steam" && flow !== "xbox" && <ExternalStoreLink key={flow} provider={flow} initialStatus={externalStores[flow]} onboarding

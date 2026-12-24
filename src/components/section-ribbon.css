@@ -23,7 +23,8 @@
   box-sizing: border-box;
   padding-inline-start: var(--section-ribbon-inset);
   padding-inline-end: max(0px, calc(var(--section-ribbon-inset) + var(--section-slot-gap) + var(--section-icon-trailing-space, 0px) - var(--section-brand-gap)));
-  gap: clamp(.2rem, .7vw, .75rem);
+  --section-rail-gap: clamp(.2rem, .7vw, .75rem);
+  gap: var(--section-rail-gap);
   animation: section-ribbon-enter var(--ui-dur-base) var(--ui-ease-out) both;
 }
 .section-ribbon-outlet > .filter-rail > span { flex: none; display: flex; }
@@ -45,11 +46,15 @@
      row keeps room for the whole halo on all four sides, given back with an equal negative
      margin, so its place in the top bar does not move. */
   --section-track-glow: 1.5rem;
-  scroll-padding-inline: calc(var(--section-track-glow) + var(--section-track-fade));
-  padding: calc(.3rem + var(--section-track-glow)) var(--section-track-glow);
-  margin: calc(-1 * var(--section-track-glow));
-  mask-image: linear-gradient(90deg, var(--section-track-before) var(--section-track-glow), #000 calc(var(--section-track-glow) + var(--section-track-fade)),
-    #000 calc(100% - var(--section-track-glow) - var(--section-track-fade)), var(--section-track-after) calc(100% - var(--section-track-glow)));
+  /* Andrea, 21 Dec: sideways the row never reaches over the L1/R1 hints. It may borrow only the gap
+     next to each hint, so the selected tab and its glow stop before the hint and the hint keeps its
+     own space at both ends, scrolled or not. */
+  --section-track-side: var(--section-rail-gap, 0px);
+  scroll-padding-inline: calc(var(--section-track-side) + var(--section-track-fade));
+  padding: calc(.3rem + var(--section-track-glow)) var(--section-track-side);
+  margin: calc(-1 * var(--section-track-glow)) calc(-1 * var(--section-track-side));
+  mask-image: linear-gradient(90deg, var(--section-track-before) var(--section-track-side), #000 calc(var(--section-track-side) + var(--section-track-fade)),
+    #000 calc(100% - var(--section-track-side) - var(--section-track-fade)), var(--section-track-after) calc(100% - var(--section-track-side)));
 }
 .section-ribbon-outlet .filter-track[data-before] { --section-track-before: transparent; }
 .section-ribbon-outlet .filter-track[data-after] { --section-track-after: transparent; }

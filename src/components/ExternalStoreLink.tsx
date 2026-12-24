@@ -3,7 +3,7 @@ import { useEaConnection } from "../useEaConnection";
 import { api } from "../api";
 import {
   disconnectExternalStore, externalStoreStatus,
-  linkStoreCatalog, linkAmazonLibrary, linkEpicLibrary, linkGogGalaxy, syncExternalStore, type ExternalStore,
+  linkStoreCatalog, linkAmazonLibrary, linkEpicLibrary, linkGogGalaxy, linkUbisoftAccount, syncExternalStore, ubisoftSignOut, type ExternalStore,
 } from "../asterApi";
 import { errorText, t } from "../i18n";
 import { isGame, rescan, toast, useStore } from "../store";
@@ -137,6 +137,19 @@ export function ExternalStoreLink({ provider, initialStatus, onStatus, onClose }
     }) },
   );
   if (galaxyLinked) actions.push({ id: "signin", icon: "signin", label: t("Sign in with your account"), run: () => void start() });
+  // Ubisoft: beside the library, an account signed in to Aster lets it install, update and repair
+  // the games itself, without the Ubisoft Connect window.
+  const ubisoftAccount = provider === "ubisoft" ? status?.installAccount : undefined;
+  if (provider === "ubisoft" && status?.available) actions.push(ubisoftAccount != null
+    ? { id: "ubisoft-out", icon: "signout", label: t("Sign out of the Ubisoft account"), run: () => void run("ubisoft-out", async () => {
+      publish(await ubisoftSignOut());
+      useStore.setState({ games: await api.getLibrary(false) });
+      if (mounted.current) toast(t("Signed out of {service}", { service: "Ubisoft" }));
+    }) }
+    : { id: "ubisoft-in", icon: "signin", label: t("Sign in to install with Aster"), run: () => void run("ubisoft-in", async () => {
+      publish(await linkUbisoftAccount());
+      useStore.setState({ games: await api.getLibrary(false) });
+    }) });
   if (galaxy) actions.push({ id: "galaxy", icon: "sync", label: t("Link GOG Galaxy library"), run: () => void run("galaxy", async () => {
     publish(await linkGogGalaxy());
     useStore.setState({ games: await api.getLibrary(false) });
@@ -144,9 +157,12 @@ export function ExternalStoreLink({ provider, initialStatus, onStatus, onClose }
   const summary = local
     ? t(installed === 1 ? "1 installed game" : "{n} installed games", { n: installed })
     : connected
+      // Ubisoft: the library read from Ubisoft Connect is one thing, the account Aster installs with another.
       ? t(status!.games === 1 ? "Connected · 1 game" : "Connected · {n} games", { n: status!.games })
+        + (provider === "ubisoft" && status?.available && ubisoftAccount == null ? ` · ${t("Not signed in")}` : "")
+      : ubisoftAccount ? t("Signed in to Ubisoft as {name}", { name: ubisoftAccount })
       : t(status == null ? "Checking store…" : status.available ? "Not signed in" : "Account linking unavailable");
-  const intro = provider === "ubisoft" ? t("Use the library synced by Ubisoft Connect on this PC.") : provider === "itch" ? t("Import owned games from the account signed in to the itch.io app.") : galaxyLinked ? `${t("Import owned games from the GOG Galaxy library on this PC.")} ${t("Sign in with your GOG account to let Aster install games itself.")}`
+  const intro = provider === "ubisoft" ? `${t("Use the library synced by Ubisoft Connect on this PC.")} ${t("Sign in with your Ubisoft account to let Aster install, update and repair games itself, without the Ubisoft Connect window.")}` : provider === "itch" ? t("Import owned games from the account signed in to the itch.io app.") : galaxyLinked ? `${t("Import owned games from the GOG Galaxy library on this PC.")} ${t("Sign in with your GOG account to let Aster install games itself.")}`
     : provider === "gog" && !connected && !installedLibrary ? t("Sign in with your GOG account: Aster syncs the games you own and installs them itself.") : installedLibrary ? t(provider === "gog"
     ? "Aster imports games installed through GOG. Online library linking is unavailable in this build."
     : "Aster imports games installed through Epic Games Launcher. Online library linking is unavailable in this build.")
@@ -156,7 +172,7 @@ export function ExternalStoreLink({ provider, initialStatus, onStatus, onClose }
   return <>
     <AccountCard service={store.name} title={local || provider === "ubisoft" || provider === "itch" || galaxyLinked ? t("Library") : connected ? t("Connected account") : t("Sign in to {service}", { service: store.name })}
       intro={intro}
-      status={summary} connected={connected} busy={!!busy} active={!(amazon && busy === "signin")} feedback={error} onClose={onClose}
+      status={summary} connected={connected} busy={!!busy && busy !== "sync" && busy !== "installed" && busy !== "check"} active={!(amazon && busy === "signin")} feedback={error} onClose={onClose}
       actions={actions.map((action) => ({ ...action, pending: busy === action.id }))} />
     {amazon && busy === "signin" && <AmazonLoginPanel />}
   </>;

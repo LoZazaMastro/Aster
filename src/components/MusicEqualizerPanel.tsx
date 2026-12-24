@@ -13,10 +13,11 @@ import { PreferenceDropdown } from "./PreferenceDropdown";
 import "./speaker-room.css";
 import "./music-equalizer.css";
 
-const firstFrequency = EQUALIZER_FREQUENCIES[0];
-const lastFrequency = EQUALIZER_FREQUENCIES[EQUALIZER_FREQUENCIES.length - 1];
 const range = EQUALIZER_MAX_DB - EQUALIZER_MIN_DB;
-const positions = EQUALIZER_FREQUENCIES.map(frequency => 100 * Math.log(frequency / firstFrequency) / Math.log(lastFrequency / firstFrequency));
+// Andrea, 22 Dec: the last column (8 to 12 kHz) looked squeezed. It was: the bands stood at their true distance
+// in pitch, and 8 to 12 kHz is a little over half an octave while every other step is a whole one. A graphic
+// equalizer gives each band the same room, so the columns are now all as wide.
+const positions = EQUALIZER_FREQUENCIES.map((_, index) => 100 * index / (EQUALIZER_FREQUENCIES.length - 1));
 const ticks = [EQUALIZER_MAX_DB, EQUALIZER_MAX_DB / 2, 0, EQUALIZER_MIN_DB / 2, EQUALIZER_MIN_DB];
 const yAt = (gain: number) => 100 * (EQUALIZER_MAX_DB - gain) / range;
 type Target = number | "switch" | "preset";
@@ -228,7 +229,8 @@ export function MusicEqualizerPanel({ onClose }: { onClose: () => void }) {
               {ticks.map(gain => <line key={gain} x1={0} x2={100} y1={yAt(gain)} y2={yAt(gain)}
                 className={gain === 0 ? "music-eq-zero" : undefined} vectorEffect="non-scaling-stroke" />)}
               {positions.map(x => <line key={x} x1={x} x2={x} y1={0} y2={100} vectorEffect="non-scaling-stroke" />)}
-              <path d={curve} vectorEffect="non-scaling-stroke" />
+              {/* The line is drawn through CSS so that it glides to its new shape with the points. */}
+              <path style={{ d: `path("${curve}")` } as CSSProperties} vectorEffect="non-scaling-stroke" />
             </svg>
             {ticks.map(gain => <span className="music-eq-tick" key={gain} style={{ top: `${yAt(gain)}%` }} aria-hidden="true">{gainText(gain)}</span>)}
             {EQUALIZER_FREQUENCIES.map((frequency, index) => {

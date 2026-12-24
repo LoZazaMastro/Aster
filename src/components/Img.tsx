@@ -101,6 +101,7 @@ export function Img({
   showLoading = false,
   cacheLocalCover = false,
   tilePreview = false,
+  storePortrait = false,
   requireShape,
   decodeBeforeReveal = false,
   keepDecoded = false,
@@ -119,6 +120,7 @@ export function Img({
   cacheLocalCover?: boolean;
   /** …or for a tile. */
   tilePreview?: boolean;
+  storePortrait?: boolean;
   requireShape?: "square" | "portrait" | "landscape";
   /** Wait for this element's decoded pixels even if its URL was preloaded elsewhere. */
   decodeBeforeReveal?: boolean;
@@ -128,7 +130,7 @@ export function Img({
   edge?: number;
   onLoad?: (src: string, dimensions: { width: number; height: number }, cropped: boolean, original: string) => void;
 }) {
-  const key = srcs.join("|");
+  const key = (storePortrait ? "portrait:" : "") + srcs.join("|");
   const [attempt, setAttempt] = useState<Attempt>({ key, index: 0, original: false, loaded: false, viewBox: null });
   // Reset synchronously when the candidates change, so a stale "loaded" never leaks across.
   const cur = attempt.key === key ? attempt : { key, index: 0, original: false, loaded: false, viewBox: null };
@@ -137,7 +139,7 @@ export function Img({
 
   const candidate = srcs[cur.index] ?? "";
   const edge = cacheLocalCover && isScalableArt(candidate) ? (askedEdge || (tilePreview ? artEdge.cover() : artEdge.large())) : 0;
-  const scaled = edge && !cur.original ? thumbSrc(candidate, edge) : "";
+  const scaled = edge && !cur.original ? thumbSrc(candidate, edge, storePortrait) : "";
   const fallbackSrc = scaled || (candidate ? toSrc(candidate) : "");
   // Decoded already (shown before, or preloaded by the grid): no waiting for it to come into view,
   // and it comes with its tile instead of fading in again.

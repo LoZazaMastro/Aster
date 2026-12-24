@@ -105,7 +105,7 @@ pub(super) fn managed<'a>(binary: &Path, mut args: impl Iterator<Item = &'a str>
 
 pub(super) fn prepare(
     binary: &Path, args: &mut Vec<String>, preset: Option<GraphicsPreset>, per_game: bool, display: Option<(u32, u32)>,
-    profile: &super::Profile, native: &super::Overrides,
+    profile: &super::Profile, native: &super::Overrides, game: &[(&str, &str, &str)],
 ) -> Result<(Option<MutexGuard<'static, ()>>, Option<VideoCleanup>), &'static str> {
     let Some(root) = managed(binary, args.iter().map(String::as_str)) else { return Ok((None, None)); };
     let profile_scale = profile.psp_render_scale.as_ref().and_then(serde_json::Value::as_u64)
@@ -116,7 +116,7 @@ pub(super) fn prepare(
     let anisotropy = texture_value(textures, "anisotropy", 0..=4);
     let settings = [("InternalResolution", scale), ("TextureFiltering", filter), ("AnisotropyLevel", anisotropy)]
         .map(|(key, value)| (key, value.filter(|_| !native.has("Graphics", key))));
-    let scoped = per_game || filter.is_some() || anisotropy.is_some();
+    let scoped = per_game || filter.is_some() || anisotropy.is_some() || !game.is_empty();
     let guard = LAUNCH.lock().map_err(|_| CONFIG_ERROR)?;
     match managed_binary_running(binary) {
         Ok(false) => {}
@@ -125,7 +125,7 @@ pub(super) fn prepare(
     }
     let workspace = root.join("memstick/PSP/SYSTEM").join(SESSION_DIRECTORY);
     clean_sessions(&workspace);
-    match update_config(&root, &settings, scoped) {
+    match update_config(&root, &settings, game, scoped) {
         Ok(Some(file)) => {
             args.insert(0, format!("--config={}", display_path(&file)));
             Ok((Some(guard), Some(Box::new(move || finish_session(&file)))))
@@ -245,7 +245,8 @@ fn clean_sessions(workspace: &Path) {
     }
 }
 
-fn update_config(root: &Path, settings: &[(&str, Option<u32>)], scoped: bool) -> Result<Option<PathBuf>, &'static str> {
+/// `game`: this game's own choices as section, key and value, only ever written to its session copy.
+fn update_config(root: &Path, settings: &[(&str, Option<u32>)], game: &[(&str, &str, &str)], scoped: bool) -> Result<Option<PathBuf>, &'static str> {
     let mut directory = root.to_path_buf();
     for part in ["memstick", "PSP", "SYSTEM"] {
         directory.push(part);
@@ -284,6 +285,9 @@ fn update_config(root: &Path, settings: &[(&str, Option<u32>)], scoped: bool) ->
         if let Some(value) = value {
             updated = set_graphics_integer(&updated, setting, value);
         }
+    }
+    if scoped {
+        for (section, key, value) in game { set_or_add_windows(&mut updated, section, key, value).ok_or(CONFIG_ERROR)?; }
     }
     if !scoped {
         let backup = directory.join("ppsspp.ini.aster-original");
@@ -355,7 +359,7 @@ mod tests {
         fs::write(&common, original).unwrap();
 
         let choices = [("InternalResolution", None), ("TextureFiltering", Some(3)), ("AnisotropyLevel", Some(0))];
-        let session = update_config(&root, &choices, true).unwrap().unwrap();
+        let session = update_config(&root, &choices, &[("Sound", "GameVolume", "50")], true).unwrap().unwrap();
         let during = fs::read_to_string(&session).unwrap();
         finish_session(&session);
         let gone = !session.exists();
@@ -373,7 +377,7 @@ mod tests {
         assert_eq!(afterwards, original);
         assert_eq!(during, original.replace("TextureFiltering = 1", "TextureFiltering = 3")
             .replace("AnisotropyLevel = 4", "AnisotropyLevel = 0")
-            + "\r\n[General]\r\nAskForExitConfirmationAfterSeconds = 0\r\n");
+            + "\r\n[General]\r\nAskForExitConfirmationAfterSeconds = 0\r\n\r\n[Sound]\r\nGameVolume = 50\r\n");
     }
 
     #[test]
@@ -387,7 +391,7 @@ mod tests {
         let original = "\u{feff}[Recent]\r\nFileName0 = old.iso\r\n[Graphics]\r\nInternalResolution = 2\r\n[PlayTime]\r\nOLD = 5,0\r\n\r\n \t\r\n";
         fs::write(&common, original).unwrap();
 
-        let session = update_config(&root, &[("InternalResolution", Some(4))], true).unwrap().unwrap();
+        let session = update_config(&root, &[("InternalResolution", Some(4))], &[], true).unwrap().unwrap();
         let record = session.with_extension("activity.json");
         // Simulate recovery of a sidecar written before section separators were excluded.
         let legacy_baseline = [activity(original, "Recent"), Some(&original[original.find("[PlayTime]").unwrap()..])];

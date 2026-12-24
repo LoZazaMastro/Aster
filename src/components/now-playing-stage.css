@@ -167,8 +167,10 @@
   color: var(--ink);
   text-align: end;
 }
-.app:has(.np-stage) > .hintbar, .app:has(.np-stage) .cc-fullscreen .hintbar { display: none; }
-.app:has(.np-stage) .cc-fullscreen, .app:has(.np-stage)::after { visibility: hidden; }
+.app[data-shows~="np-stage"]:not([data-shows~="cc-fullscreen"]) > .hintbar { display: none; }
+.app[data-shows~="np-stage"]::after { visibility: hidden; }
+/* The Control Center opens over it, and closes back onto it. */
+.app[data-shows~="np-stage"] .cc-fullscreen.cc-fullscreen { z-index: 63; }
 @media (max-width: 650px), (max-height: 485px) {
   .np-stage-player { --np-cover-gap: calc(clamp(10px, 2vw, 20px) * var(--np-cover-visibility)); }
 }

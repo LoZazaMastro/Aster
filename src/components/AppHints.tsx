@@ -9,6 +9,10 @@ import "./app-hints.css";
 
 type State = {
   visible: boolean; full: boolean; browser: boolean; configuration: boolean; manual: boolean; offer: boolean; pending: boolean;
+  /** The pad's mouse and keyboard turned on with the shortcut, over any program. */
+  mouse: boolean;
+  /** View, or a press of the touchpad, opens Aster's keyboard here. */
+  keyboard: boolean;
   language?: string; theme?: string; accent?: string | null;
 };
 
@@ -64,8 +68,11 @@ export function AppHints() {
     ["ls", stick(true, false), t("Mouse")],
     ["rs", stick(false, false), t("Scroll")],
     ["a", pad("a"), t("Click")],
-    ["b", pad("b"), state.configuration ? "Esc" : t("Back / Exit")],
+    ["b", pad("b"), state.configuration || state.mouse ? "Esc" : t("Back / Exit")],
+    ...(state.keyboard ? [["view", pad("view"), t("Keyboard")] as [string, ReactNode, string]] : []),
     ["l3", stick(true, true), state.full ? t("Fewer buttons") : t("Show buttons")],
+    // Over a game these stay until R3 hides them, so its button is always in view.
+    ...(state.mouse && !state.full ? [["r3", stick(false, true), t("Hide hints")] as [string, ReactNode, string]] : []),
   ];
   const more: [string, ReactNode, string][] = state.configuration ? [
     ["x", pad("x"), t("Right click")],

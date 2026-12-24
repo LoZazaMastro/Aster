@@ -6,8 +6,11 @@
     if (!value) continue;
     try {
       const url = new URL(value, location.origin);
-      if (url.protocol !== "https:" || url.username || url.password || url.port
-        || !/(^|\.)(ytimg\.com|googleusercontent\.com|ggpht\.com)$/.test(url.hostname)) continue;
+      // The service's own pictures: the covers, and the ones it draws for a mix and for its lists.
+      const own = /(^|\.)(ytimg\.com|googleusercontent\.com|ggpht\.com)$/.test(url.hostname)
+        || url.hostname === "music.youtube.com" && url.pathname.startsWith("/image/")
+        || url.hostname === "www.gstatic.com" && url.pathname.startsWith("/youtube/media/");
+      if (url.protocol !== "https:" || url.username || url.password || url.port || !own) continue;
       const dimensions = url.pathname.match(/=w(\d+)-h(\d+)(?=-|$)/);
       const size = candidate?.sizes?.match?.(/(\d+)x(\d+)/);
       const width = Number(candidate?.width || size?.[1] || dimensions?.[1] || 0);

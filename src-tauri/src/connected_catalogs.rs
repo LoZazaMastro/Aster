@@ -44,7 +44,7 @@ impl Catalog {
         }
     }
 
-    fn linked(self, accounts: &Accounts) -> bool {
+    pub(crate) fn linked(self, accounts: &Accounts) -> bool {
         match self {
             Self::Amazon => accounts.amazon_linked,
             Self::Ea => accounts.linked_catalogs.contains(crate::ea_library::LINKED),
@@ -140,13 +140,14 @@ impl Catalog {
             }
             Self::Ubisoft => crate::ubisoft_library::read_collection(app, interactive).await?,
         };
+        // Serialize the installed snapshot with publication of completed installs and removals.
+        let mut cache = state.cache.lock().unwrap();
         if matches!(self, Self::Amazon) {
             for game in &mut games {
                 game.managed_install = true;
             }
             crate::store_game_operations::apply_installed(app, &mut games);
         }
-        let mut cache = state.cache.lock().unwrap();
         let mut user = state.user.lock().unwrap();
         if (self.provider() == "gog" && user.accounts.gog_galaxy_account.is_some())
             || user
@@ -162,6 +163,14 @@ impl Catalog {
                 self.set_linked(&mut user.accounts, false);
                 return Err(error);
             }
+        }
+        if matches!(self, Self::Ubisoft) {
+            let before = cache.owned_external.get("ubisoft").map_or(0, Vec::len);
+            crate::log::info(&format!(
+                "ubisoft linked library ({}): {} games before, {} now",
+                if from_playnite && interactive { "chosen Playnite library" } else { "Ubisoft Connect's cache or the saved Playnite library" },
+                before, games.len()
+            ));
         }
         cache.owned_external.insert(self.provider().into(), games);
         state.save_cache(&cache);

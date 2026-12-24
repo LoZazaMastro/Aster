@@ -133,7 +133,7 @@ fn shrink(path: &Path, len: u64) -> Result<Option<u64>, String> {
     if crate::art_thumbs::is_animated(&head) { return Ok(None); }
     let format = reader()?.format();
     let image = reader()?.decode().map_err(|e| e.to_string())?;
-    let scaled = image.thumbnail_exact(w, h);
+    let scaled = crate::art_thumbs::scale(image, w, h, false);
     let mut out = Vec::with_capacity((w * h) as usize);
     // The same format as before: the file keeps its name, and whatever reads it by extension still reads it.
     match format {

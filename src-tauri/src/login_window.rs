@@ -111,9 +111,23 @@ fn track_escape(window: &WebviewWindow, id: usize) {
     if registered.is_err() { crate::log::warn("Could not reach the provider sign-in WebView"); }
 }
 
+// A destroyed sign-in window's handle may have been reused by another process.
+#[cfg(windows)]
+fn registered_own(registered: &[usize], hwnd: usize, window_pid: u32, own_pid: u32) -> bool {
+    hwnd != 0 && window_pid != 0 && window_pid == own_pid && registered.contains(&hwnd)
+}
+
+#[cfg(windows)]
+fn window_pid(hwnd: windows_sys::Win32::Foundation::HWND) -> u32 {
+    let mut pid = 0;
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, &mut pid) };
+    pid
+}
+
 #[cfg(windows)]
 pub(crate) fn owns(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
-    !hwnd.is_null() && LOGIN_WINDOWS.lock().is_ok_and(|registered| registered.contains(&(hwnd as usize)))
+    !hwnd.is_null() && LOGIN_WINDOWS.lock().is_ok_and(|registered|
+        registered_own(&registered, hwnd as usize, window_pid(hwnd), std::process::id()))
 }
 
 #[cfg(windows)]
@@ -125,7 +139,7 @@ pub(crate) fn cancel(hwnd: windows_sys::Win32::Foundation::HWND) {
 fn dismiss(hwnd: windows_sys::Win32::Foundation::HWND, source: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
     if let Ok(registered) = LOGIN_WINDOWS.lock() {
-        if registered.contains(&(hwnd as usize)) {
+        if registered_own(&registered, hwnd as usize, window_pid(hwnd), std::process::id()) {
             if unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } != 0 {
                 crate::log::info(&format!("{source} dismissed the provider sign-in window"));
             } else {
@@ -140,6 +154,16 @@ mod tests {
     use super::*;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    #[test]
+    fn a_reused_login_handle_in_another_process_is_not_aster_sign_in() {
+        let registered = [0x2A0B44usize];
+        assert!(registered_own(&registered, 0x2A0B44, 77, 77));
+        assert!(!registered_own(&registered, 0x2A0B44, 9120, 77));
+        assert!(!registered_own(&registered, 0x2A0B44, 0, 77));
+        assert!(!registered_own(&registered, 0x2A0B45, 77, 77));
+        assert!(!registered_own(&registered, 0, 77, 77));
+    }
 
     #[test]
     fn repeated_cancel_closes_only_registered_owned_login() {

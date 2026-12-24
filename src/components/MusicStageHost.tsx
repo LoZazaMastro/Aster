@@ -1,7 +1,7 @@
 import { useIsPresent, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { closeMusicStage, localMusicPosition, readMusicLevels, startMusicAnalysis, useMusic } from "../music";
-import { useAlbumArtwork, usePlayback } from "../nowPlaying";
+import { mediaTrackKey, useAlbumArtwork, usePlayback } from "../nowPlaying";
 import { useProviderVisualLevels } from "../musicVisualLevels";
 import { readClock, syncClock, type PlaybackClock } from "../lyricsCore";
 import { NowPlayingStage } from "./NowPlayingStage";
@@ -24,7 +24,7 @@ export function MusicStageHost() {
   // Polled providers report a slightly old position about once a second; the clock
   // runs smoothly between polls and snaps on seeks, pauses and track changes.
   const clock = useRef<PlaybackClock>(undefined);
-  const trackKey = localTrack ? `local:${localTrack.path}` : JSON.stringify([session?.app, title, artist, album]);
+  const trackKey = localTrack ? `local:${localTrack.path}` : session ? mediaTrackKey(session) : "";
   const remotePosition = session && typeof session.elapsed === "number" ? session.elapsed : undefined;
   useEffect(() => {
     if (localTrack || remotePosition === undefined) { clock.current = undefined; return; }

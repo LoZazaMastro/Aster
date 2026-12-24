@@ -7,6 +7,7 @@
   let description = null;
   let background = null;
   let portrait = null;
+  let shelfId = null;
   const response = (items) => ({ signedIn: typeof signedIn === "boolean" ? signedIn : null, items });
   if (personal && signedIn !== true) return signedIn === false ? response([]) : null;
   const visible = (element) => element.getClientRects().length > 0 && !element.closest("[hidden], [aria-hidden='true']");
@@ -27,12 +28,45 @@
     return endpoint?.commandMetadata?.webCommandMetadata?.url;
   };
   const text = (value) => value?.runs?.map(({ text }) => text).join("") || value?.simpleText || "";
+  // A music video, a user's upload or a podcast episode: the Music tab lists songs.
+  const videoKind = (target) => target?.watchEndpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType;
+  const notASong = (data, links) => {
+    if (data?.aspectRatio === "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9") return true;
+    const play = data?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint
+      ?? data?.thumbnailOverlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint;
+    const kind = [...links, play].map(videoKind).find(Boolean);
+    return !!kind && kind !== "MUSIC_VIDEO_TYPE_ATV";
+  };
   const validLink = (href) => {
     if (!href) return null;
     try { const url = new URL(href, location.origin); return url.origin === location.origin ? url : null; }
     catch { return null; }
   };
-  const add = (title, subtitle, art, href) => {
+  // The shelf's own id ("FEmusic_listen_again"…), from the page it opens.
+  const shelfOf = (data) => {
+    const header = data?.header?.musicCarouselShelfBasicHeaderRenderer;
+    return header?.moreContentButton?.buttonRenderer?.navigationEndpoint?.browseEndpoint?.browseId
+      || header?.title?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || null;
+  };
+  // Artist, album and length as the service links them, whatever the language of the row.
+  const factsOf = (runs, data) => {
+    const facts = {};
+    const artists = [];
+    for (const run of runs ?? []) {
+      const browse = run?.navigationEndpoint?.browseEndpoint;
+      const id = browse?.browseId;
+      if (!id || !run.text) continue;
+      const type = browse.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType;
+      if (type === "MUSIC_PAGE_TYPE_ALBUM" || id.startsWith("MPRE")) { facts.album ??= run.text; facts.albumId ??= id; }
+      else if (type === "MUSIC_PAGE_TYPE_ARTIST" || type === "MUSIC_PAGE_TYPE_USER_CHANNEL" || id.startsWith("UC")) { artists.push(run.text); facts.artistId ??= id; }
+    }
+    if (artists.length) facts.artist = artists.join(", ").slice(0, 220);
+    const clock = [text(data?.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text), ...(runs ?? []).map((run) => run?.text)]
+      .find((value) => /^\d{1,2}(?::\d{2}){1,2}$/.test(value ?? ""));
+    if (clock) facts.duration = clock.split(":").reduce((sum, part) => sum * 60 + Number(part), 0);
+    return facts;
+  };
+  const add = (title, subtitle, art, href, facts) => {
     const url = validLink(href);
     if (!title || !url) return;
     let kind;
@@ -49,13 +83,16 @@
       url.pathname.split("/").pop();
     const key = kind + ":" + id;
     if (!id) return;
+    const known = { ...facts, ...(shelfId ? { shelf: shelfId } : {}) };
+    const more = Object.keys(known).length ? known : null;
     const previous = seen.get(key);
     if (previous) {
       previous.art ??= art;
+      previous.more ??= more;
       return;
     }
     const item = { id, section, description, background, portrait, title: title.trim().slice(0, 240), subtitle: subtitle?.trim().replace(/\s+/g, " ").slice(0, 220) || null,
-      art, kind, path: url.pathname + url.search };
+      art, kind, more, path: url.pathname + url.search };
     seen.set(key, item);
     items.push(item);
   };
@@ -77,8 +114,9 @@
     }
     const links = [data.navigationEndpoint, ...(title?.runs ?? []).map(run=>run.navigationEndpoint)].filter(Boolean);
     const endpoint = links.find(link=>link.browseEndpoint) ?? links[0];
+    if (notASong(data, links)) return;
     const target = pathFor(endpoint) || (data.playlistItemData?.videoId ? "/watch?v="+encodeURIComponent(data.playlistItemData.videoId) : null);
-    add(text(title), text(data.subtitle) || columns.slice(1).map(text).filter(Boolean).join(" · "), chooseArtwork(...thumbs(data.thumbnailRenderer ?? data.thumbnail)), target);
+    add(text(title), text(data.subtitle) || columns.slice(1).map(text).filter(Boolean).join(" · "), chooseArtwork(...thumbs(data.thumbnailRenderer ?? data.thumbnail)), target, factsOf(runs, data));
   }
   const visited = new WeakSet();
   function walk(node, group) {
@@ -91,7 +129,10 @@
         section=group; modelCard(data);
       } else if (/^(?:musicCarouselShelf|musicShelf|musicPlaylistShelf|grid)Renderer$/.test(key)) {
         const label=text(data.header?.musicCarouselShelfBasicHeaderRenderer?.title) || text(data.title) || group;
+        const outer = shelfId;
+        shelfId = shelfOf(data) || outer;
         walk(data.contents ?? data.items,label);
+        shelfId = outer;
       } else if (/^(?:tabs|tabRenderer|content|contents|items|secondaryContents|singleColumnBrowseResultsRenderer|twoColumnBrowseResultsRenderer|sectionListRenderer|musicShelfContinuation|sectionListContinuation|continuationContents)$/.test(key)) walk(data,group);
     }
   }
@@ -121,6 +162,7 @@
     const shelf = card.closest?.("ytmusic-carousel-shelf-renderer, ytmusic-shelf-renderer, ytmusic-grid-renderer");
     section = text(shelf?.data?.header?.musicCarouselShelfBasicHeaderRenderer?.title) || text(shelf?.data?.title) || shelf?.querySelector(".title, h2")?.textContent?.trim() || null;
     const data = card.data;
+    shelfId = shelfOf(shelf?.data);
     const heading = data?.title?.runs ?? data?.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs;
     const headline = card.querySelector(".title a[href], a.title[href], h2 a[href], .title-column a[href], .title");
     const link = (headline?.matches("a[href]") ? headline : null)
@@ -147,11 +189,14 @@
       }
       continue;
     }
+    if (notASong(data, [data?.navigationEndpoint, ...(heading ?? []).map((run) => run?.navigationEndpoint)])) continue;
     const destination = pathFor([data?.navigationEndpoint, heading?.[0]?.navigationEndpoint].find(link => link?.browseEndpoint) ?? data?.navigationEndpoint ?? heading?.[0]?.navigationEndpoint)
       || (data?.playlistItemData?.videoId ? "/watch?v=" + encodeURIComponent(data.playlistItemData.videoId) : null);
     add(headline?.textContent?.trim() || text({ runs: heading }) || link?.getAttribute("aria-label") || link?.textContent?.trim(),
-      subtitle, art, destination || link?.href);
+      subtitle, art, destination || link?.href, factsOf([...(data?.subtitle?.runs ?? []),
+        ...(data?.flexColumns?.slice(1).flatMap((column) => column.musicResponsiveListItemFlexColumnRenderer?.text?.runs ?? []) ?? [])], data));
   }
+  shelfId = null;
   // An early home response commonly contains just Quick Picks. Let the provider's own
   // continuation element load the next shelves inside this hidden catalogue window.
   if (location.pathname === "/" && items.length && (items.filter(item => item.kind === "playlist").length < 3 || new Set(items.map(item=>item.section)).size < 5)) {

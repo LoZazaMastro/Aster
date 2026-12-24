@@ -1,4 +1,5 @@
 import { HOME_PIN_LIMIT } from "./aster";
+import { compareGames } from "./gameOrder";
 import { gamePassGames, isGame } from "./store";
 import type { Game, Running, Settings } from "./types";
 
@@ -11,22 +12,27 @@ export function newestLaunches(running: Running[]): readonly Running[] {
 }
 
 /** Imported games share a discovery date. Only a session or a confirmed install is recent activity. */
-export function shelf(games: Game[], running: Running[], installing: Set<string>, catalog: Game[], pins?: string[], sources?: Settings["sources"], addedPins?: Record<string, number>, storeGames: Record<string, Game> = {}): Game[] {
+export function shelf(games: Game[], running: Running[], installing: Set<string>, catalog: Game[], pins?: string[], sources?: Settings["sources"], addedPins?: Record<string, number>, storeGames: Record<string, Game> = {}, removed: Record<string, number> = {}): Game[] {
   const now = Date.now() / 1000;
   const valid = (date?: number | null) => date && date > 0 && date <= now ? date : 0;
   const sessions = new Map(running.filter(session => session.detected).map(session => [session.id, valid(session.startedAt)]));
+  // «Remove from Home» (issue #15): the game stays off the row until it is played or installed again.
+  const taken = (id: string, played: number, installed: number) => {
+    const at = removed[id];
+    return typeof at === "number" && at > 0 && at / 1000 >= Math.max(played, installed);
+  };
   const ranked = games.filter(game => game.installed && !game.hidden && isGame(game)).map(game => ({
     game,
     played: Math.max(valid(game.lastPlayed), sessions.get(game.id) ?? 0),
     installed: valid(game.installedAt),
-  }));
+  })).filter(item => !taken(item.game.id, item.played, item.installed));
   ranked.sort((a,b) =>
     Math.max(b.played, b.installed) - Math.max(a.played, a.installed)
     || b.played - a.played
     || Number(b.game.playtimeMinutes > 0) - Number(a.game.playtimeMinutes > 0)
     || Number(b.game.favorite) - Number(a.game.favorite)
     || valid(b.game.addedAt) - valid(a.game.addedAt)
-    || a.game.name.localeCompare(b.game.name) || a.game.id.localeCompare(b.game.id));
+    || compareGames(a.game, b.game) || a.game.id.localeCompare(b.game.id));
   const installedXbox = new Set(games.filter(game => game.source === "xbox" && game.installed)
     .map(game => game.sourceId.toLowerCase()));
   const activeStore = [...installing].flatMap(id => {

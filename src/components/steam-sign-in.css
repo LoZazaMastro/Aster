@@ -1,0 +1,34 @@
+/* The code, the wait and the check mark share one fixed box, so nothing moves when they swap. */
+.steam-sign-in-code {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 232px;
+  height: 232px;
+  margin: 8px auto;
+}
+.steam-sign-in-face {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.steam-sign-in-qr { width: 232px; height: 232px; border-radius: 12px; image-rendering: pixelated; }
+.steam-sign-in-check { width: 112px; }
+.steam-sign-in-failed { width: 96px; height: 96px; color: var(--ink-3); }
+/* Two lines kept for every message, so a shorter one doesn't pull the buttons up. */
+.steam-sign-in-line { min-height: 2.7em; line-height: 1.35; margin-block: 0; text-align: center; }
+/* The same colours as the error box of the other sheets. */
+.keyflow-intro.steam-sign-in-error { color: #ffb3b0; }
+:where(.aster-light) .keyflow-intro.steam-sign-in-error { color: color-mix(in oklab, var(--ui-bad) 62%, var(--ui-ink-1)); }
+.steam-sign-in-note { margin-block: .5rem 0; color: var(--ink-3); }
+/* Centred around the code, like the rest of the sheet (Andrea, 21 Dec). Buttons keep the usual style. */
+.steam-sign-in .eyebrow, .steam-sign-in .keyflow-title, .steam-sign-in .keyflow-intro, .steam-sign-in .keyflow-error { text-align: center; }
+.steam-sign-in .keyflow-intro { margin-inline: auto; }
+/* The title already names Steam: no eyebrow above it (Andrea, 21 Dec). */
+.steam-sign-in .eyebrow { display: none; }
+
+/* Signed in: the buttons fade out in place, so the card keeps its size until it closes by itself. */
+.steam-sign-in .keyflow-steps { transition: opacity var(--motion-fast, .18s) ease; }
+.steam-sign-in.is-done .keyflow-steps { opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .steam-sign-in .keyflow-steps { transition: none; } }

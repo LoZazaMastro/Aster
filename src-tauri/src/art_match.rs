@@ -64,16 +64,42 @@ pub(crate) fn detail_search_title(title: &str) -> String {
     detail_edition(&title).0.to_owned()
 }
 
+/// The lowest match `detail_score` gives: the catalog's title is the game's numbered title plus a subtitle.
+pub(crate) const SUBTITLED: u8 = 1;
+
+fn sequel_number(word: &str) -> bool {
+    const ROMAN: [&str; 19] = ["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv",
+        "xv", "xvi", "xvii", "xviii", "xix", "xx"];
+    word.len() <= 2 && word.bytes().all(|byte| byte.is_ascii_digit()) || ROMAN.contains(&word)
+}
+
+/// A launcher often lists a game by its numbered title alone («Crash Bandicoot 4», as Battle.net's
+/// uninstall entry does) where every catalog adds the subtitle («Crash Bandicoot™ 4: It's About Time»).
+/// The number already says which game it is, so the part of the catalog's title before a ':' or a
+/// spaced dash may stand for the whole. A title without a number never does: «Call of Duty» is not
+/// «Call of Duty: Black Ops».
+fn numbered_title_with_subtitle(title: &str, candidate: &str) -> bool {
+    let mut words = title.split(' ');
+    if !words.next_back().is_some_and(sequel_number) || words.next().is_none() { return false; }
+    let cuts = candidate.match_indices(':').map(|(at, _)| at)
+        .chain([" - ", " – ", " — "].into_iter().flat_map(|dash| candidate.match_indices(dash).map(|(at, _)| at)));
+    cuts.into_iter().any(|at| search_title(&candidate[..at]) == title)
+}
+
 /// A metadata match preserves every substantive title token, including sequel numbers.
 /// A differently named edition only stands in for the base game when the result is unique.
 pub(crate) fn detail_score(title: &str, year: Option<i32>, candidate: &str, candidate_year: Option<i32>) -> u8 {
     let compared_years = year.zip(candidate_year);
     if compared_years.is_some_and(|(year, candidate)| year != candidate) { return 0; }
+    let raw_candidate = candidate;
     let title = search_title(title);
     let candidate = search_title(candidate);
     let (base, edition) = detail_edition(&title);
     let (candidate_base, candidate_edition) = detail_edition(&candidate);
-    if base.is_empty() || base != candidate_base { return 0; }
+    if base.is_empty() { return 0; }
+    if base != candidate_base {
+        return if numbered_title_with_subtitle(&title, raw_candidate) { SUBTITLED } else { 0 };
+    }
     let rank = if title == candidate { 3 }
         else if edition == candidate_edition { 2 }
         else if edition.is_none() || candidate_edition.is_none() { 1 }
@@ -201,6 +227,51 @@ mod tests {
         assert_eq!(detail_search_title("Civilization VI"), "civilization vi");
         assert_eq!(detail_search_title("Ultimate"), "ultimate");
         assert_eq!(detail_score("Control", None, "Control II", None), 0);
+    }
+
+    /// Andrea, 21 Dec: Crash Bandicoot 4 from Battle.net had an empty page. Battle.net lists it without
+    /// its subtitle, and no catalog has a game called just «Crash Bandicoot 4».
+    #[test]
+    fn a_numbered_title_matches_the_catalog_title_with_its_subtitle() {
+        for (title, catalog) in [
+            ("Crash Bandicoot 4", "Crash Bandicoot™ 4: It’s About Time"),
+            ("Crash Bandicoot 4", "Crash Bandicoot 4: It's About Time"),
+            ("Warcraft III", "Warcraft® III: Reforged"),
+            ("Tom Clancy's Rainbow Six 3", "Tom Clancy's Rainbow Six® 3 - Raven Shield"),
+            ("Mass Effect 3", "Mass Effect™ 3 – N7 Digital Deluxe"),
+        ] {
+            assert_eq!(detail_score(title, None, catalog, None), SUBTITLED, "{title} / {catalog}");
+            assert_eq!(detail_score(title, Some(2020), catalog, Some(2021)), 0, "{title}: another year");
+        }
+        // Punctuation, trademarks and apostrophes never decide a match.
+        for (title, catalog) in [
+            ("Crash Bandicoot 4: It's About Time", "Crash Bandicoot™ 4: It’s About Time"),
+            ("STAR WARS Jedi: Fallen Order™", "Star Wars Jedi - Fallen Order"),
+            ("Tom Clancy’s The Division® 2", "Tom Clancy's The Division 2"),
+            ("Call of Duty®: Black Ops 4", "Call of Duty: Black Ops 4"),
+            ("Ratchet & Clank: Rift Apart", "Ratchet and Clank - Rift Apart"),
+        ] {
+            assert_eq!(detail_score(title, None, catalog, None), 6, "{title} / {catalog}");
+        }
+        // A subtitle names another game unless the number already told which one it is.
+        for (title, catalog) in [
+            ("Call of Duty", "Call of Duty: Black Ops 4"),
+            ("Diablo", "Diablo: Hellfire"),
+            ("Crash Bandicoot", "Crash Bandicoot 4: It's About Time"),
+            ("Crash Bandicoot 4", "Crash Bandicoot 4 Remake"),
+            ("Crash Bandicoot 4", "Crash Bandicoot N. Sane Trilogy"),
+            ("Diablo II: Resurrected", "Diablo II"),
+            ("Final Fantasy VII", "Final Fantasy VII Remake Intergrade"),
+            ("2", "2: The Game"),
+        ] {
+            assert_eq!(detail_score(title, None, catalog, None), 0, "{title} / {catalog}");
+        }
+        // The game's own page wins over a subtitled one, and two subtitled ones stay unresolved.
+        let hits = [("Borderlands 3: Bounty of Blood", 1), ("Borderlands 3", 2), ("Borderlands 3: Psycho Krieg", 3)];
+        let pick = |rows: &[(&str, i32)]| unique(rows, |(name, id)| Some((detail_score("Borderlands 3", None, name, None), *id)));
+        assert_eq!(pick(&hits), Some(1));
+        assert_eq!(pick(&[hits[0], hits[2]]), None);
+        assert_eq!(pick(&hits[..1]), Some(0));
     }
 
     #[test]

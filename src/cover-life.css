@@ -59,3 +59,6 @@
   [data-lean], [data-lean-glow]::before { transition: none; }
   [data-lean]:not(.cover-frame) { transform: none !important; }
 }
+
+/* Selected shelves already draw their own focus ring. */
+:is(.home .shelf, .library) .cover.is-focused[role="button"]:focus { outline: none; }

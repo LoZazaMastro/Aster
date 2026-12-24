@@ -12,7 +12,7 @@ import { Layer } from "../input";
 import { useStore } from "../store";
 import { AsterLoader } from "./AsterLoader";
 import { EmulationConsoleMark, hasEmulationConsoleWordmark } from "./EmulationConsoleMark";
-import { EmulatorBiosRequirements, firmwareIssueLabel, unboundXboxDiskFolder } from "./EmulatorBiosRequirements";
+import { EmulatorBiosRequirements, firmwareIssueLabel } from "./EmulatorBiosRequirements";
 import { FolderPicker } from "./FolderPicker";
 import { PanelList, type PanelRow, PanelRowAction } from "./PanelList";
 import { SettingsContext } from "./SettingsContext";
@@ -58,11 +58,12 @@ const consoleNames: Record<string, string> = {
   psp: "PlayStation Portable", gb: "Game Boy", gbc: "Game Boy Color", gba: "Game Boy Advance",
   nes: "NES", fds: "Famicom Disk System", snes: "Super Nintendo", n64: "Nintendo 64", nds: "Nintendo DS",
   dreamcast: "Dreamcast", xbox: "Xbox", xbox360: "Xbox 360", arcade: "Arcade",
+  fbneo: "FinalBurn Neo", dos: "MS-DOS", scummvm: "ScummVM", "sega-cd": "SEGA CD",
   "master-system": "Master System", "mega-drive": "Mega Drive",
 };
 const fullscreenFlags: Record<string, string> = {
   pcsx2: "-fullscreen", ppsspp: "--fullscreen", mupen64plus: "--fullscreen", melonds: "--fullscreen",
-  duckstation: "-fullscreen", xemu: "-full-screen",
+  duckstation: "-fullscreen",
 };
 const stageLabel: Record<Stage, string> = {
   pending: "Ready", discover: "Detecting emulator…", install: "Installing emulator…", firmware: "Checking BIOS and firmware…", save: "Saving…",
@@ -161,7 +162,7 @@ function initialJobs({ platforms, emulators, firstGame, chosen }: Props): Job[] 
 function firmwareContext(profile: SavedEmulatorProfile, platform: string, sourceFolder?: string) {
   const core = profile.preset === "retroarch" ? retroArchCorePath(profile.arguments) : undefined;
   return { platform, core, sourceFolder,
-    arguments: profile.preset === "xemu" || profile.preset === "retroarch" ? profile.arguments : undefined };
+    arguments: profile.preset === "retroarch" ? profile.arguments : undefined };
 }
 
 const firmwareMissing = (status?: EmulatorBiosStatus) =>
@@ -280,7 +281,8 @@ export function GuidedEmulationSetup(props: Props) {
               status("discover");
               matches = await detect();
             }
-            if (matches.length !== 1) throw t("Choose emulator executable");
+            // Two copies of the same emulator (EmuDeck's and one installed apart) are not an error: the first found is used.
+            if (!matches.length) throw t("Choose emulator executable");
             value = { ...value, executable: matches[0].executable };
             update(index, { profile: value });
           }
@@ -454,7 +456,7 @@ export function GuidedEmulationSetup(props: Props) {
       }] : []),
       ...(hasFirmware && firmware.firmwareViaEmulator ? [{
         id: "bios-settings", label: t("Open emulator settings"), disabled: firmwareBusy,
-        run: () => void openEmulatorSetup(profile.executable, profile.preset === "xemu" ? profile.arguments : undefined)
+        run: () => void openEmulatorSetup(profile.executable)
           .catch((error) => update(index, { firmwareIssue: errorText(error) })),
       }] : []),
       ...(hasFirmware || job.firmwareIssue ? [{
@@ -536,7 +538,9 @@ export function GuidedEmulationSetup(props: Props) {
     <div className={firstGame ? "emulation-first-rom-guide" : undefined} inert={!!picker} aria-hidden={picker ? true : undefined}>
       <PanelList key={job ? "console:" + active : summary ? "summary" : "selection"} title={title} rows={rows}
         titleContent={job && hasEmulationConsoleWordmark(job.source.platform) ? <EmulationConsoleMark consoleId={job.source.platform} /> : undefined}
-        context={firstGame && !job ? undefined : (row, choice) => <SettingsContext item={{ id: helpId(row), label: row.label }} choice={choice} />}
+        context={firstGame && !job ? undefined : (row, choice) => <SettingsContext item={{ id: helpId(row), label: row.label,
+          description: undefined }}
+          choice={choice} />}
         active={!picker} inputPriority={portableDownload ? Layer.modal - .5 : undefined}
         initialId={job ? undefined : returnTo ?? (firstGame && summary ? firstNeedsReview ? "result:0" : "finish"
           : props.chosen || jobs.some((item) => item.selected) ? "run" : "console:0")}
@@ -550,7 +554,7 @@ export function GuidedEmulationSetup(props: Props) {
         {job && checkingFirmware && <p className="emulator-status" role="status">{t("Checking BIOS and firmware…")}</p>}
         {job && importingFirmware && <p className="emulator-status" role="status">{t("Importing BIOS…")}</p>}
         {job?.firmware && job.firmware.need !== "none" &&
-          <EmulatorBiosRequirements status={job.firmware} automatic={job.firmwareAutomatic} />}
+          <EmulatorBiosRequirements status={job.firmware} />}
         {job?.firmwareIssue && <p className="emulator-status is-error" role="alert">{job.firmwareIssue}</p>}
         {job?.issue && <p className="emulator-status is-error" role="alert">{job.issue}</p>}
       </PanelList>
@@ -559,7 +563,7 @@ export function GuidedEmulationSetup(props: Props) {
       title={t(picker === "biosSource" ? "Choose the folder containing the files" : picker === "biosFile" ? "Choose a BIOS or firmware file"
         : picker === "folder" ? "Choose a ROM folder" : "Choose emulator executable")}
       fileExtension={picker === "biosFile" && job.profile.preset === "rpcs3" ? ".pup" : undefined}
-      initial={picker === "biosFile" ? unboundXboxDiskFolder(job.firmware) ?? job.firmware?.sourceFolder ?? job.profile.folder
+      initial={picker === "biosFile" ? job.firmware?.sourceFolder ?? job.profile.folder
         : picker === "biosSource" ? job.firmware?.sourceFolder ?? job.profile.folder
         : picker === "folder" ? job.profile.folder : folderOf(job.profile.executable)}
       onDone={(path) => {

@@ -19,4 +19,4 @@
    button, the hint bar of the app stays visible under it. */
 .amazon-signin { inset: 0; }
 .amazon-signin-loading { position: absolute; inset: 5% 4% 13%; display: grid; place-items: center; }
-.app:has(> .amazon-signin) > .hintbar { z-index: 9991; }
+.app[data-shows~="top-amazon-signin"] > .hintbar { z-index: 9991; }

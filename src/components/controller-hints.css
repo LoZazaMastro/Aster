@@ -32,7 +32,7 @@
   transform-origin: right bottom;
 }
 
-.hintbar[data-fit][data-has-start] .is-pressable { pointer-events: auto; }
+.hintbar[data-fit][data-has-start] .is-pressable { pointer-events: var(--hint-pointer, auto); }
 
 .hint.is-pressable, .hint-part { cursor: pointer; }
 .hintbar :is(.hint, .hint-part)[aria-disabled="true"] { cursor: default; }
@@ -112,19 +112,19 @@
   clip-path: polygon(100% 0, 50% 50%, 100% 100%);
 }
 
-:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light)) .hintbar {
+:is(.aster-light:not([data-shows~="setup-setup-preview-dark"][data-shows~="setup-setup-preview-dark"]), .app[data-shows~="setup-setup-preview-light"][data-shows~="setup-setup-preview-light"]) .hintbar {
   --hint-ink: var(--ui-ink-2);
   --hint-outline: transparent;
   color: var(--hint-ink);
   font-weight: 600;
 }
-:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light)) .hintbar .hint.is-pressable:hover,
-:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light)) .hintbar .hint.is-pressable:focus-visible {
+:is(.aster-light:not([data-shows~="setup-setup-preview-dark"][data-shows~="setup-setup-preview-dark"]), .app[data-shows~="setup-setup-preview-light"][data-shows~="setup-setup-preview-light"]) .hintbar .hint.is-pressable:hover,
+:is(.aster-light:not([data-shows~="setup-setup-preview-dark"][data-shows~="setup-setup-preview-dark"]), .app[data-shows~="setup-setup-preview-light"][data-shows~="setup-setup-preview-light"]) .hintbar .hint.is-pressable:focus-visible {
   color: inherit;
   background: var(--ui-veil-2);
   box-shadow: var(--ui-focus);
 }
-:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light)) .hintbar .glyph.key {
+:is(.aster-light:not([data-shows~="setup-setup-preview-dark"][data-shows~="setup-setup-preview-dark"]), .app[data-shows~="setup-setup-preview-light"][data-shows~="setup-setup-preview-light"]) .hintbar .glyph.key {
   --key-face: var(--ui-ink-1);
   --key-ink: var(--ui-canvas);
 }

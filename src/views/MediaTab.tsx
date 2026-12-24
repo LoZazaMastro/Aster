@@ -1,8 +1,8 @@
 import { AnimatePresence, motion } from "motion/react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { ArtistImagesDialog, useArtistImages, artistImageKey } from "../components/ArtistImages";
-import { mediaSession } from "../asterApi";
 import { AsterIcon } from "../components/AsterIcon";
+import { AlbumDescription, ArtistDescription, withoutCredits } from "../components/MusicArtistPage";
 import { AsterSearchField } from "../components/AsterSearchField";
 import { SectionRibbon } from "../components/SectionRibbon";
 import { useHints, type Hint } from "../components/Hints";
@@ -20,12 +20,11 @@ import { topActionScroll } from "../hooks";
 import { locale, t } from "../i18n";
 import { Layer, useInput } from "../input";
 import { useRowScroll } from "../rowScroll";
-import { openSpotifyStage } from "../music";
+import { showStageIfWanted } from "../music";
 import { useScreenEntry, useSettled } from "../motion";
-import { useServiceLinks } from "../serviceLinks";
-import { spotifyFullImage, spotifyLargeImage, authorizeSpotifyPlayback, playSpotifySelection, spotifyConnectStatus, spotifyProfileStatus, spotifyWebStatus, type SpotifyCatalog, type SpotifyCollection, type SpotifyLibraryKind, type SpotifyRecentTrack } from "../spotifyConnect";
-import { lastSpotifySession, onSpotifyMediaChanged, onSpotifyTrackAnnounced } from "../spotifyNowPlaying";
-import { cardArtRevision, firstArtistHeader, heroArtists, pageArtists, rememberPageArtists, requestArtistHeaders, requestCardArt, spotifyCardPictures, spotifyHeroPictures, subscribeCardArt, loadSpotifyPage, PROFILE_HOME_TITLES, rememberedSpotifyPage, spotifyPageKey, withRememberedRest, type SpotifyPage } from "../spotifyCatalog";
+import { spotifyService, type MusicService } from "../musicService";
+import { spotifyFullImage, spotifyLargeImage, type SpotifyCatalog, type SpotifyCollection, type SpotifyLibraryKind, type SpotifyRecentTrack } from "../spotifyConnect";
+import { playlistCover, cardArtRevision, firstArtistHeader, heroArtists, pageArtists, rememberPageArtists, spotifyCardPictures, spotifyHeroPictures, subscribeCardArt, PROFILE_HOME_TITLES, spotifyPageKey, withRememberedRest, type SpotifyPage } from "../spotifyCatalog";
 import { toast } from "../store";
 import { moveMusicFocus } from "./musicProviderFocus";
 import "./music-big-picture.css";
@@ -51,16 +50,6 @@ const emptyCatalog: SpotifyCatalog = { tracks: [], albums: [], artists: [], play
 const catalogKinds = ["tracks", "albums", "artists", "playlists"] as const;
 function remoteGroup(collection: SpotifyCollection): Group {
   return { ...collection, id: collection.kind + ":" + collection.id, remote: collection, tracks: [] };
-}
-
-/** Random play order that starts from a random track. */
-function shuffled<T>(items: T[]): T[] {
-  const copy = [...items];
-  for (let index = copy.length - 1; index > 0; index--) {
-    const other = Math.floor(Math.random() * (index + 1));
-    [copy[index], copy[other]] = [copy[other], copy[index]];
-  }
-  return copy;
 }
 
 function totalDuration(tracks: SpotifyRecentTrack[]) {
@@ -127,6 +116,10 @@ function coverArt(source?: string | null, artist = false, lazy = false) {
 function artistPictures(preferred?: string | null, ...sources: (string | null | undefined)[]) {
   return [...new Set([preferred, ...sources.flatMap((source) => [spotifyLargeImage(source), source])]
     .filter((source): source is string => !!source))];
+}
+
+function shelfCover(item: Group) {
+  return item.kind === "playlist" ? playlistCover(item.cover, spotifyCardPictures(item.id)?.square, item.remote?.coverById) : item.cover;
 }
 
 const SpotifyShelfCover = memo(function SpotifyShelfCover({ source, preferred, portrait, lazy }: {
@@ -216,16 +209,15 @@ function headerArt(candidates: string[] | null, artist = false) {
   </span>;
 }
 
-export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHomeWaiting: (waiting: boolean) => void }) {
-  // The browsing view only needs to know whether the full-screen player can open.
-  const [hasTrack, setHasTrack] = useState(() => !!lastSpotifySession()?.title);
-  const [checkedConnection, setCheckedConnection] = useState(false);
+/** The tab of a music service: Spotify's, and YouTube Music's with its own `service`. */
+export function SpotifyTab({ active, setHomeWaiting, service = spotifyService }: { active: boolean; setHomeWaiting: (waiting: boolean) => void; service?: MusicService }) {
+  const presence = service.usePresence(active);
+  const { hasTrack, connected, checked: checkedConnection } = presence;
   const [editingArtist, setEditingArtist] = useState<string>();
   const images = useArtistImages();
   const [extraPage, setExtraPage] = useState(0);
   const [catalog, setCatalog] = useState<SpotifyPage & { key: string }>({ key: "", value: emptyCatalog, more: false, partial: false });
   const [retry, setRetry] = useState(0);
-  const [connected, setConnected] = useState(false);
   const [focused, setFocused] = useState("play");
   const [route, setRoute] = useState<Route>({ tab: "home" });
   const [filter, setFilter] = useState<Filter>("playlists");
@@ -234,12 +226,13 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
   const [keyboard, setKeyboard] = useState(false);
   const [history, setHistory] = useState<Frame[]>([]);
   const pendingHomeFocus = useRef<Pick<Frame, "focus" | "scroll"> | undefined>(undefined);
+  /** The place a page is taken back to, once its rows are there. */
+  const pendingReturn = useRef<Pick<Frame, "focus" | "scroll"> | undefined>(undefined);
   const [heroId, setHeroId] = useState<string>();
   const homePicture = useRef<SpotifyHomePicture>(undefined);
   const shell = useRef<HTMLElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
-  const version = useRef(0);
   const { tab, group } = route;
   const libraryRoot = tab === "library" && !group;
   // How many track rows the shown page draws; every other page starts from the first batch.
@@ -254,10 +247,7 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
   const showMoreTracks = useCallback(() => moreTracks.current(), []);
   // The selection coming near the last drawn row brings the next ones, before it gets there.
   useEffect(() => { if (trackRows.focus >= 0 && trackRows.focus >= trackRows.shown - TRACK_AHEAD) moreTracks.current(); });
-  const profileLinked = useServiceLinks(state => state.spotifyProfile);
-  const webLinked = useServiceLinks(state => state.spotifyWeb);
-  const webCatalog = webLinked && !profileLinked;
-  const canBrowse = profileLinked || webLinked;
+  const { canBrowse, webCatalog, webLinked } = service.useLinks();
   const signedIn = connected || canBrowse || webLinked;
   useScreenEntry(JSON.stringify([canBrowse, tab, group?.id, group?.kind, tab === "library" && !group ? filter : null]), viewport);
   const modal = !!editingArtist;
@@ -273,43 +263,8 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
     return () => cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
-  useRowScroll(viewport, focused, active && !modal && !keyboard, "[data-provider-action]:not(:disabled)");
+  useRowScroll(viewport, focused, active && !modal && !keyboard, "[data-provider-action]:not(:disabled)", pageId);
   useLoadingSweep(shell, active, true);
-  useEffect(() => onSpotifyTrackAnnounced(() => { version.current++; setHasTrack(true); }), []);
-  useEffect(() => {
-    if (!active) return;
-    let live = true;
-    let timer: number | undefined;
-    const refresh = async () => {
-      try {
-        if (document.hidden) return;
-        const [status] = await Promise.all([spotifyConnectStatus(), spotifyProfileStatus().catch(() => null), spotifyWebStatus()]);
-        if (live) setCheckedConnection(true);
-        if (!live || !status) return;
-        const ready = status.state === "connected";
-        setConnected(ready);
-        if (!ready) {
-          setHasTrack(false);
-          return;
-        }
-        const started = version.current;
-        const result = await mediaSession(undefined, false, "spotifyConnect").catch(() => null);
-        if (live && started === version.current) setHasTrack(!!result?.title);
-      } finally {
-        if (live) timer = window.setTimeout(refresh, 4000);
-      }
-    };
-    void refresh();
-    // A track change reaches the page at once: only the player's own state is read again.
-    const stop = onSpotifyMediaChanged(() => {
-      const started = version.current;
-      void mediaSession(undefined, false, "spotifyConnect").catch(() => null).then((result) => {
-        if (live && started === version.current && result?.title) setHasTrack(true);
-      });
-    });
-    return () => { live = false; window.clearTimeout(timer); stop(); };
-  }, [active]);
-
   useEffect(() => {
     if (canBrowse) return;
     setFocused("play");
@@ -320,9 +275,15 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
     setQuery("");
   }, [canBrowse]);
 
-  const playTrack = (item: SpotifyRecentTrack, queue: SpotifyRecentTrack[]) => {
-    void playSpotifySelection(queue, item, canBrowse).then(() => setConnected(true), () => {
-      toast(t("Could not control playback"), "warn");
+  const playChoice = useRef(0);
+  const playTrack = (item: SpotifyRecentTrack, queue: SpotifyRecentTrack[], shuffle?: boolean) => {
+    // Another track chosen meanwhile: this one never started, and shows nothing.
+    const mine = ++playChoice.current;
+    void service.play(queue, item, canBrowse, shuffle).then(() => {
+      if (mine !== playChoice.current) return;
+      presence.started(); showStageIfWanted(service.id);
+    }, (error) => {
+      if (mine === playChoice.current) toast(service.playbackMessage(error), "warn");
     });
   };
   const latestPlayTrack = useRef(playTrack);
@@ -331,9 +292,10 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
   const nodes = () => Array.from(shell.current?.querySelectorAll<HTMLElement>("[data-provider-action]:not(:disabled)") ?? []);
   const itemId = (element: HTMLElement) => element.dataset.providerAction ?? "";
   const focusAt = (id: string, scroll?: number) => {
+    pendingReturn.current = undefined;
     setFocused(id);
     window.requestAnimationFrame(() => {
-      if (scroll != null && viewport.current) viewport.current.scrollTop = scroll;
+      if (scroll != null && viewport.current) viewport.current.scrollTo({ top: scroll, behavior: "instant" });
       const available = nodes();
       const target = available.find((item) => itemId(item) === id) ?? available[0];
       if (target && target !== searchField.current) target.focus({ preventScroll: true });
@@ -375,7 +337,10 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
     if (previous.route.tab === "home" && !previous.route.group) {
       pendingHomeFocus.current = previous;
       setFocused(previous.focus);
-    } else focusAt(previous.focus, previous.scroll);
+    } else {
+      pendingReturn.current = previous;
+      setFocused(previous.focus);
+    }
   };
   const submitSearch = (value: string) => {
     const next = value.trim();
@@ -399,7 +364,7 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
       return showTab(tabs[(index + (action === "lb" ? tabs.length - 1 : 1)) % tabs.length].id);
     }
     // Start opens the player full screen, as in the local music tab.
-    if (action === "menu" && hasTrack) return openSpotifyStage();
+    if (action === "menu" && hasTrack) return service.openStage();
     if (action !== "a" && action !== "up" && action !== "down" && action !== "left" && action !== "right") return false;
     if ((action === "left" || action === "right") && focused) {
       // Shelf tiles are direct siblings. A horizontal press never needs to measure the whole catalog.
@@ -474,7 +439,7 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
     // The same tile as the local Music Home (MusicShelf.tsx).
     const portrait = item.kind === "artist";
     const custom = portrait ? images[artistImageKey(item.title)]?.portrait : undefined;
-    const knownPortrait = portrait && !custom ? spotifyCardPictures(item.id)?.square : undefined;
+    const knownPortrait = portrait && !custom ? service.cardPictures(item.id)?.square : undefined;
     return <MusicShelfTile key={id} kind={item.kind} focused={focused === id} fresh={fresh}
       {...actionProps(id, () => {
         // The content key is independent of which Home shelf contains the card.
@@ -484,7 +449,7 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
         setRoute({ tab, group: item, backdrop });
         focusAt("collection-play", 0);
       })}
-      art={<SpotifyShelfCover source={custom ?? item.cover} preferred={knownPortrait} portrait={portrait} lazy={tab === "library"} />}
+      art={<SpotifyShelfCover source={custom ?? shelfCover(item)} preferred={knownPortrait} portrait={portrait} lazy={tab === "library"} />}
       title={item.title} subtitle={item.artist && item.artist !== item.title && item.artist !== owner ? item.artist : undefined} />;
   };
   const shelf = (label: string, contents: ReactNode[]) => contents.length >= SHELF_MINIMUM &&
@@ -494,10 +459,10 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
   /** «Play all» and «Shuffle play» over a list of tracks, as the local Music pages show them. */
   const playAll = (prefix: string, queue: SpotifyRecentTrack[]) => queue.length > 0 &&
     <div className="spotify-feature-actions" {...topActionScroll(viewport)}>
-      {control(prefix + "-play", t("Play all"), () => playTrack(queue[0], queue), <MusicTransportIcon name="play" />)}
+      {control(prefix + "-play", t("Play all"), () => playTrack(queue[0], queue, false), <MusicTransportIcon name="play" />)}
       {control(prefix + "-shuffle", t("Shuffle play"), () => {
-        const order = shuffled(queue);
-        if (order[0]) playTrack(order[0], order);
+        const first = queue[Math.floor(Math.random() * queue.length)];
+        if (first) playTrack(first, queue, true);
       }, shuffleIcon)}
     </div>;
   /** A list of tracks, drawn a batch at a time. `offset` and `total` place it among the track
@@ -520,12 +485,12 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
   const catalogKey = JSON.stringify([tab, query, filter, group?.id, retry, extraPage, webCatalog]);
   const pageRequest = { tab, group: group && { kind: group.kind, remote: group.remote }, query, filter, extraPage, webCatalog, webLinked };
   // The page as the previous visit (or session) left it: shown at once, then refreshed.
-  const remembered = canBrowse ? rememberedSpotifyPage(spotifyPageKey(pageRequest)) : undefined;
+  const remembered = canBrowse ? service.rememberedPage(spotifyPageKey(pageRequest)) : undefined;
   useEffect(() => {
     if (!active || !canBrowse || (tab === "search" && !query && !group)) return;
     let live = true;
     // A Library list shows its rows as they arrive, with the rest of the previous visit's after them.
-    void loadSpotifyPage(pageRequest, () => live, (page) => { if (live) setCatalog({ key: catalogKey, ...page }); }).then(
+    void service.loadPage(pageRequest, () => live, (page) => { if (live) setCatalog({ key: catalogKey, ...page }); }).then(
       (page) => { if (live) setCatalog({ key: catalogKey, ...page }); },
       () => { if (live) setCatalog({ key: catalogKey, value: emptyCatalog, more: false, partial: true }); });
     return () => { live = false; };
@@ -560,6 +525,22 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
   // Until the connection is known, or while the Home arrives, the Home shows its own shape.
   const homeLoading = homePage && (canBrowse ? !currentCatalog : !checkedConnection);
   useLayoutEffect(() => { setHomeWaiting(homeLoading); }, [homeLoading, setHomeWaiting]);
+  // Back from an artist, an album or a playlist: the page is where it was left before it is first painted.
+  useLayoutEffect(() => {
+    const pending = pendingReturn.current;
+    const box = viewport.current;
+    if (!active || !pending || !box) return;
+    if (focused !== pending.focus) { pendingReturn.current = undefined; return; }
+    const target = nodes().find((item) => itemId(item) === pending.focus);
+    if (!target) {
+      // Gone from the page meanwhile: the first thing on it takes its place.
+      if (currentCatalog && !currentCatalog.loading && !currentCatalog.incomplete) focusAt("", 0);
+      return;
+    }
+    pendingReturn.current = undefined;
+    box.scrollTo({ top: pending.scroll, behavior: "instant" });
+    if (target !== searchField.current) target.focus({ preventScroll: true });
+  });
   // A return without a cached Home mounts the shelves after the catalog answers.
   useEffect(() => {
     const pending = pendingHomeFocus.current;
@@ -591,24 +572,27 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
   useSyncExternalStore(subscribeCardArt, cardArtRevision);
   const searchArtists = active && !group && tab === "search" ? currentCatalog?.value.artists : undefined;
   useEffect(() => {
-    if (searchArtists?.length) requestCardArt(searchArtists.slice(0, 12));
+    if (searchArtists?.length) service.requestCardArt(searchArtists.slice(0, 12));
   }, [searchArtists]);
   const libraryArtist = active && libraryRoot && filter === "artists"
     ? currentCatalog?.value.artists.find((artist) => `library-artists:artist:${artist.id}` === focused) : undefined;
-  useEffect(() => { if (libraryArtist) requestCardArt([libraryArtist]); }, [libraryArtist]);
+  useEffect(() => { if (libraryArtist) service.requestCardArt([libraryArtist]); }, [libraryArtist]);
   const { homeCardList, homeCardIds, homeKeys, homeFocusKeys } = useMemo(() => {
     const homeCardList = Array.from(homeCards.values(), ({ item }) => ({ kind: item.kind, id: item.remote.id }));
     const homeKeys = [...homeCards.keys()];
     return { homeCardList, homeKeys, homeCardIds: homeCardList.map(({ kind, id }) => kind + ":" + id).join("|"), homeFocusKeys: homeKeys.join("|") };
   }, [homeCards]);
-  useEffect(() => { if (homeCardList.length) requestCardArt(homeCardList); }, [homeCardIds]); // eslint-disable-line react-hooks/exhaustive-deps
+  /* Point 26: a Daily Mix keeps its id while its face changes every day, and Aster stays open for days.
+     Asked only when the ids changed, its pictures were never asked again after the first time. Every
+     fresh reading of the Home asks again; requestCardArt only sends the cards whose pictures expired. */
+  useEffect(() => { if (homeCardList.length) service.requestCardArt(homeCardList); }, [homeCardIds, currentCatalog]); // eslint-disable-line react-hooks/exhaustive-deps
   // An artist or playlist page asks for its header picture as soon as it opens.
   const groupArtKey = active && group && (group.kind === "artist" || !route.backdrop && group.kind === "playlist")
     && group.remote.id ? group.id : "";
-  useEffect(() => { if (group && groupArtKey) requestCardArt([{ kind: group.kind, id: group.remote.id }]); }, [groupArtKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (group && groupArtKey) service.requestCardArt([{ kind: group.kind, id: group.remote.id }]); }, [groupArtKey]); // eslint-disable-line react-hooks/exhaustive-deps
   /** The picture of a card behind the Home, as Spot5 composes it: the wide banner, or the large picture. */
-  const cardPictures = (item: Group) => spotifyHeroPictures({ kind: item.kind, id: item.remote.id, cover: item.cover, artistId: item.remote.artistId, artist: item.artist },
-    item.kind === "artist" ? images[artistImageKey(item.title)] : undefined, (name) => images[artistImageKey(name)]?.background);
+  const cardPictures = (item: Group) => spotifyHeroPictures({ ...item.remote, cover: item.cover },
+    item.kind === "artist" ? images[artistImageKey(item.title)] : undefined, (name) => images[artistImageKey(name)]?.background, service.cardPictures);
   // Settle the presentation before replacing full-screen artwork and fitting a new title.
   // The tile's focus and horizontal scroll still follow every press.
   const settledHero = useSettled(heroId, 120);
@@ -617,7 +601,7 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
   const heroPictures = heroCard && cardPictures(heroCard.item);
   const heroItem: SpotifyHeroItem | undefined = heroCard && heroPictures && {
     key: heroCard.item.id, kicker: heroCard.section, title: heroCard.item.title,
-    subtitle: [t(heroCard.item.kind === "artist" ? "Artist" : heroCard.item.kind === "playlist" ? "Playlist" : "Album"),
+    subtitle: [t(heroCard.item.remote.track ? "Track" : heroCard.item.kind === "artist" ? "Artist" : heroCard.item.kind === "playlist" ? "Playlist" : "Album"),
       heroCard.item.artist && heroCard.item.artist !== heroCard.item.title ? heroCard.item.artist : undefined].filter(Boolean).join(" · "),
     description: heroCard.item.remote.description, ...heroPictures,
     // The card's own cover, drawn as the local Home draws a record, whenever the header
@@ -647,7 +631,7 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
   const heroArtistRefs = !homeHero || heroIndex < 0 ? [] : homeKeys.slice(Math.max(0, heroIndex - 1), heroIndex + 3)
     .flatMap((key) => { const card = homeCards.get(key)!.item; return heroArtists({ kind: card.kind, id: card.remote.id, artistId: card.remote.artistId, artist: card.artist }); });
   const heroArtistKey = heroArtistRefs.map(({ id, name }) => id ?? name).join("|");
-  useEffect(() => { requestArtistHeaders(heroArtistRefs); }, [heroArtistKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { service.requestArtistHeaders(heroArtistRefs); }, [heroArtistKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // The selection lands on something that exists once the page has arrived or Home removes a card.
   const pageReady = !!currentCatalog || !canBrowse;
   useEffect(() => {
@@ -665,13 +649,12 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, modal, keyboard, pageReady, catalogKey, homePage, homeFocusKeys]);
 
-  /** The page as Spotify describes it once its details arrive. The cover stays the card's:
-      the details only fill it in when the card had none, so the picture never changes. */
+  /** The playlist page has a single, unambiguous cover, even for an activity card. */
   const detailGroup = (base: Group, detail: SpotifyCollection | undefined, tracks: SpotifyRecentTrack[]): Group => {
     if (!detail) return { ...base, tracks };
     const remote = { ...base.remote, ...Object.fromEntries(Object.entries(detail).filter(([, value]) => value != null && value !== "")),
-      cover: base.remote.cover || spotifyLargeImage(detail.cover), background: spotifyLargeImage(detail.background || base.remote.background) } as SpotifyCollection;
-    return { ...base, title: remote.title || base.title, artist: remote.artist ?? base.artist, cover: base.cover || remote.cover, remote, tracks };
+      cover: base.kind === "playlist" ? spotifyLargeImage(detail.cover) || shelfCover(base) : base.remote.cover || spotifyLargeImage(detail.cover), background: spotifyLargeImage(detail.background || base.remote.background) } as SpotifyCollection;
+    return { ...base, title: remote.title || base.title, artist: remote.artist ?? base.artist, cover: base.kind === "playlist" ? remote.cover : base.cover || remote.cover, remote, tracks };
   };
   function collectionPage(item: Group) {
     const artist = item.kind === "artist";
@@ -684,24 +667,26 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
     const playlists = artist ? currentCatalog?.value.playlists.map(remoteGroup) ?? [] : [];
     const count = (n: number) => t(n === 1 ? "1 track" : "{n} tracks", { n });
     const owner = item.artist && item.artist !== item.title ? item.artist : undefined;
-    const meta = artist ? [] : [count(item.tracks.length), album ? totalDuration(item.tracks) : undefined].filter(Boolean);
+    const meta = artist ? [] : [count(Math.max(item.tracks.length, item.remote.trackCount ?? 0)), album ? totalDuration(item.tracks) : undefined].filter(Boolean);
     const openArtist = album && item.remote.artistId ? () => openRoute({ tab, group: remoteGroup({ id: item.remote.artistId!, kind: "artist", title: owner ?? "" }) }, "collection-play") : undefined;
     const customPortrait = artist ? images[artistImageKey(item.title)]?.portrait : undefined;
-    const coverSource = customPortrait ?? item.cover;
+    const coverSource = customPortrait ?? shelfCover(item);
     // A page opened without a cover learns it with the details: it waits for them.
-    const portraits = artist ? artistPictures(customPortrait ?? spotifyCardPictures(item.id)?.square,
+    const portraits = artist ? artistPictures(customPortrait ?? service.cardPictures(item.id)?.square,
       coverSource, currentCatalog?.value.detail?.cover) : [];
     const cover = portraits.length ? portraits : coverSource ? [...new Set([spotifyLargeImage(coverSource), coverSource])] : loaded ? [] : null;
     const details = <>
       {owner && <p className="spotify-feature-owner">{owner}</p>}
       {artist && item.remote.listeners && <p className="spotify-listeners">{listenersIcon}<span>{item.remote.listeners}</span></p>}
-      {!artist && item.remote.description && <p className="spotify-feature-description">{item.remote.description}</p>}
+      {artist && item.title && <ArtistDescription key={item.title} artist={item.title} />}
+      {!artist && (item.remote.description ? <p className="spotify-feature-description">{withoutCredits(item.remote.description)}</p>
+        : album && owner && item.title ? <AlbumDescription key={item.id} album={item.title} artist={owner} /> : null)}
       {!artist && loaded && meta.length > 0 && <p className="spotify-feature-meta">{meta.join(" · ")}</p>}
       <div className="spotify-feature-actions" {...topActionScroll(viewport)}>
-        {control("collection-play", t("Play all"), () => firstTrack && playTrack(firstTrack, queue), <MusicTransportIcon name="play" />)}
+        {control("collection-play", t("Play all"), () => firstTrack && playTrack(firstTrack, queue, false), <MusicTransportIcon name="play" />)}
         {control("collection-shuffle", t("Shuffle play"), () => {
-          const order = shuffled(queue);
-          if (order[0]) playTrack(order[0], order);
+          const first = queue[Math.floor(Math.random() * queue.length)];
+          if (first) playTrack(first, queue, true);
         }, shuffleIcon)}
         {openArtist && control("collection-artist", t("Artist"), openArtist, <AsterIcon name="artist" />)}
       </div>
@@ -730,14 +715,14 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
     currentCatalog?.value.tracks ?? []);
   const backdropArtistsKey = backdropArtists.map(({ id, name }) => id ?? name).join("|");
   const borrowedHeaderKey = route.backdrop ? "" : backdropArtistsKey;
-  useEffect(() => { if (borrowedHeaderKey) requestArtistHeaders(backdropArtists); }, [borrowedHeaderKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (borrowedHeaderKey) service.requestArtistHeaders(backdropArtists); }, [borrowedHeaderKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // The Home shows the same borrowed header for this card once the page has been read.
   const readArtists = !!group && group.kind !== "artist" && !!fetched && !fetched.partial;
   useEffect(() => { if (readArtists && group) rememberPageArtists(group.kind + ":" + group.remote.id, backdropArtists); }, [readArtists, backdropArtistsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const customHeader = (name: string) => images[artistImageKey(name)]?.background;
   const header = (url?: string | null) => url && !/\/image\/ab676161/.test(url) ? url : undefined;
   const artistArt = group?.kind === "artist" ? images[artistImageKey(group.title)] : undefined;
-  const artistIdentity = group?.kind === "artist" ? spotifyCardPictures(group.id) : undefined;
+  const artistIdentity = group?.kind === "artist" ? service.cardPictures(group.id) : undefined;
   const artistBanners = group?.kind === "artist"
     ? artistArt?.background ? [artistArt.background] : spotifyFullImage(
         header(artistIdentity?.banner) || header(group.remote.background) || header(currentCatalog?.value.detail?.background))
@@ -755,8 +740,8 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
   const pageBackdrop = ((): { variant: "artist" | "background" | "cover" | "color"; candidates: string[] | null; tint?: string } | undefined => {
     if (!group || route.backdrop) return undefined;
     const detail = currentCatalog?.value.detail;
-    const identity = group.kind === "artist" ? artistIdentity : group.kind === "album" ? undefined : spotifyCardPictures(group.id);
-    const cover = artistArt?.portrait ?? (group.cover || detail?.cover || identity?.square);
+    const identity = group.kind === "artist" ? artistIdentity : group.kind === "album" ? undefined : service.cardPictures(group.id);
+    const cover = artistArt?.portrait ?? (shelfCover(group) || detail?.cover || identity?.square);
     // The colour is sampled from a small copy: the 640 px picture is plenty.
     const tint = cover ? spotifyLargeImage(cover) : undefined;
     if (group.kind === "artist") {
@@ -779,7 +764,7 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
     // A page kept from before Aster read the artists of its tracks waits for the fresh one.
     const tracks = currentCatalog.value.tracks;
     const unreadArtists = !fetched && tracks.length > 0 && tracks.every((track) => !track.artists?.length);
-    const borrowed = firstArtistHeader(backdropArtists, customHeader);
+    const borrowed = firstArtistHeader(backdropArtists, customHeader, service.cardPictures);
     if (!borrowed.settled || (unreadArtists && !borrowed.url)) return { variant: "background", candidates: null };
     if (borrowed.url) return { variant: "background", candidates: spotifyFullImage(borrowed.url), tint };
     if (group.kind === "playlist") return { variant: "color", candidates: tint ? [tint] : [] };
@@ -791,6 +776,14 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
   const openHomeTile = useRef<(id: string, item: Group) => void>(() => {});
   useLayoutEffect(() => {
     openHomeTile.current = (id, item) => {
+      const song = item.remote.track;
+      if (song) {
+        // A track among the cards plays, with the tracks of its shelf after it.
+        const shelf = homeRows.find((section) => id.startsWith(section.id + ":"));
+        setFocused(id);
+        playTrack(song, shelf?.items.flatMap((entry) => entry.remote.track ?? []) ?? [song]);
+        return;
+      }
       const picture = homePicture.current;
       const backdrop = picture?.key === item.id ? picture : undefined;
       const previousPage = { route, focus: id, scroll: viewport.current?.scrollTop ?? 0, limit };
@@ -808,12 +801,12 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
         renderedCards.add(id);
         const seen = seenCards.current.get(catalogKey);
         return <SpotifyHomeTile key={id} id={id} item={item} focused={focused === id} fresh={!!seen?.size && !seen.has(id)}
-          source={(item.kind === "artist" ? images[artistImageKey(item.title)]?.portrait : undefined) ?? item.cover}
+          source={(item.kind === "artist" ? images[artistImageKey(item.title)]?.portrait : undefined) ?? shelfCover(item)}
           onFocus={focusHomeTile} onHover={setHeroId} onOpen={pickHomeTile} />;
       })}
     </MusicShelfSection>)
-    : connected ? control("connect-catalog", t("Connect your Spotify library"), () => {
-      void authorizeSpotifyPlayback().catch(() => toast(t("Could not connect Spotify"), "warn"));
+    : connected && service.connect ? control("connect-catalog", t(service.connect.label), () => {
+      void service.connect?.run().catch(() => toast(t(service.connect?.failed ?? ""), "warn"));
     }) : <p className="music-provider-message" role="status">{t(signedIn ? "Playback control is unavailable" : "Not connected")}</p>;
 
   return <>
@@ -824,20 +817,20 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
     </AnimatePresence>
     <SpotifyHomeBackdrop item={heroItem} visible={homeHero} currentPicture={homePicture}
       handoff={route.backdrop} artistDetail={group?.kind === "artist"} artistBanners={artistBanners} viewport={viewport} />
-    <main ref={shell} className="aster-tab-page music-bp music-provider music-provider-browse spotify-browse" aria-label="Spotify"
-      data-music-provider="spotify" data-spotify-tab={tab}
+    <main ref={shell} className="aster-tab-page music-bp music-provider music-provider-browse spotify-browse" aria-label={service.name}
+      data-music-provider={service.id} data-spotify-tab={tab}
       data-home-hero={homeHero || undefined} inert={modal}>
       {!group && checkedConnection && !signedIn && <header className="spotify-page-header">
-        <h1>Spotify</h1>
+        <h1>{service.name}</h1>
       </header>}
-      {!group && <SectionRibbon active={active && !keyboard} items={tabs.map((item) => ({ ...item, label: t(item.label) }))} value={tab} label="Spotify" onSelect={showTab} showAll
+      {!group && <SectionRibbon active={active && !keyboard} items={tabs.map((item) => ({ ...item, label: t(item.label) }))} value={tab} label={service.name} onSelect={showTab} showAll
         preserveSpace={!libraryRoot || !canBrowse} />}
       {libraryRoot && canBrowse && <MusicLibraryFilters value={filter} onSelect={changeLibraryFilter} />}
       {homePage && <SpotifyHomeHero item={heroItem} visible={homeHero} />}
       <SetupScroll className="music-provider-scroll spotify-browse-scroll music-provider-page-scroll"
-        frameClassName="is-panel-list music-provider-page-frame" viewportRef={viewport} label="Spotify">
+        frameClassName="is-panel-list music-provider-page-frame" viewportRef={viewport} label={service.name}>
         {homePage ? <LoadingStack loaded={!homeLoading}>{homeBody}</LoadingStack> : canBrowse && <>
-          {tab === "search" && !group && <div style={{display:"contents"}} {...topActionScroll(viewport)}><AsterSearchField ref={searchField} className="aster-view-search" {...focusProps("search")} focused={focused === "search"} aria-label={t("Search Spotify")} placeholder={t("Search Spotify")} value={searchDraft} onChange={event => setSearchDraft(event.target.value)} submit={() => submitSearch(searchDraft)} submitLabel={t("Search")} /></div>}
+          {tab === "search" && !group && <div style={{display:"contents"}} {...topActionScroll(viewport)}><AsterSearchField ref={searchField} className="aster-view-search" {...focusProps("search")} focused={focused === "search"} aria-label={t(service.searchLabel)} placeholder={t(service.searchLabel)} value={searchDraft} onChange={event => setSearchDraft(event.target.value)} submit={() => submitSearch(searchDraft)} submitLabel={t("Search")} /></div>}
           {group ? collectionPage(detailGroup(group, currentCatalog?.value.detail, currentCatalog?.value.tracks ?? [])) : (tab !== "search" || !!query) &&
             <LoadingStack key={tab + ":" + query + ":" + filter} loaded={!!currentCatalog} placeholder={waiting()}>
               {currentCatalog && (tab === "library" ? filter === "tracks" ? <>{playAll("library-tracks", currentCatalog.value.tracks)}{trackList(t("Tracks"), currentCatalog.value.tracks, "library-tracks", currentCatalog.value.tracks)}</> :
@@ -850,7 +843,10 @@ export function SpotifyTab({ active, setHomeWaiting }: { active: boolean; setHom
             </LoadingStack>}
         </>}
         {canBrowse && <>
-          {currentCatalog?.partial && <div role="status">{t("Could not load Spotify")}{control("retry", t("Retry"), () => setRetry(n => n + 1))}</div>}
+          {currentCatalog?.partial && <div role="status">{t(service.loadError)}{control("retry", t("Retry"), () => {
+            const again = () => setRetry(n => n + 1);
+            if (service.retry) void service.retry().then(again, again); else again();
+          })}</div>}
           {currentCatalog && !currentCatalog.partial && !group && !homeSections.length && catalogKinds.every(kind => !currentCatalog.value[kind].length) && <p>{t("No music found")}</p>}
           {currentCatalog?.more && control("more", t("Show more"), () => setExtraPage(n => n + 1))}
         </>}

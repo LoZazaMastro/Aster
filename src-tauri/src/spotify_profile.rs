@@ -297,7 +297,11 @@ pub async fn spotify_profile_link(app: tauri::AppHandle, profile: tauri::State<'
         return Err("spotify-profile-client");
     }
     let (redirect, port) = if playback { (PLAYBACK_REDIRECT, 8898) } else { (REDIRECT, 43821) };
-    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|_| "spotify-profile-callback")?;
+    // Spotify answers only at the address it knows, so the port cannot change: say that it is taken.
+    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|error| {
+        crate::log::warn(&format!("spotify: port {port} for the sign-in reply is not free ({:?})", error.kind()));
+        "spotify-port-busy"
+    })?;
     let state = random()?;
     let verifier = random()?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
@@ -447,7 +451,7 @@ mod native_playback_live {
                 assert!(ready, "saved Spotify receiver did not register");
             }
             eprintln!("Native receiver registered");
-            receiver.play_catalog(vec!["spotify:track:4cOdK2wGLETKBW3PvgPWqT".into()],0).await.expect("native playback");
+            receiver.play_catalog(vec!["spotify:track:4cOdK2wGLETKBW3PvgPWqT".into()],0,None).await.expect("native playback");
             let mut sampled=false;
             for _ in 0..90 {
                 tokio::time::sleep(Duration::from_millis(200)).await;

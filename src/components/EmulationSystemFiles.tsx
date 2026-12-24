@@ -1,6 +1,6 @@
 import type { ReactNode, RefObject } from "react";
 import { useIsPresent } from "motion/react";
-import type { BiosFolderReport } from "../emulator";
+import type { BiosFolderEmulator, BiosFolderReport } from "../emulator";
 import { t } from "../i18n";
 import { AsterLoader } from "./AsterLoader";
 import { FolderIcon } from "./FolderPicker";
@@ -11,6 +11,16 @@ import { SetupScroll } from "./SetupScroll";
 
 const filingInstructions = () => t("Put the files listed below in this folder. Drop in individual files, folders or archives like ZIP, 7z or RAR. Aster will put them where each emulator needs them.");
 
+function fileStatus(row: BiosFolderEmulator, file: string) {
+  const name = t(file);
+  switch (row.downloads?.[file]) {
+    case "failed": return t("Aster will retry the download of {file}", { file: name });
+    case "downloading": return t("Downloading {file}", { file: name });
+    case "waiting": return t("Downloaded {file}. Waiting for the emulator to use it.", { file: name });
+    default: return name;
+  }
+}
+
 export function EmulationSystemFiles({ report, issue, actions, viewportRef }: {
   report: BiosFolderReport | undefined;
   issue?: string;
@@ -18,7 +28,7 @@ export function EmulationSystemFiles({ report, issue, actions, viewportRef }: {
   viewportRef?: RefObject<HTMLDivElement | null>;
 }) {
   const missing = (report?.emulators ?? []).filter((row) => row.missing.length > 0);
-  const manual = missing.some((row) => row.missing.some((name) => name !== row.downloadFile));
+  const manual = missing.some((row) => row.missing.some((name) => !row.downloads?.[name]));
   const title = issue ? t("System files for your emulators")
     : missing.length ? t("System files still missing") : t("System files are ready");
   return <section className="setup-system-files">
@@ -32,14 +42,13 @@ export function EmulationSystemFiles({ report, issue, actions, viewportRef }: {
     {missing.length > 0 && <SetupScroll viewportRef={viewportRef} frameClassName="setup-system-files-scroll" label={title}>
       <ul className="setup-system-files-list">
         {missing.map((row) => {
-          const names = row.missing.filter((file) => file !== row.downloadFile).map((file) => t(file));
+          const names = row.missing.filter((file) => !row.downloads?.[file]).map((file) => t(file));
           return <li className="aster-row setup-system-files-row" key={row.profileId}>
             <strong>{row.name}</strong>
             {names.length > 0 && <span>{names.join(" · ")}</span>}
-            {row.downloadFile && <span role="status">{row.downloadState === "failed"
-              ? t("Aster will retry the download of {file}", { file: row.downloadFile })
-              : row.downloadState === "downloading" ? t("Downloading {file}", { file: row.downloadFile })
-              : t("Downloaded {file}. Waiting for the emulator to use it.", { file: row.downloadFile })}</span>}
+            {row.missing.some((file) => row.downloads?.[file]) && <span role="status">
+              {row.missing.filter((file) => row.downloads?.[file]).map((file) => fileStatus(row, file)).join(" · ")}
+            </span>}
             {row.pendingEmulator && <span>{t("The emulator is installing it")}</span>}
           </li>;
         })}
@@ -67,15 +76,14 @@ export function SettingsSystemFiles({ title, report, issue, checking, active, on
 }) {
   const present = useIsPresent();
   const missing = (report?.emulators ?? []).filter((row) => row.missing.length > 0);
-  const manual = missing.some((row) => row.missing.some((name) => name !== row.downloadFile));
+  const manual = missing.some((row) => row.missing.some((name) => !row.downloads?.[name]));
   const rows: PanelRow[] = checking ? [] : [
     ...(report?.folder ? [{ id: "open-bios", label: t("Open the BIOS folder"), detail: report.folder,
       leading: <SettingsShortcutIcon id="emulation-library-setup" />, run: onOpenFolder }] : []),
     ...missing.map((row) => ({
       id: "missing:" + row.profileId,
       label: row.name,
-      detail: row.missing.map((file) => file === row.downloadFile && row.downloadState === "failed"
-        ? t("Aster will retry the download of {file}", { file }) : t(file)).join(" · "),
+      detail: row.missing.map((file) => fileStatus(row, file)).join(" · "),
       readOnly: true,
     })),
     ...(issue ? [{ id: "retry-bios", label: t("Check BIOS and firmware again"), run: onRetry }] : []),

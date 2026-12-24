@@ -1,6 +1,8 @@
-//! Settings › Emulation › «Download every Widescreen Patch available for your games» (Andrea, 9 Dec, 137).
+//! The PlayStation 2 Widescreen Patches (Andrea, 9 Dec, 137), kept up to date by Aster itself: since 21 Dec
+//! there is no button for it any more, the newest patches reach every PCSX2 at each start and after PS2 games
+//! are added or PCSX2 is installed.
 //!
-//! Only PlayStation 2 needs a download. DuckStation, Dolphin, Flycast and xemu carry their widescreen fixes
+//! Only PlayStation 2 needs a download. DuckStation, Dolphin, Flycast and xbased carry their widescreen fixes
 //! inside the emulator, and Aster turns them on with «Apply Widescreen Patches when available». PCSX2 reads its
 //! patches from `resources/patches.zip`, which its authors publish on their own, newer than any PCSX2 release,
 //! at github.com/PCSX2/pcsx2_patches. Aster takes the newest one, checks it against GitHub's SHA-256, and puts it
@@ -56,7 +58,31 @@ fn sha256(path: &Path) -> Option<String> {
 
 #[tauri::command]
 pub async fn widescreen_patches_download(app: AppHandle) -> Result<WidescreenPatchesReport, String> {
-    let folders = resource_folders(&app);
+    refresh(&app).await
+}
+
+/// In the background, after `delay`: nothing to do without a PCSX2, and a failure waits for the next time.
+pub(crate) fn refresh_in_background_after(app: AppHandle, delay: std::time::Duration) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(delay).await;
+        if resource_folders(&app).is_empty() { return; }
+        static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _one = RUNNING.lock().await;
+        match refresh(&app).await {
+            Ok(report) if report.updated > 0 => crate::log::info(&format!("widescreen patches: updated in {} PCSX2 folder(s)", report.updated)),
+            Ok(_) => {}
+            Err(error) => crate::log::info(&format!("widescreen patches: not refreshed this time ({error})")),
+        }
+    });
+}
+
+/// At each start, after the emulator updates have had their turn.
+pub(crate) fn refresh_in_background(app: AppHandle) {
+    refresh_in_background_after(app, std::time::Duration::from_secs(90));
+}
+
+async fn refresh(app: &AppHandle) -> Result<WidescreenPatchesReport, String> {
+    let folders = resource_folders(app);
     if folders.is_empty() { return Err(NO_PCSX2.into()); }
 
     let request = crate::art::client().get(format!("https://api.github.com/repos/{REPO}/releases/latest"))

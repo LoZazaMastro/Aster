@@ -17,12 +17,14 @@ import { settingsHelpStrings } from "./locales/settings-help";
 import { stremioSettingsStrings } from "./locales/stremio-settings";
 import { libraryViewStrings } from "./locales/library-view";
 import { windowsUpdateStrings } from "./locales/windows-update";
+import { networkStrings } from "./locales/network";
 import { asterUpdateStrings } from "./locales/aster-update";
 import { creditsStrings } from "./locales/credits";
 import { navigationStrings } from "./locales/navigation-menu";
 import { activityPanelStrings } from "./locales/activity-panel";
 import { controllerBatteryStrings } from "./locales/controller-batteries";
 import { steamDialogStrings } from "./locales/steam-dialog";
+import { steamDownloadsStrings } from "./locales/steam-downloads";
 import { tonightStrings } from "./locales/tonight";
 import { deviceStrings } from "./locales/devices";
 import { nativeEmulatorStrings } from "./locales/native-emulator";
@@ -112,7 +114,7 @@ const XBOX_BRAND = /(?<!Microsoft )\bXbox\b/g;
 /** A string in a language other than the interface's, such as setup's greeting in the language
  *  the player is looking at. */
 export function tIn(id: string, text: string): string {
-  const entry = deviceStrings[id]?.[text] ?? tonightStrings[id]?.[text] ?? steamDialogStrings[id]?.[text] ?? controllerBatteryStrings[id]?.[text] ?? activityPanelStrings[id]?.[text] ?? navigationStrings[id]?.[text] ?? windowsUpdateStrings[id]?.[text] ?? asterUpdateStrings[id]?.[text] ?? creditsStrings[id]?.[text] ?? libraryViewStrings[id]?.[text] ?? stremioSettingsStrings[id]?.[text] ?? settingsHelpStrings[id]?.[text] ?? batchStrings[id]?.[text] ?? desktopStrings[id]?.[text] ?? discordStrings[id]?.[text] ?? emulationSetupStrings[id]?.[text] ?? emulatorStrings[id]?.[text] ?? serviceStrings[id]?.[text] ?? setupExtrasStrings[id]?.[text] ?? controlCenterStrings[id]?.[text] ?? gameCustomizationStrings[id]?.[text] ?? musicWelcomeStrings[id]?.[text] ?? nativeEmulatorStrings[id]?.[text] ?? nativeSettingHelpTranslations[id]?.[text] ?? CATALOGS[id]?.[text] ?? text;
+  const entry = deviceStrings[id]?.[text] ?? tonightStrings[id]?.[text] ?? steamDialogStrings[id]?.[text] ?? steamDownloadsStrings[id]?.[text] ?? controllerBatteryStrings[id]?.[text] ?? activityPanelStrings[id]?.[text] ?? navigationStrings[id]?.[text] ?? windowsUpdateStrings[id]?.[text] ?? networkStrings[id]?.[text] ?? asterUpdateStrings[id]?.[text] ?? creditsStrings[id]?.[text] ?? libraryViewStrings[id]?.[text] ?? stremioSettingsStrings[id]?.[text] ?? settingsHelpStrings[id]?.[text] ?? batchStrings[id]?.[text] ?? desktopStrings[id]?.[text] ?? discordStrings[id]?.[text] ?? emulationSetupStrings[id]?.[text] ?? emulatorStrings[id]?.[text] ?? serviceStrings[id]?.[text] ?? setupExtrasStrings[id]?.[text] ?? controlCenterStrings[id]?.[text] ?? gameCustomizationStrings[id]?.[text] ?? musicWelcomeStrings[id]?.[text] ?? nativeEmulatorStrings[id]?.[text] ?? nativeSettingHelpTranslations[id]?.[text] ?? CATALOGS[id]?.[text] ?? text;
   return (typeof entry === "string" ? entry : entry.other).replace(XBOX_BRAND, "XBOX");
 }
 
@@ -146,7 +148,7 @@ export const steamLanguage = () => STEAM[lang] ?? "english";
 /** Outside the Tauri shell (the browser preview) a native call fails on the missing bridge: say what it means. */
 const NO_DESKTOP_BRIDGE = /reading '(?:invoke|transformCallback|metadata)'|__TAURI(?:_INTERNALS)?__/;
 export const errorText = (e: unknown) => {
-  const text = String(e).replace("Settings → Accounts", "Settings → General → Accounts");
+  const text = String(e).replace("Settings → Accounts", "Settings → Library → Accounts");
   return NO_DESKTOP_BRIDGE.test(text) ? t("Available in the desktop app") : t(text);
 };
 
@@ -157,7 +159,7 @@ export const errorText = (e: unknown) => {
  * else the first number among the vars.
  */
 export function t(text: string, vars?: Record<string, string | number>): string {
-  const entry = deviceStrings[lang]?.[text] ?? tonightStrings[lang]?.[text] ?? steamDialogStrings[lang]?.[text] ?? controllerBatteryStrings[lang]?.[text] ?? activityPanelStrings[lang]?.[text] ?? navigationStrings[lang]?.[text] ?? windowsUpdateStrings[lang]?.[text] ?? asterUpdateStrings[lang]?.[text] ?? creditsStrings[lang]?.[text] ?? libraryViewStrings[lang]?.[text] ?? stremioSettingsStrings[lang]?.[text] ?? settingsHelpStrings[lang]?.[text] ?? batchStrings[lang]?.[text] ?? desktopStrings[lang]?.[text] ?? discordStrings[lang]?.[text] ?? emulationSetupStrings[lang]?.[text] ?? emulatorStrings[lang]?.[text] ?? serviceStrings[lang]?.[text] ?? setupExtrasStrings[lang]?.[text] ?? controlCenterStrings[lang]?.[text] ?? gameCustomizationStrings[lang]?.[text] ?? musicWelcomeStrings[lang]?.[text] ?? nativeEmulatorStrings[lang]?.[text] ?? nativeSettingHelpTranslations[lang]?.[text] ?? catalog[text] ?? text;
+  const entry = deviceStrings[lang]?.[text] ?? tonightStrings[lang]?.[text] ?? steamDialogStrings[lang]?.[text] ?? steamDownloadsStrings[lang]?.[text] ?? controllerBatteryStrings[lang]?.[text] ?? activityPanelStrings[lang]?.[text] ?? navigationStrings[lang]?.[text] ?? windowsUpdateStrings[lang]?.[text] ?? networkStrings[lang]?.[text] ?? asterUpdateStrings[lang]?.[text] ?? creditsStrings[lang]?.[text] ?? libraryViewStrings[lang]?.[text] ?? stremioSettingsStrings[lang]?.[text] ?? settingsHelpStrings[lang]?.[text] ?? batchStrings[lang]?.[text] ?? desktopStrings[lang]?.[text] ?? discordStrings[lang]?.[text] ?? emulationSetupStrings[lang]?.[text] ?? emulatorStrings[lang]?.[text] ?? serviceStrings[lang]?.[text] ?? setupExtrasStrings[lang]?.[text] ?? controlCenterStrings[lang]?.[text] ?? gameCustomizationStrings[lang]?.[text] ?? musicWelcomeStrings[lang]?.[text] ?? nativeEmulatorStrings[lang]?.[text] ?? nativeSettingHelpTranslations[lang]?.[text] ?? catalog[text] ?? text;
   let s: string;
   if (typeof entry === "string") s = entry;
   else {

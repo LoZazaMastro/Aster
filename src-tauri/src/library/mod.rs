@@ -10,6 +10,10 @@ pub(crate) use amazon_itch::sqlite;
 pub(crate) use amazon_itch::{cave_state, CaveState};
 #[cfg(windows)]
 mod ea_battlenet;
+pub(crate) mod watch;
+pub(crate) mod moving;
+pub(crate) use epic::{installed_versions as epic_installed_versions, launcher_busy as epic_launcher_busy,
+    launcher_installed_list as epic_installed_list, launcher_record as epic_launcher_record};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,15 +29,58 @@ pub struct Scan {
     pub games: Vec<Game>,
     /// Folders holding local art, to be opened to the asset protocol.
     pub asset_dirs: Vec<PathBuf>,
+    /// Stores whose whole read failed (their data could not be opened at all, or the reader
+    /// panicked). Their games stay as last known until a good read (GameFinder's rule).
+    pub(crate) unreadable: Vec<&'static str>,
+    /// Stores where some records could not be read. The games read are used; an installed game
+    /// missing from them keeps its last known entry while its folder is still there.
+    pub(crate) partial: Vec<&'static str>,
+}
+
+impl Scan {
+    /// One record of `store` could not be read: skipped, logged with a code, the rest goes on.
+    pub(crate) fn skip_record(&mut self, store: &'static str, what: &str) {
+        if !self.partial.contains(&store) { self.partial.push(store); }
+        crate::failure::warn(crate::failure::Code::LibraryRecordSkipped, &format!("{store}: record skipped, {what}"));
+    }
+
+    /// `store` could not be read at all: its games stay as they were.
+    pub(crate) fn store_unreadable(&mut self, store: &'static str, what: &str) {
+        if !self.unreadable.contains(&store) { self.unreadable.push(store); }
+        crate::failure::warn(crate::failure::Code::LibraryStoreUnreadable, &format!("{store}: not read, last known games kept: {what}"));
+    }
+}
+
+/// Whether an I/O error means the data is there but could not be read, as opposed to a store
+/// that is simply not installed.
+pub(crate) fn read_failed(error: &std::io::Error) -> bool {
+    error.kind() != std::io::ErrorKind::NotFound
+}
+
+/// Puts back the last known games of stores that a scan could not read, in full (`unreadable`)
+/// or in part (`partial`, only installed games missing from the fresh read). A game whose folder
+/// is gone is not put back: it was really removed. Apps and hand-added games are never touched.
+pub(crate) fn keep_last_known(last: &[Game], fresh: &mut Vec<Game>, unreadable: &[&str], partial: &[&str]) -> usize {
+    let store_game = |game: &Game| !game.is_app() && !game.id.starts_with("app:") && !game.id.starts_with("custom:");
+    fresh.retain(|game| !(unreadable.contains(&game.source.as_str()) && store_game(game)));
+    let present: std::collections::HashSet<String> = fresh.iter().map(|game| game.id.clone()).collect();
+    let folder_there = |game: &Game| game.install_dir.as_deref().is_none_or(|dir| Path::new(dir).is_dir());
+    let kept: Vec<Game> = last.iter().filter(|game| store_game(game) && !present.contains(&game.id) && (
+        unreadable.contains(&game.source.as_str())
+        || (partial.contains(&game.source.as_str()) && game.installed && folder_there(game))
+    )).cloned().collect();
+    let count = kept.len();
+    fresh.extend(kept);
+    count
 }
 
 #[cfg(windows)]
-pub(crate) use windows_stores::{galaxy_client, gog_removal, installed_uwp_game};
+pub(crate) use windows_stores::{galaxy_client, gog_install_path, gog_removal, installed_uwp_game};
 #[cfg(windows)]
-pub(crate) use ea_battlenet::{battle_client, battle_removal, scan_ea};
+pub(crate) use ea_battlenet::{battle_client, battle_removal, ea_uninstaller, scan_ea};
 #[cfg(windows)]
 pub(crate) struct Removal {
-    pub command: std::process::Command, pub marker: PathBuf,
+    pub exe: PathBuf, pub arguments: String, pub marker: PathBuf,
     pub registry: winreg::RegKey, pub key: String,
 }
 
@@ -62,62 +109,32 @@ impl Scan {
     fn absorb(&mut self, other: Scan) {
         self.games.extend(other.games);
         self.asset_dirs.extend(other.asset_dirs);
+        self.unreadable.extend(other.unreadable);
+        self.partial.extend(other.partial);
     }
 }
 
-/// Scans every enabled store in parallel. Xbox goes through PowerShell and takes the longest.
-pub fn scan_all(settings: &Settings, custom: &[CustomGame]) -> Scan {
-    let s = &settings.sources;
-    let mut out = Scan::default();
-    std::thread::scope(|scope| {
-        let mut jobs: Vec<(&str, std::thread::ScopedJoinHandle<Scan>)> = Vec::new();
-        let timed = |name: &'static str, f: fn() -> Scan| {
-            move || {
-                let t = std::time::Instant::now();
-                let scan = f();
-                crate::log::info(&format!("scan {name}: {} games in {} ms", scan.games.len(), t.elapsed().as_millis()));
-                scan
-            }
-        };
-        if s.steam {
-            jobs.push(("steam", scope.spawn(timed("steam", steam::scan))));
-        }
-        if s.epic {
-            jobs.push(("epic", scope.spawn(timed("epic", epic::scan))));
-        }
-        #[cfg(windows)]
-        {
-            if s.gog {
-                jobs.push(("gog", scope.spawn(timed("gog", windows_stores::scan_gog))));
-            }
-            if s.xbox {
-                jobs.push(("xbox", scope.spawn(timed("xbox", windows_stores::scan_xbox))));
-            }
-            if s.ubisoft {
-                jobs.push(("ubisoft", scope.spawn(timed("ubisoft", windows_stores::scan_ubisoft))));
-            }
-            for (enabled, name, scan) in [
-                (s.amazon, "amazon", amazon_itch::scan_amazon as fn() -> Scan),
-                (s.ea, "ea", ea_battlenet::scan_ea),
-                (s.battlenet, "battlenet", ea_battlenet::scan_battlenet),
-                (s.itch, "itch", amazon_itch::scan_itch),
-            ] {
-                if enabled { jobs.push((name, scope.spawn(timed(name, scan)))); }
-            }
-        }
-        for (name, job) in jobs {
-            match job.join() {
-                Ok(scan) => out.absorb(scan),
-                Err(_) => crate::log::warn(&format!("scan {name} panicked")),
-            }
-        }
-    });
+/// Scans every enabled store in parallel.
+pub fn scan_all(settings: &Settings, custom: &[CustomGame], steam_profile: Option<u64>) -> Scan {
+    let mut out = scan_stores(settings, steam_profile, &|_| true);
     // A shortcut whose program couldn't be read when it was added, like one named with a ’, is
     // read again, so its game can be followed while it runs.
     out.games.extend(custom.iter().map(|c| match &c.target {
         None if c.path.to_lowercase().ends_with(".lnk") => custom_game(&CustomGame { target: crate::pick::shortcut_target(&c.path), ..c.clone() }),
         _ => custom_game(c),
     }));
+    finish(&mut out);
+    out
+}
+
+/// Only the named stores (still only if enabled), for a refresh after one store's files changed.
+pub(crate) fn scan_only(settings: &Settings, stores: &[&str], steam_profile: Option<u64>) -> Scan {
+    let mut out = scan_stores(settings, steam_profile, &|name| stores.contains(&name));
+    finish(&mut out);
+    out
+}
+
+fn finish(out: &mut Scan) {
     for g in &mut out.games {
         resolve_paths(g);
     }
@@ -126,6 +143,58 @@ pub fn scan_all(settings: &Settings, custom: &[CustomGame]) -> Scan {
     out.games.sort_by_cached_key(|g| sort_key(&g.name));
     let mut seen = std::collections::HashSet::new();
     out.games.retain(|g| seen.insert(g.id.clone()));
+}
+
+fn scan_stores(settings: &Settings, steam_profile: Option<u64>, wanted: &(dyn Fn(&str) -> bool + Sync)) -> Scan {
+    let s = &settings.sources;
+    let mut out = Scan::default();
+    std::thread::scope(|scope| {
+        let mut jobs: Vec<(&'static str, std::thread::ScopedJoinHandle<Scan>)> = Vec::new();
+        fn timed(name: &'static str, f: impl FnOnce() -> Scan) -> impl FnOnce() -> Scan {
+            move || {
+                let t = std::time::Instant::now();
+                let scan = f();
+                crate::log::info(&format!("scan {name}: {} games in {} ms", scan.games.len(), t.elapsed().as_millis()));
+                scan
+            }
+        }
+        if s.steam && wanted("steam") {
+            jobs.push(("steam", scope.spawn(timed("steam", move || steam::scan(steam_profile)))));
+        }
+        if s.epic && wanted("epic") {
+            jobs.push(("epic", scope.spawn(timed("epic", epic::scan))));
+        }
+        #[cfg(windows)]
+        {
+            if s.gog && wanted("gog") {
+                jobs.push(("gog", scope.spawn(timed("gog", windows_stores::scan_gog))));
+            }
+            if s.xbox && wanted("xbox") {
+                jobs.push(("xbox", scope.spawn(timed("xbox", windows_stores::scan_xbox))));
+            }
+            if s.ubisoft && wanted("ubisoft") {
+                jobs.push(("ubisoft", scope.spawn(timed("ubisoft", windows_stores::scan_ubisoft))));
+            }
+            for (enabled, name, scan) in [
+                (s.amazon, "amazon", amazon_itch::scan_amazon as fn() -> Scan),
+                (s.ea, "ea", ea_battlenet::scan_ea),
+                (s.battlenet, "battlenet", ea_battlenet::scan_battlenet),
+                (s.itch, "itch", amazon_itch::scan_itch),
+            ] {
+                if enabled && wanted(name) { jobs.push((name, scope.spawn(timed(name, scan)))); }
+            }
+        }
+        for (name, job) in jobs {
+            match job.join() {
+                Ok(scan) => out.absorb(scan),
+                Err(_) => {
+                    let mut failed = Scan::default();
+                    failed.store_unreadable(name, "the reader panicked");
+                    out.absorb(failed);
+                }
+            }
+        }
+    });
     out
 }
 
@@ -231,6 +300,48 @@ pub fn sort_key(name: &str) -> String {
     lower.strip_prefix("the ").map(String::from).unwrap_or(lower)
 }
 
+/// The order the Library shows by name, once a «Sort as» or a new name is set: ™ ® © don't count and
+/// numbers go in natural order («… 2» right after «…», «Game 10» after «Game 9»), as gameOrder.ts does.
+pub fn title_sort_key(name: &str) -> String {
+    let plain = name.chars()
+        .map(|c| if c == '_' { ' ' } else { c })
+        .filter(|c| !matches!(c, '™' | '®' | '©' | '\u{24C7}' | '\u{24E1}' | '\u{2117}'))
+        .collect::<String>();
+    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let mut key = String::with_capacity(plain.len() + 8);
+    let mut digits = String::new();
+    let flush = |digits: &mut String, key: &mut String| {
+        if digits.is_empty() { return; }
+        let trimmed = digits.trim_start_matches('0');
+        let number = if trimmed.is_empty() { "0" } else { trimmed };
+        // Zero-padded so a longer number always sorts after a shorter one.
+        key.push_str(&format!("{:0>20}", number));
+        digits.clear();
+    };
+    for c in plain.chars() {
+        if c.is_ascii_digit() { digits.push(c); continue; }
+        flush(&mut digits, &mut key);
+        key.push(c);
+    }
+    flush(&mut digits, &mut key);
+    key
+}
+
+#[cfg(test)]
+mod title_sort_tests {
+    use super::title_sort_key;
+
+    #[test]
+    fn sort_names_ignore_symbols_and_follow_numbers() {
+        let lotr = title_sort_key("LEGO® The Lord of the Rings™");
+        let lotr2 = title_sort_key("LEGO® The Lord of the Rings™ 2");
+        assert!(lotr < lotr2);
+        assert_eq!(title_sort_key("LEGO The Lord of the Rings 2"), lotr2);
+        assert!(title_sort_key("Game 9") < title_sort_key("Game 10"));
+        assert!(lotr2 < title_sort_key("LEGO® The Lord of the Rings™: Extended"));
+    }
+}
+
 /// Layers the user's own data and online art over a raw scan.
 pub fn apply_meta(games: &mut [Game], user: &UserData, art: &HashMap<String, ResolvedArt>) {
     let roms = user.custom.iter().filter(|entry| entry.rom_path.is_some())
@@ -238,14 +349,17 @@ pub fn apply_meta(games: &mut [Game], user: &UserData, art: &HashMap<String, Res
     for g in games.iter_mut() {
         let rom = (g.source == "custom").then(|| roms.get(g.source_id.as_str())).flatten().copied();
         let meta = user.meta.get(&g.id);
+        g.emulation_profile_id = rom.and_then(|entry| entry.emulator_profile.clone());
         if let Some(rom) = rom {
             g.emulated_title_path = rom.rom_path.clone();
             g.emulation_platform = crate::emulators::game_emulation_platform(rom, &user.settings).map(str::to_owned);
             let catalog = meta.and_then(|meta| meta.emulation_catalog.as_ref())
-                .filter(|entry| g.emulation_platform.as_deref() == Some(entry.console.as_str()));
+                .filter(|entry| crate::emulators::catalog_record_applies(&user.settings, rom, g.emulation_platform.as_deref(), entry));
             if let Some(catalog) = catalog {
                 g.catalog_title = Some(catalog.title.clone());
                 g.emulation_association_id = Some(catalog.id);
+                g.emulation_association_platform = (g.emulation_platform.as_deref() != Some(catalog.console.as_str()))
+                    .then(|| catalog.console.clone());
                 g.name = catalog.title.clone();
                 g.release_date = catalog.year.map(|year| year.to_string());
             }
@@ -256,6 +370,8 @@ pub fn apply_meta(games: &mut [Game], user: &UserData, art: &HashMap<String, Res
         }
         if let Some(m) = user.meta.get(&g.id) {
             g.favorite = m.favorite;
+            g.sort_as = m.sort_as.clone();
+            g.user_tag = m.user_tag.clone();
             g.hidden = m.hidden;
             g.added_at = m.added_at;
             g.installed_at = m.installed_at;
@@ -307,6 +423,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn emulator_caption_uses_only_an_explicit_profile_of_the_current_rom() {
+        let mut game = Game::new("custom", "emu-1", "Game", Launch::Uri { uri: String::new() });
+        let mut user = UserData::default();
+        user.custom.push(CustomGame {
+            id: "emu-1".into(), name: "Game".into(), path: "retroarch.exe".into(),
+            rom_path: Some("example.n64".into()), emulator_profile: Some("n64".into()),
+            args: Vec::new(), target: None,
+        });
+        for (profile, expected) in [(Some("n64"), Some("n64")), (Some("other"), Some("other")), (None, None)] {
+            user.custom[0].emulator_profile = profile.map(str::to_owned);
+            apply_meta(std::slice::from_mut(&mut game), &user, &HashMap::new());
+            assert_eq!(game.emulation_profile_id.as_deref(), expected);
+        }
+        user.custom[0].rom_path = None;
+        user.custom[0].emulator_profile = Some("n64".into());
+        apply_meta(std::slice::from_mut(&mut game), &user, &HashMap::new());
+        assert_eq!(game.emulation_profile_id, None);
+    }
+
+    #[test]
+    fn a_600x900_grid_stays_ahead_of_the_gog_portrait() {
+        let grid = "https://cdn2.steamgriddb.com/grid/fixture.png";
+        let original = format!("https://images.gog-statics.com/{}.jpg", "b".repeat(32));
+        let vertical = original.replace(".jpg", "_glx_vertical_cover.jpg");
+        for (source, picked) in [("gog", false), ("gog", true), ("steam", false)] {
+            let mut game = Game::new(source, "12345", "Fixture", Launch::Uri { uri: String::new() });
+            let mut user = UserData::default();
+            let art = &mut user.meta.entry(game.id.clone()).or_default().art;
+            art.hero.push("chosen-background.png".into());
+            if picked { art.cover.push(grid.to_string()); }
+            let mut resolved = ResolvedArt::default();
+            resolved.art.cover = vec![grid.to_string(), vertical.clone(), original.clone()];
+            let automatic = HashMap::from([(game.id.clone(), resolved)]);
+            apply_meta(std::slice::from_mut(&mut game), &user, &automatic);
+            // A 600×900 grid stays ahead of GOG's smaller portrait (Andrea, 21 Dec).
+            assert_eq!(game.art.cover[0], grid);
+            assert_eq!(game.art.hero[0], "chosen-background.png");
+            assert_eq!(game.custom_cover, picked);
+        }
+    }
+
+    #[test]
     fn an_explicit_local_association_discards_automatic_art_and_keeps_user_picks() {
         let mut game = Game::new("custom", "fixture", "Previous match", Launch::Uri { uri: String::new() });
         game.steam_app_id = Some(42);
@@ -326,6 +484,34 @@ mod tests {
         assert_eq!(game.steam_app_id, None);
         assert!(game.art.hero.is_empty());
         assert_eq!(game.art.cover, ["explicit-cover.png"]);
+    }
+
+    #[test]
+    fn a_store_that_could_not_be_read_keeps_its_last_known_games() {
+        let dir = std::env::temp_dir().join(format!("aster-last-known-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let game = |source: &str, id: &str, folder: Option<&Path>| {
+            let mut game = Game::new(source, id, id, Launch::Uri { uri: String::new() });
+            game.installed = true;
+            game.install_dir = folder.map(|f| f.to_string_lossy().into_owned());
+            game
+        };
+        let gone = dir.join("removed-for-real");
+        let last = vec![game("epic", "a", Some(&dir)), game("epic", "b", Some(&dir)), game("epic", "c", Some(&gone)),
+            game("gog", "g", Some(&dir)), game("steam", "s", Some(&dir))];
+        // GOG could not be read at all; Epic lost one record; Steam was read fine without "s".
+        let mut fresh = vec![game("epic", "a", Some(&dir)), game("steam", "t", Some(&dir))];
+        let kept = keep_last_known(&last, &mut fresh, &["gog"], &["epic"]);
+        let mut ids: Vec<_> = fresh.iter().map(|g| g.id.as_str()).collect();
+        ids.sort();
+        // "b" stays (its folder is there), "c" is gone with its folder, "g" stays, "s" was really removed.
+        assert_eq!(ids, ["epic:a", "epic:b", "gog:g", "steam:t"]);
+        assert_eq!(kept, 2);
+        // An unreadable store replaces whatever it returned with what it had.
+        let mut fresh = vec![game("gog", "half", Some(&dir))];
+        keep_last_known(&last, &mut fresh, &["gog"], &[]);
+        assert_eq!(fresh.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["gog:g"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

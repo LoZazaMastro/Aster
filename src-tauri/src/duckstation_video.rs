@@ -93,6 +93,105 @@ fn initial_config() -> String {
     text
 }
 
+/// Andrea, 23 Dec: «Sistemali tutti». The pad was written once, when the profile was born, and never looked at
+/// again: a profile DuckStation made itself had only the keyboard, a second pad had no player, and the names
+/// were the ones of the DuckStation of that day. Before every launch now: each connected pad gets a player
+/// (first pad player 1, second player 2), with the button names the installed DuckStation uses. The keyboard
+/// lines stay beside the pad's. A player whose mapping was made in DuckStation is not touched.
+const PAD_INPUTS: [(&str, &str); 24] = [
+    ("Cross", "A"), ("Circle", "B"), ("Square", "X"), ("Triangle", "Y"),
+    ("Up", "DPadUp"), ("Down", "DPadDown"), ("Left", "DPadLeft"), ("Right", "DPadRight"),
+    ("Start", "Start"), ("Select", "Back"), ("L1", "LeftShoulder"), ("R1", "RightShoulder"),
+    ("L2", "+LeftTrigger"), ("R2", "+RightTrigger"), ("L3", "LeftStick"), ("R3", "RightStick"),
+    ("LUp", "-LeftY"), ("LDown", "+LeftY"), ("LLeft", "-LeftX"), ("LRight", "+LeftX"),
+    ("RUp", "-RightY"), ("RDown", "+RightY"), ("RLeft", "-RightX"), ("RRight", "+RightX"),
+];
+
+fn pad_lines(device: &str, faces: bool) -> Vec<(String, String)> {
+    let mut lines: Vec<(String, String)> = PAD_INPUTS.iter().map(|(action, input)| {
+        let input = match *input {
+            "A" if faces => "FaceSouth", "B" if faces => "FaceEast", "X" if faces => "FaceWest", "Y" if faces => "FaceNorth",
+            input => input,
+        };
+        ((*action).to_owned(), format!("{device}/{input}"))
+    }).collect();
+    lines.sort();
+    lines
+}
+
+fn pads(original: &str, connected: usize, faces: bool) -> Option<String> {
+    if connected == 0 { return None; }
+    let newline = if original.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = original.lines().map(str::to_owned).collect();
+    let ports = ["Pad1", "Pad2"];
+    let entry = |line: &str| line.split_once('=').map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()));
+    let action = |key: &str| PAD_INPUTS.iter().any(|(action, _)| *action == key);
+    let span = |lines: &[String], port: &str| {
+        let start = lines.iter().position(|line| line.trim() == format!("[{port}]"))?;
+        let end = lines[start + 1..].iter().position(|line| line.trim_start().starts_with('['))
+            .map_or(lines.len(), |at| start + 1 + at);
+        Some((start + 1, end))
+    };
+    let mut owned = [false; 2];
+    let mut free: Vec<usize> = (0..connected).collect();
+    for (slot, port) in ports.iter().enumerate() {
+        let bound: Vec<(String, String)> = span(&lines, port).map(|(start, end)| {
+            lines[start..end].iter().filter_map(|line| entry(line)).filter(|(key, _)| action(key)).collect()
+        }).unwrap_or_default();
+        let mut sdl: Vec<(String, String)> = bound.iter().filter(|(_, value)| value.starts_with("SDL-") && !value.contains('&')).cloned().collect();
+        sdl.sort();
+        let other = bound.iter().any(|(_, value)| {
+            !value.is_empty() && (value.contains('&') || !(value.starts_with("SDL-") || value.starts_with("Keyboard/")))
+        });
+        let device = sdl.first().and_then(|(_, value)| value.split_once('/')).map(|(device, _)| device.to_owned());
+        owned[slot] = !other && device.as_deref().is_none_or(|device| [false, true].iter().any(|faces| sdl == pad_lines(device, *faces)));
+        if owned[slot] { continue; }
+        for (_, value) in &bound {
+            for input in value.split('&').map(str::trim) {
+                let index = input.strip_prefix("SDL-").and_then(|rest| rest.split_once('/')).and_then(|(index, _)| index.parse::<usize>().ok());
+                if let Some(index) = index { free.retain(|candidate| *candidate != index); }
+            }
+        }
+    }
+    let mut changed = false;
+    let mut free = free.into_iter();
+    for (slot, port) in ports.iter().enumerate() {
+        if !owned[slot] { continue; }
+        let Some(index) = free.next() else { continue };
+        let wanted = pad_lines(&format!("SDL-{index}"), faces);
+        let (start, end) = match span(&lines, port) {
+            Some(span) => span,
+            None => {
+                if lines.last().is_some_and(|line| !line.trim().is_empty()) { lines.push(String::new()); }
+                lines.push(format!("[{port}]"));
+                (lines.len(), lines.len())
+            }
+        };
+        let mut current: Vec<(String, String)> = lines[start..end].iter().filter_map(|line| entry(line))
+            .filter(|(key, value)| action(key) && value.starts_with("SDL-")).collect();
+        current.sort();
+        let same = current == wanted;
+        let typed = lines[start..end].iter().filter_map(|line| entry(line))
+            .any(|(key, value)| key == "Type" && !value.is_empty() && value != "None");
+        if same && typed { continue; }
+        let mut next: Vec<String> = lines[start..end].iter().filter(|line| entry(line).is_none_or(|(key, value)| {
+            !(!same && action(&key) && value.starts_with("SDL-")) && !(!typed && key == "Type")
+        })).cloned().collect();
+        while next.last().is_some_and(|line| line.trim().is_empty()) { next.pop(); }
+        if !typed { next.push("Type = AnalogController".into()); }
+        if !same { next.extend(wanted.iter().map(|(action, value)| format!("{action} = {value}"))); }
+        if end < lines.len() { next.push(String::new()); }
+        lines.splice(start..end, next);
+        changed = true;
+    }
+    if !changed { return None; }
+    let mut text = lines.join(newline);
+    text.push_str(newline);
+    let source = optional_exact_value(&text, "InputSources", "SDL")?.is_none();
+    if source { set_or_add(&mut text, "InputSources", "SDL", "true")?; }
+    Some(text)
+}
+
 pub(crate) fn initialize_portable(root: &Path) -> Result<(), &'static str> {
     let config = root.join(CONFIG);
     if missing(&config) {
@@ -166,6 +265,12 @@ pub(super) fn prepare(
         // emulator reads the pad even when it is not in front; paused while Aster is over it, it takes nothing.
         ("PauseOnFocusLoss", "true")] {
         set_or_add(&mut launch_config, "Main", key, value).ok_or(CONFIG_ERROR)?;
+    }
+    // The button names are read from the installed program (emulator_motion::program_has).
+    let faces = super::emulator_motion::program_has(binary, "FaceSouth").unwrap_or(false);
+    if let Some(next) = pads(&launch_config, crate::guide::connected_pads().len(), faces) {
+        launch_config = next;
+        crate::log::info("duckstation: controller mapping updated");
     }
     store_firmware_config(&config, original.as_deref(), &launch_config, CONFIG_ERROR)?;
     let texture = texture.filter(|value| !per_game && supported_filter(value));
@@ -380,6 +485,43 @@ mod tests {
         assert!(initial.contains("Cross = Keyboard/K\nCross = SDL-0/A\n"));
         assert!(initial.contains("L2 = Keyboard/1\nL2 = SDL-0/+LeftTrigger\n"));
         assert_eq!(value(&initial, "Hotkeys", "OpenPauseMenu"), Some("Keyboard/Escape"));
+    }
+
+    #[test]
+    fn every_connected_pad_gets_a_player_and_a_mapping_made_in_duckstation_stays() {
+        let initial = initial_config();
+        // Aster's first profile already holds the first pad: nothing to write for one pad.
+        assert!(pads(&initial, 1, false).is_none());
+        assert!(pads(&initial, 0, false).is_none());
+        // A second pad: player 2 is born, player 1 is as it was.
+        let two = pads(&initial, 2, false).unwrap();
+        assert!(two.contains("[Pad2]\nType = AnalogController\n"));
+        assert!(two.contains("Cross = SDL-1/A\n"));
+        assert!(two.contains("Cross = Keyboard/K\nCross = SDL-0/A\n"));
+        assert!(pads(&two, 2, false).is_none());
+        assert!(pads(&two, 1, false).is_none());
+        // A profile DuckStation made itself: keyboard only, a controller port with nothing on it.
+        let theirs = "[Main]\r\nStartFullscreen = true\r\n\r\n[Pad1]\r\nType = AnalogController\r\nCross = Keyboard/K\r\n\r\n[Pad2]\r\nType = None\r\n\r\n[Hotkeys]\r\nTogglePause = Keyboard/Space\r\n";
+        let filled = pads(theirs, 2, false).unwrap();
+        assert!(filled.contains("[Pad1]\r\nType = AnalogController\r\nCross = Keyboard/K\r\nCircle = SDL-0/B\r\n"));
+        assert!(filled.contains("Cross = SDL-0/A\r\n"));
+        assert!(filled.contains("[Pad2]\r\nType = AnalogController\r\nCircle = SDL-1/B\r\n"));
+        assert!(!filled.contains("Type = None"));
+        assert!(filled.contains("\r\n\r\n[Hotkeys]\r\nTogglePause = Keyboard/Space\r\n"));
+        assert_eq!(value(&filled, "InputSources", "SDL"), Some("true"));
+        assert!(pads(&filled, 2, false).is_none());
+        // A DuckStation that names the buttons the other way: Aster's lines follow.
+        let renamed = pads(&filled, 2, true).unwrap();
+        assert!(renamed.contains("Cross = SDL-0/FaceSouth\r\n") && renamed.contains("Cross = SDL-1/FaceSouth\r\n"));
+        assert!(!renamed.contains("SDL-0/A\r\n"));
+        assert!(pads(&renamed, 2, true).is_none());
+        // A mapping made in DuckStation: that player is left alone and its pad is not given to another.
+        let mine = filled.replace("Cross = SDL-0/A\r\n", "Cross = SDL-0/B\r\n");
+        assert!(pads(&mine, 2, false).is_none());
+        let other = theirs.replace("Cross = Keyboard/K\r\n", "Cross = XInput-0/A\r\n");
+        let second = pads(&other, 2, false).unwrap();
+        assert!(second.contains("[Pad1]\r\nType = AnalogController\r\nCross = XInput-0/A\r\n\r\n[Pad2]"));
+        assert!(second.contains("[Pad2]\r\nType = AnalogController\r\nCircle = SDL-0/B\r\n"));
     }
 
     #[test]

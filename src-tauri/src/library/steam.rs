@@ -12,22 +12,50 @@ const BLOCKED_IDS: &[u32] = &[228980, 250820, 993090, 1070560, 1391110, 1628350,
 
 const STEAMID64_BASE: u64 = 76561197960265728;
 
-pub fn scan() -> Scan {
+pub fn scan(linked: Option<u64>) -> Scan {
     let Some(root) = steam_root() else { return Scan::default() };
-    let usage = user_playtime(&root);
-    let mut games = Vec::new();
-
-    for (_, path) in manifest_locations(&root, None) {
+    let usage = user_playtime(&root, linked, crate::steam_local_stats::active_user());
+    let mut out = Scan { asset_dirs: vec![root.join("appcache").join("librarycache")], ..Default::default() };
+    // Without the list of libraries only the main one is read: the others' games keep their last entry.
+    if let Err(error) = fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) {
+        if super::read_failed(&error) { out.skip_record("steam", &format!("libraryfolders.vdf: {error}")); }
+    }
+    for (id, path) in manifest_locations(&root, None) {
         let Some(apps) = path.parent() else { continue };
-        let Ok(text) = fs::read_to_string(&path) else { continue };
-        let manifest = vdf::parse(&text);
-        let Some(state) = manifest.get("AppState") else { continue };
-        if let Some(game) = game_from_manifest(&root, apps, state, &usage) {
-            games.push(game);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                if super::read_failed(&error) { out.skip_record("steam", &format!("appmanifest_{id}.acf: {error}")); }
+                continue;
+            }
+        };
+        if let Some(game) = manifest_game(&root, apps, id, &path, &text, &usage, &mut out) {
+            out.games.push(game);
         }
     }
+    out
+}
 
-    Scan { games, asset_dirs: vec![root.join("appcache").join("librarycache")] }
+/// One appmanifest's game. A manifest that cannot be parsed is reported and skipped; one that
+/// simply describes no installed game (an update in progress, a tool) is skipped quietly.
+fn manifest_game(root: &Path, apps: &Path, id: u32, path: &Path, text: &str, usage: &HashMap<u32, (u64, i64)>,
+    out: &mut Scan) -> Option<Game> {
+    let manifest = vdf::parse(text);
+    let Some(state) = manifest.get("AppState") else {
+        out.skip_record("steam", &format!("appmanifest_{id}.acf: no AppState"));
+        return None;
+    };
+    if state.str("appid").and_then(|v| v.parse::<u32>().ok()) != Some(id) { return None; }
+    if state.str("SizeOnDisk") == Some("0") && copy_state(id, path) == Some(CopyState::Empty) { return None; }
+    game_from_manifest(root, apps, state, usage)
+}
+
+/// Every library's `steamapps` folder: its appmanifest files say what is installed, and the
+/// first one also holds libraryfolders.vdf, which lists the others.
+#[cfg(windows)]
+pub(crate) fn watched_folders() -> Vec<PathBuf> {
+    let Some(root) = steam_root() else { return Vec::new() };
+    library_paths(&root, None).into_iter().map(|(path, _)| path.join("steamapps")).collect()
 }
 
 pub(crate) fn steam_client() -> Option<PathBuf> {
@@ -35,31 +63,26 @@ pub(crate) fn steam_client() -> Option<PathBuf> {
     client.is_file().then_some(client)
 }
 
-/// Resolves the installed directory for any Steam app (including tools such as Lossless Scaling).
+/// The folder of an installed Steam app, tools included (they are not in the library).
+#[cfg(windows)]
 pub(crate) fn app_install_dir(appid: u32) -> Option<PathBuf> {
     let root = steam_root()?;
-    for (lib, _) in library_paths(&root) {
-        let apps = lib.join("steamapps");
-        let manifest_path = apps.join(format!("appmanifest_{appid}.acf"));
-        let Ok(text) = fs::read_to_string(&manifest_path) else { continue };
-        let parsed = vdf::parse(&text);
-        let Some(state) = parsed.get("AppState") else { continue };
+    library_paths(&root, None).into_iter().find_map(|(library, _)| {
+        let apps = library.join("steamapps");
+        let text = fs::read_to_string(apps.join(format!("appmanifest_{appid}.acf"))).ok()?;
+        let manifest = vdf::parse(&text);
+        let state = manifest.get("AppState")?;
         let flags: u32 = state.str("StateFlags").and_then(|s| s.parse().ok()).unwrap_or(0);
-        if flags & 4 == 0 {
-            continue;
-        }
-        let Some(folder) = state.str("installdir") else { continue };
+        if flags & 4 == 0 { return None; }
+        let folder = state.str("installdir")?.to_owned();
         if folder.is_empty() || folder == "." || folder == ".." || folder.contains(['\\', '/', ':'])
             || folder.chars().any(char::is_control)
         {
-            continue;
+            return None;
         }
         let dir = apps.join("common").join(folder);
-        if dir.is_dir() {
-            return Some(dir);
-        }
-    }
-    None
+        dir.is_dir().then_some(dir)
+    })
 }
 
 fn installed_app(state: &Vdf) -> Option<(u32, String)> {
@@ -208,12 +231,56 @@ pub fn manifest_path(appid: u32) -> Option<PathBuf> {
     manifest_locations(&root, Some(appid)).remove(&appid)
 }
 
+/// A read-only recovery can observe another volume only when Steam identifies it.
+/// Catalog selection, explicit installs, updates and removal keep their own paths.
+#[cfg(any(windows, test))]
+pub(crate) fn restored_download(
+    root: &Path, id: u32, preferred: &Path, active_library: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let candidate = || {
+        let mut original = false;
+        let mut other = None;
+        for (library, _) in library_paths(root, None) {
+            let apps = library.join("steamapps");
+            let path = apps.join(format!("appmanifest_{id}.acf"));
+            if !path.try_exists().ok()? { continue; }
+            if !ordinary_directory(&library) || !ordinary_directory(&apps) { return None; }
+            let text = read_update_manifest(&path)?;
+            let document = vdf::parse_strict(text.trim_start_matches('\u{feff}'))?;
+            let state = document.get("AppState")?;
+            if document.entries().len() != 1 || ["appid", "StateFlags"].iter().any(|key| {
+                state.entries().iter().filter(|(k, _)| k.eq_ignore_ascii_case(key)).count() != 1
+            }) || state.str("appid")?.parse::<u32>().ok()? != id { return None; }
+            let record = manifest_fields(state)?;
+            if !record.downloading() || !matches!(record.transfer_phase(), Some("downloading" | "paused")) { return None; }
+            if path == preferred {
+                original = true;
+            } else {
+                if other.is_some() || record.transfer_phase() != Some("downloading") { return None; }
+                let staging = apps.join("downloading");
+                if !ordinary_directory(&staging) || !ordinary_directory(&staging.join(id.to_string())) {
+                    return None;
+                }
+                other = Some((library, path));
+            }
+        }
+        original.then_some(other?)
+    };
+    let (library, path) = candidate()?;
+    if active_library()? != library || candidate()?.1 != path { return None; }
+    Some(path)
+}
+
 pub(crate) fn app_manifest_locations() -> Vec<(u32, PathBuf)> {
     steam_root().map(|root| manifest_locations(&root, None).into_iter().collect()).unwrap_or_default()
 }
 
-fn visit_manifest_locations(root: &Path, only: Option<u32>, include_indexed_paths: bool, mut visit: impl FnMut(u32, bool, PathBuf)) {
-    for (library, owned) in library_paths(root) {
+fn visit_manifest_locations(
+    root: &Path, only: Option<u32>, vacant: Option<&mut std::collections::BTreeSet<u32>>,
+    mut visit: impl FnMut(u32, bool, PathBuf),
+) {
+    let include_indexed_paths = vacant.is_some();
+    for (library, owned) in library_paths(root, vacant) {
         let apps = library.join("steamapps");
         if let Some(id) = only {
             let path = apps.join(format!("appmanifest_{id}.acf"));
@@ -233,18 +300,111 @@ fn visit_manifest_locations(root: &Path, only: Option<u32>, include_indexed_path
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyState {
+    Installed { flags: u32 },
+    Empty,
+}
+
+fn entry_exists(path: &Path) -> Option<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Some(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// Inspect the exact record and its own folder. A date, title, or pending
+/// transfer alone cannot identify the installed volume.
+fn copy_state(id: u32, path: &Path) -> Option<CopyState> {
+    let text = read_update_manifest(path)?;
+    let document = vdf::parse_strict(text.trim_start_matches('\u{feff}'))?;
+    let state = document.get("AppState")?;
+    if document.entries().len() != 1 || ["appid", "installdir", "StateFlags", "SizeOnDisk", "buildid"].iter().any(|key| {
+        state.entries().iter().filter(|(k, _)| k.eq_ignore_ascii_case(key)).count() > 1
+    }) || installed_app(state)?.0 != id { return None; }
+    let record = manifest_fields(state)?;
+    if record.flags & 2048 != 0 { return None; }
+    let apps = path.parent()?;
+    if !ordinary_directory(apps.parent()?) || !ordinary_directory(apps) { return None; }
+    let common = apps.join("common");
+    let game = install_directory(path, state)?;
+    let size = match state.get("SizeOnDisk") {
+        Some(value) => Some(value.as_str()?.parse::<u64>().ok()?),
+        None => None,
+    };
+    if entry_exists(&common)? {
+        if !ordinary_directory(&common) { return None; }
+        if entry_exists(&game)? {
+            if !ordinary_directory(&game) { return None; }
+            if let Some(item) = fs::read_dir(&game).ok()?.next() {
+                let info = fs::symlink_metadata(item.ok()?.path()).ok()?;
+                if crate::replaced_media::reparse_point(&info) || size == Some(0) { return None; }
+                return record.build_id.filter(|v| *v > 0).map(|_| CopyState::Installed { flags: record.flags });
+            }
+        }
+    }
+    if size != Some(0) || !matches!(record.flags, 4 | 6) { return None; }
+    for subdir in ["downloading", "temp"] {
+        let base = apps.join(subdir);
+        if entry_exists(&base)? && (!ordinary_directory(&base) || entry_exists(&base.join(id.to_string()))?) {
+            return None;
+        }
+    }
+    Some(CopyState::Empty)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstalledAction { Update, Remove }
+
+/// Steam acts by AppID. A second manifest always precludes removal. Updating
+/// past an empty remnant requires a single positive index on the installed disk.
+fn action_path(root: &Path, id: u32, action: InstalledAction) -> Option<PathBuf> {
+    let mut selected = None;
+    let mut remnant = false;
+    for (library, registered) in checked_libraries(root, Some(id))? {
+        let path = library.join("steamapps").join(format!("appmanifest_{id}.acf"));
+        if !entry_exists(&path)? {
+            if registered.is_some() && (registered != Some(0) || !missing_on_mounted_library(&library, id)) {
+                return None;
+            }
+            continue;
+        }
+        match copy_state(id, &path)? {
+            CopyState::Installed { flags: 4 | 6 } if selected.is_none() => selected = Some((path, registered)),
+            CopyState::Empty if action == InstalledAction::Update && registered == Some(0) => remnant = true,
+            _ => return None,
+        }
+    }
+    let (path, registered) = selected?;
+    (!remnant || registered.is_some_and(|value| value > 0)).then_some(path)
+}
+
+#[cfg(windows)]
+pub(crate) fn action_matches(id: u32, expected: &Path, action: InstalledAction) -> bool {
+    steam_root().and_then(|root| action_path(&root, id, action)).as_deref() == Some(expected)
+}
+
 /// Moving a game can leave an obsolete manifest on another volume. Steam indexes the
 /// owning volume in libraryfolders.vdf; older clients omit this index.
 fn manifest_locations(root: &Path, only: Option<u32>) -> BTreeMap<u32, PathBuf> {
+    catalog_paths(root, only, &mut Default::default())
+}
+
+fn catalog_paths(root: &Path, only: Option<u32>, duplicates: &mut std::collections::BTreeSet<u32>) -> BTreeMap<u32, PathBuf> {
     let mut found = BTreeMap::<u32, (bool, PathBuf)>::new();
-    visit_manifest_locations(root, only, false, |id, listed, path| {
+    visit_manifest_locations(root, only, None, |id, listed, path| {
         let prefer = match found.get(&id) {
             None => true,
-            Some((was_listed, previous)) if *was_listed == listed => {
-                let rank = |p: &Path| read_manifest(p).map(|m| (m.flags & 4 != 0, m.started() || m.flags & 256 != 0));
-                rank(&path) > rank(previous)
+            Some((was_listed, previous)) => {
+                duplicates.insert(id);
+                let rank = |listed: bool, path: &Path| {
+                    let present = matches!(copy_state(id, path), Some(CopyState::Installed { .. }));
+                    let flags = read_manifest(path).map(|m| (m.flags & 4 != 0, m.started() || m.flags & 256 != 0));
+                    (present, listed, flags)
+                };
+                rank(listed, &path) > rank(*was_listed, previous)
             }
-            Some(_) => listed,
         };
         if prefer { found.insert(id, (listed, path)); }
     });
@@ -289,7 +449,8 @@ fn read_update_manifest(path: &Path) -> Option<String> {
 }
 
 fn read_available_update(id: u32, path: &Path) -> Option<SteamAvailableUpdate> {
-    available_update(id, &read_update_manifest(path)?)
+    let update = available_update(id, &read_update_manifest(path)?)?;
+    (copy_state(id, path) != Some(CopyState::Empty)).then_some(update)
 }
 
 #[cfg(windows)]
@@ -303,6 +464,24 @@ pub(crate) fn pending_update(id: u32) -> Option<(PathBuf, u64)> {
     Some((path, build))
 }
 
+/// Destructive operations are addressed only by AppID. Reject ambiguous
+/// copies, including those normally hidden by the library's move heuristic.
+#[cfg(windows)]
+pub(crate) fn unique_transfer(id: u32, expected: &Path) -> Option<(Manifest, String)> {
+    let root = steam_root()?;
+    let mut matching = 0;
+    for (library, _) in library_paths(&root, None) {
+        let path = library.join("steamapps").join(format!("appmanifest_{id}.acf"));
+        if path.try_exists().ok()? {
+            if path.canonicalize().ok()? != expected.canonicalize().ok()? { return None; }
+            matching += 1;
+        }
+    }
+    if matching != 1 { return None; }
+    let text = read_update_manifest(expected)?;
+    Some((parse_manifest(&text)?, text))
+}
+
 pub(crate) fn read_title_manifest(id: u32, path: &Path) -> Option<Manifest> {
     let text = read_update_manifest(path)?;
     let document = vdf::parse(text.trim_start_matches('\u{feff}'));
@@ -310,6 +489,78 @@ pub(crate) fn read_title_manifest(id: u32, path: &Path) -> Option<Manifest> {
     let manifest_id = state.str("appid")?.parse::<u32>().ok()?;
     if id != manifest_id { return None; }
     manifest_fields(state)
+}
+
+/// A completed Steam entry must refer to the game folder on the same volume.
+/// A cached library entry or a provisional download directory isn't enough.
+pub(crate) fn installed_build_at(id: u32, path: &Path) -> Option<u64> {
+    let text = read_update_manifest(path)?;
+    let document = vdf::parse(text.trim_start_matches('\u{feff}'));
+    let state = document.get("AppState")?;
+    let record = manifest_fields(state)?;
+    if state.str("appid")?.parse::<u32>().ok()? != id || !record.installed()
+        || record.flags & 2048 != 0 || record.transfer_phase().is_some() { return None; }
+    let build = record.build_id.filter(|n| *n != 0)?;
+    let dir = install_directory(path, state)?;
+    fs::read_dir(dir).ok()?.next()?.ok()?;
+    Some(build)
+}
+
+// A component can be updated while the game keeps its build. Compare only
+// revisions of the same installed depots, never counters, sizes or timestamps.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TransferRevision {
+    folder: PathBuf,
+    build: u64,
+    target: Option<u64>,
+    depots: BTreeMap<u32, u64>,
+}
+
+impl TransferRevision {
+    pub(crate) fn new_build_pending(&self) -> bool {
+        self.target.is_some_and(|target| target != self.build)
+    }
+
+    pub(crate) fn changed_from(&self, before: &Self) -> bool {
+        self.folder == before.folder && (self.build != before.build || self.depots.iter().any(|(id, revision)|
+            before.depots.get(id).is_some_and(|old| old != revision)))
+    }
+}
+
+pub(crate) fn transfer_revision(id: u32, path: &Path, observed: &Manifest) -> Option<TransferRevision> {
+    let text = read_update_manifest(path)?;
+    let document = vdf::parse_strict(text.trim_start_matches('\u{feff}'))?;
+    let state = document.get("AppState")?;
+    // Byte counters can advance between the queue sample and this read.
+    // Bind the revision to its title, state and build instead.
+    let record = manifest_fields(state)?;
+    if document.entries().len() != 1 || id == 0 || state.str("appid")?.parse::<u32>().ok()? != id
+        || state.str("SizeOnDisk") == Some("0") || observed.flags & 4 == 0
+        || observed.flags & (32 | 128 | 2048 | 131_072) != 0
+        || record.flags != observed.flags || record.build_id != observed.build_id { return None; }
+    if observed.transfer_phase().is_none() && state.get("UpdateResult").is_some_and(|s| s.as_str() != Some("0")) {
+        return None;
+    }
+    if ["appid", "installdir", "StateFlags", "buildid", "TargetBuildID", "InstalledDepots", "UpdateResult"].iter()
+        .any(|key| state.entries().iter().filter(|(k, _)| k.eq_ignore_ascii_case(key)).count() > 1) {
+        return None;
+    }
+    let build = observed.build_id.filter(|value| *value != 0)?;
+    let target = state.str("TargetBuildID").and_then(|s| s.parse().ok()).filter(|value| *value != 0);
+    let folder = install_directory(path, state)?;
+    if ![path.parent()?, folder.parent()?, &folder].into_iter().all(ordinary_directory) { return None; }
+    fs::read_dir(&folder).ok()?.next()?.ok()?;
+    let mut depots = BTreeMap::new();
+    if let Some(items) = state.get("InstalledDepots") {
+        for (key, depot) in items.entries() {
+            let Some(number) = key.parse::<u32>().ok().filter(|n| *n > 0) else { continue };
+            if depot.entries().iter().filter(|(k, _)| k.eq_ignore_ascii_case("manifest")).count() > 1 { return None; }
+            if let Some(revision) = depot.str("manifest").and_then(|s| s.parse::<u64>().ok()).filter(|n| *n > 0) {
+                if depots.insert(number, revision).is_some() { return None; }
+            }
+        }
+    }
+    Some(TransferRevision { folder, build, target, depots })
 }
 
 fn read_active_update(id: u32, path: &Path) -> Option<Manifest> {
@@ -322,11 +573,48 @@ fn read_active_update(id: u32, path: &Path) -> Option<Manifest> {
     manifest.transfer_phase().is_some().then_some(manifest)
 }
 
+fn install_directory(path: &Path, state: &Vdf) -> Option<PathBuf> {
+    let folder = state.str("installdir")?;
+    if folder.trim().is_empty() || folder.ends_with(['.', ' '])
+        || folder.contains(['/', '\\', ':']) || folder.chars().any(char::is_control) { return None; }
+    Some(path.parent()?.join("common").join(folder))
+}
+
+fn ordinary_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|info| info.is_dir() && !crate::replaced_media::reparse_point(&info))
+}
+
+fn missing_on_mounted_library(root: &Path, id: u32) -> bool {
+    let apps = root.join("steamapps");
+    fs::symlink_metadata(apps.join(format!("appmanifest_{id}.acf")))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        && ordinary_directory(root) && ordinary_directory(&apps) && fs::read_dir(apps).is_ok()
+}
+
+fn update_has_content(id: u32, path: &Path, build: u64) -> Option<()> {
+    let text = read_update_manifest(path)?;
+    if available_update(id, &text)?.installed_build? != build { return None; }
+    let document = vdf::parse(text.trim_start_matches('\u{feff}'));
+    let apps = path.parent()?;
+    let common = apps.join("common");
+    let game = install_directory(path, document.get("AppState")?)?;
+    if ![apps.parent()?, apps, &common, &game].into_iter().all(ordinary_directory) { return None; }
+    fs::read_dir(game).ok()?.next()?.ok()?;
+    Some(())
+}
+
 fn available_updates_in(root: &Path, only: Option<u32>) -> Result<Vec<SteamAvailableUpdate>, String> {
     fs::read_dir(root.join("steamapps")).map_err(|_| "Could not read the Steam library".to_owned())?;
     let mut found = BTreeMap::<u32, (bool, Option<SteamAvailableUpdate>)>::new();
-    visit_manifest_locations(root, only, true, |id, listed, path| {
+    let mut vacant = std::collections::BTreeSet::new();
+    let mut unlisted = BTreeMap::new();
+    let mut duplicates = std::collections::BTreeSet::new();
+    visit_manifest_locations(root, only, Some(&mut vacant), |id, listed, path| {
+        if found.contains_key(&id) { duplicates.insert(id); }
         let result = read_available_update(id, &path);
+        if !listed {
+            unlisted.entry(id).and_modify(|candidate| *candidate = None).or_insert(Some(path));
+        }
         match found.get_mut(&id) {
             None => { found.insert(id, (listed, result)); }
             Some(previous) if listed && !previous.0 => { *previous = (listed, result); }
@@ -349,7 +637,23 @@ fn available_updates_in(root: &Path, only: Option<u32>) -> Result<Vec<SteamAvail
             _ => {}
         }
     });
-    Ok(found.into_values().filter_map(|(_, update)| update).collect())
+    Ok(found.into_iter().filter_map(|(id, (listed, update))| {
+        if duplicates.contains(&id) {
+            if let Some(path) = action_path(root, id, InstalledAction::Update) {
+                return read_available_update(id, &path);
+            }
+            if !listed && vacant.contains(&id) { return None; }
+            // Keep a schedule agreed by Steam's records, but never offer an
+            // action on a build that cannot be attributed to one library.
+            return update.map(|mut row| { row.installed_build = None; row });
+        }
+        let update = update?;
+        if !listed && vacant.contains(&id) {
+            // Recover only one unambiguous, installed copy. Recheck its build before reporting it.
+            update_has_content(id, unlisted.get(&id)?.as_deref()?, update.installed_build?)?;
+        }
+        Some(update)
+    }).collect())
 }
 
 /// An installed title Steam has not checked yet: its record says up to date only because Steam has
@@ -363,6 +667,7 @@ fn up_to_date_claim(id: u32, text: &str) -> Option<UpToDateClaim> {
     let state = document.get("AppState")?;
     let (manifest_id, title) = installed_app(state)?;
     let flags: u32 = state.str("StateFlags")?.parse().ok()?;
+    if state.str("SizeOnDisk") == Some("0") { return None; }
     let beta = ["UserConfig", "MountedConfig"].iter()
         .filter_map(|key| state.get(key)?.str("BetaKey"))
         .any(|branch| !branch.trim().is_empty() && !branch.eq_ignore_ascii_case("public"));
@@ -432,34 +737,51 @@ pub(crate) async fn steam_available_updates(app: tauri::AppHandle, state: tauri:
     let installed: std::collections::BTreeSet<u32> = state.cache.lock().unwrap().library.iter()
         .filter(|game| game.source == "steam" && game.installed)
         .filter_map(|game| game.source_id.parse().ok()).collect();
+    let installed_ids = installed.clone();
     let (mut available, claims) = tauri::async_runtime::spawn_blocking(move || {
         let Some(root) = steam_root() else { return Ok((Vec::new(), Vec::new())); };
         let available = available_updates_in(&root, None)?;
         let mut claims = Vec::new();
         if !installed.is_empty() {
-            for (id, path) in manifest_locations(&root, None) {
+            let mut duplicates = std::collections::BTreeSet::new();
+            for (id, path) in catalog_paths(&root, None, &mut duplicates) {
                 if !installed.contains(&id) { continue; }
                 if let Some(manifest) = read_active_update(id, &path) {
                     crate::steam_install::follow_passive_update(&app, id, path, manifest);
                 } else if let Some(claim) = read_update_manifest(&path).and_then(|text| up_to_date_claim(id, &text)) {
-                    claims.push(claim);
+                    if !duplicates.contains(&id) || action_path(&root, id, InstalledAction::Update).as_ref() == Some(&path) {
+                        claims.push(claim);
+                    }
                 }
             }
         }
         Ok::<_, String>((available, claims))
     }).await.map_err(|_| "Could not read the Steam library".to_owned())??;
+    // Aurelia's check, with its Steam session, compares each installed depot with the one Steam
+    // serves on the game's branch: more exact than the public build, and it needs no Steam.
+    #[cfg(windows)]
+    let checked = crate::aurelia_library::found_updates();
+    #[cfg(not(windows))]
+    let checked: Option<Vec<(u32, String)>> = None;
     // Steam checks only while it runs: with it closed, ask which builds are current without starting it.
     let steam_closed = !crate::steam_install::steam_running(&mut sysinfo::System::new());
-    if steam_closed && !claims.is_empty() {
+    if steam_closed && !claims.is_empty() && checked.is_none() {
         available.extend(silent_updates(claims).await);
     }
     #[cfg(windows)]
     // With Steam closed the update stays actionable: A starts Steam in the background first.
     if !available.is_empty() && crate::steam_update_client::reachable() {
-        return Ok(available.into_iter().map(|mut update| {
-            update.actionable = update.installed_build.is_some();
-            update
-        }).collect());
+        for update in &mut available { update.actionable = update.installed_build.is_some(); }
+    }
+    // Aurelia downloads these itself, so each can be started at once.
+    for (appid, title) in checked.unwrap_or_default() {
+        if !installed_ids.contains(&appid) { continue; }
+        match available.iter_mut().find(|update| update.app_id == appid.to_string()) {
+            Some(update) => update.actionable = true,
+            None => available.push(SteamAvailableUpdate {
+                app_id: appid.to_string(), title, scheduled_at: None, actionable: true, installed_build: None,
+            }),
+        }
     }
     Ok(available)
 }
@@ -548,7 +870,81 @@ fn collect_files(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn library_paths(root: &Path) -> Vec<(PathBuf, std::collections::HashSet<u32>)> {
+/// Unlike a library scan, a destructive request cannot use just the default
+/// library when Steam is replacing its index.
+#[cfg(windows)]
+pub(crate) fn cancellation_libraries(root: &Path) -> Option<Vec<PathBuf>> {
+    Some(checked_libraries(root, None)?.into_iter().map(|(path, _)| path).collect())
+}
+
+fn checked_libraries(root: &Path, appid: Option<u32>) -> Option<Vec<(PathBuf, Option<u64>)>> {
+    let text = read_update_manifest(&root.join("steamapps").join("libraryfolders.vdf"))?;
+    let parsed = vdf::parse_strict(text.trim_start_matches('\u{feff}'))?;
+    let folders = parsed.get("libraryfolders")?.entries();
+    if parsed.entries().len() != 1 || folders.is_empty() { return None; }
+    let mut paths = Vec::new();
+    for (index, entry) in folders {
+        // Older files also contain named timestamps alongside numbered paths.
+        if index.parse::<u32>().is_err() { continue; }
+        let path = PathBuf::from(entry.str("path").or_else(|| entry.as_str())?);
+        if !path.is_absolute() || entry.entries().iter().filter(|(k, _)| k.eq_ignore_ascii_case("path")).count() > 1 {
+            return None;
+        }
+        let mut size = None;
+        if let Some(id) = appid {
+            if entry.entries().iter().filter(|(key, _)| key.eq_ignore_ascii_case("apps")).count() > 1 { return None; }
+            if let Some(apps) = entry.get("apps") {
+                if apps.as_str().is_some() { return None; }
+                for (key, value) in apps.entries() {
+                    if key.parse::<u32>().ok() == Some(id) {
+                        if size.is_some() { return None; }
+                        size = Some(value.as_str()?.parse().ok()?);
+                    }
+                }
+            }
+        }
+        // SteamPath in the registry can differ in case from the default
+        // volume in the index. Normalize that spelling, not distinct roots.
+        let path = if appid.is_some() && path != root && path.as_os_str().eq_ignore_ascii_case(root.as_os_str()) {
+            if path.canonicalize().ok()? != root.canonicalize().ok()? { return None; }
+            root.to_path_buf()
+        } else { path };
+        paths.push((path, size));
+    }
+    if paths.is_empty() { return None; }
+    if !paths.iter().any(|(p, _)| p == root) { paths.push((root.to_path_buf(), None)); }
+    Some(paths)
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn cancellation_requires_a_readable_unambiguous_library_index() {
+    let root = std::env::temp_dir().join(format!("aster-fresh-index-{}", std::process::id()));
+    let apps = root.join("steamapps");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&apps).unwrap();
+    let file = apps.join("libraryfolders.vdf");
+    assert!(cancellation_libraries(&root).is_none());
+    for bad in [
+        r#""libraryfolders" { "0" { "path" "D:\\A" }"#,
+        r#""libraryfolders" { "0" { "path" "D:\\A" "Path" "E:\\B" } }"#,
+        r#""libraryfolders" { "0" { "path" "relative" } }"#,
+        r#""libraryfolders" { "0" { "apps" {} } }"#,
+        r#""libraryfolders" {}"#,
+    ] {
+        fs::write(&file, bad).unwrap();
+        assert!(cancellation_libraries(&root).is_none());
+    }
+    fs::write(&file, r#""libraryfolders" { "1" "D:\\A" "2" { "path" "E:\\B" } }"#).unwrap();
+    assert_eq!(cancellation_libraries(&root).unwrap(), [PathBuf::from(r"D:\A"), PathBuf::from(r"E:\B"), root.clone()]);
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(apps).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+
+fn library_paths(
+    root: &Path, mut vacant: Option<&mut std::collections::BTreeSet<u32>>,
+) -> Vec<(PathBuf, std::collections::HashSet<u32>)> {
     let mut out = vec![(root.to_path_buf(), std::collections::HashSet::new())];
     let Ok(text) = fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")) else { return out };
     let parsed = vdf::parse(&text);
@@ -559,11 +955,23 @@ fn library_paths(root: &Path) -> Vec<(PathBuf, std::collections::HashSet<u32>)> 
         if let Some(p) = path {
             let p = PathBuf::from(p);
             let key = p.to_string_lossy().to_lowercase();
-            let owned = entry.get("apps").into_iter().flat_map(|apps| apps.entries()).filter_map(|(id, _)| id.parse::<u32>().ok());
+            let mut owned = std::collections::HashSet::new();
+            for (id, size) in entry.get("apps").into_iter().flat_map(|apps| apps.entries()) {
+                let Ok(id) = id.parse::<u32>() else { continue };
+                // Steam can leave a zero-byte entry on the old volume after uninstall.
+                // Never infer absence from an offline drive, a denied read or a broken link.
+                if let Some(ids) = vacant.as_deref_mut() {
+                    if size.as_str() == Some("0") && missing_on_mounted_library(&p, id) {
+                        ids.insert(id);
+                        continue;
+                    }
+                }
+                owned.insert(id);
+            }
             if let Some((_, ids)) = out.iter_mut().find(|(o, _)| o.to_string_lossy().to_lowercase() == key) {
                 ids.extend(owned);
             } else {
-                out.push((p, owned.collect()));
+                out.push((p, owned));
             }
         }
     }
@@ -577,9 +985,9 @@ pub(crate) fn played_date(minutes: u64, last: i64) -> Option<i64> {
     (minutes > 0 && last > STEAM_BEGAN && last <= crate::model::now()).then_some(last)
 }
 
-fn user_playtime(root: &Path) -> HashMap<u32, (u64, i64)> {
+fn user_playtime(root: &Path, linked: Option<u64>, active: Option<u32>) -> HashMap<u32, (u64, i64)> {
     let mut out = HashMap::new();
-    let Some(config) = local_config_path(root) else { return out };
+    let Some(config) = local_config_path(root, linked, active) else { return out };
     let Ok(text) = fs::read_to_string(config) else { return out };
     let parsed = vdf::parse(&text);
     let Some(apps) = parsed.path(&["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"]) else { return out };
@@ -611,23 +1019,74 @@ fn recent_user(root: &Path) -> Option<(u64, String)> {
     Some((id.parse().ok()?, user.str("PersonaName").unwrap_or_default().to_string()))
 }
 
-fn local_config_path(root: &Path) -> Option<PathBuf> {
+fn local_config_path(root: &Path, linked: Option<u64>, active: Option<u32>) -> Option<PathBuf> {
     let userdata = root.join("userdata");
-
-    if let Some((id64, _)) = recent_user(root) {
-        let p = userdata.join((id64.saturating_sub(STEAMID64_BASE)).to_string()).join("config").join("localconfig.vdf");
-        if p.is_file() {
-            return Some(p);
+    let number = |id: u64| u32::try_from(id.checked_sub(STEAMID64_BASE)?).ok().filter(|n| *n != 0);
+    // The local time is merged into the linked player's web catalog. A newer
+    // file on a shared PC is not evidence that the file belongs to that player.
+    let account = if let Some(linked) = linked {
+        number(linked)?
+    } else if let Some(active) = active.filter(|id| *id != 0) {
+        active
+    } else if root.join("config").join("loginusers.vdf").try_exists().ok()? {
+        number(recent_user(root)?.0)?
+    } else {
+        // A single offline profile remains useful without loginusers.vdf.
+        // Count directories even when the second profile has no history yet.
+        let mut only = None;
+        for entry in fs::read_dir(&userdata).ok()? {
+            let entry = entry.ok()?;
+            let Some(number) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+            if number == 0 || !entry.file_type().ok()?.is_dir() { continue; }
+            if only.replace(number).is_some() { return None; }
         }
-    }
+        only?
+    };
+    let path = userdata.join(account.to_string()).join("config").join("localconfig.vdf");
+    path.is_file().then_some(path)
+}
 
-    // Fall back to whichever account touched its config last.
-    fs::read_dir(&userdata)
-        .ok()?
-        .flatten()
-        .map(|e| e.path().join("config").join("localconfig.vdf"))
-        .filter(|p| p.is_file())
-        .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn steam_playtime_follows_the_selected_profile_even_when_a_different_player_is_active() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("aster-usage-{}-{nonce}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let _fixture = Fixture(root.clone());
+        let write = |id: u32, minutes: u64| {
+            let config = root.join("userdata").join(id.to_string()).join("config");
+            fs::create_dir_all(&config).unwrap();
+            fs::write(config.join("localconfig.vdf"), format!(r#""UserLocalConfigStore" {{ "Software" {{ "Valve" {{ "Steam" {{ "apps" {{ "42" {{ "Playtime" "{minutes}" "LastPlayed" "1600000000" }} }} }} }} }} }}"#)).unwrap();
+        };
+        let played = |linked, active| user_playtime(&root, linked, active).get(&42).copied();
+        let expected = Some((99, 1_600_000_000));
+        write(7, 99);
+        assert_eq!(played(None, None), expected);
+        assert_eq!(played(None, Some(0)), expected);
+        assert_eq!(played(Some(STEAMID64_BASE+8), Some(7)), None);
+        assert_eq!(played(None, Some(8)), None);
+        fs::create_dir(root.join("userdata/8")).unwrap();
+        assert_eq!(played(None, None), None);
+        write(8, 10);
+        assert_eq!(played(None, None), None);
+        let config = root.join("config");
+        fs::create_dir(&config).unwrap();
+        fs::write(config.join("loginusers.vdf"), format!(r#""users" {{ "{}" {{ "MostRecent" "1" }} }}"#, STEAMID64_BASE+7)).unwrap();
+        assert_eq!(played(None, None), expected);
+        assert_eq!(played(Some(STEAMID64_BASE+7), Some(8)), expected);
+        assert_eq!(played(Some(STEAMID64_BASE+8), Some(7)), Some((10, 1_600_000_000)));
+        assert_eq!(played(None, Some(8)), Some((10, 1_600_000_000)));
+        fs::remove_file(root.join("userdata/7/config/localconfig.vdf")).unwrap();
+        assert_eq!(played(None, None), None);
+        assert_eq!(played(Some(STEAMID64_BASE+7), Some(8)), None);
+    }
 }
 
 #[cfg(windows)]
@@ -655,6 +1114,35 @@ mod tests {
     fn manifest(flags: u32) -> Manifest {
         let text = format!("\"AppState\"\n{{\n\t\"StateFlags\"\t\t\"{flags}\"\n\t\"BytesToDownload\"\t\t\"608111824\"\n\t\"BytesToStage\"\t\t\"803964902\"\n\t\"BytesStaged\"\t\t\"13699237\"\n}}\n");
         parse_manifest(&text).unwrap()
+    }
+
+    #[test]
+    fn a_corrupt_appmanifest_is_reported_and_the_others_stay() {
+        let root = std::env::temp_dir().join(format!("aster-steam-corrupt-{}", std::process::id()));
+        let apps = root.join("steamapps");
+        fs::create_dir_all(&apps).unwrap();
+        let good = "\"AppState\"\n{\n\t\"appid\"\t\t\"440\"\n\t\"name\"\t\t\"Good Game\"\n\t\"StateFlags\"\t\t\"4\"\n\t\"installdir\"\t\t\"Good\"\n}\n";
+        let mut out = Scan::default();
+        let usage = HashMap::new();
+        let game = manifest_game(&root, &apps, 440, &apps.join("appmanifest_440.acf"), good, &usage, &mut out);
+        assert_eq!(game.map(|g| g.name), Some("Good Game".into()));
+        assert!(out.partial.is_empty());
+        let broken = manifest_game(&root, &apps, 441, &apps.join("appmanifest_441.acf"), "\u{0}\u{0}garbage", &usage, &mut out);
+        assert!(broken.is_none());
+        assert_eq!(out.partial, ["steam"]);
+        assert!(out.unreadable.is_empty());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn complete_bytes_are_not_an_installation() {
+        let m = |flags| Manifest { flags, build_id: Some(9), to_download: 100, downloaded: Some(100), to_stage: 100, staged: 100 };
+        for flags in [2, 6, 1026, 1028, 1030, 1542, 1026 | 2_097_152, 1026 | 4_194_304, 4 | 4_194_304, 4 | 131_072] {
+            let record = m(flags);
+            assert!(!(record.installed() && record.transfer_phase().is_none()), "{flags} counted as settled");
+        }
+        let settled = m(4);
+        assert!(settled.installed() && settled.transfer_phase().is_none());
     }
 
     #[test]
@@ -727,6 +1215,302 @@ mod tests {
         assert_eq!(available_update(41, scheduled), None);
         assert_eq!(available_update(42, scheduled.trim_end_matches('}')), None);
         assert_eq!(available_update(42, &app_manifest(42, 6, " ")), None);
+    }
+
+    #[test]
+    fn installed_files_resolve_empty_copies_but_do_not_authorize_removal() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("aster-duplicate-{}-{nonce}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let root = base.join("steam");
+        let old = base.join("F");
+        let new = base.join("G");
+        for library in [&root, &old, &new] {
+            fs::create_dir_all(library.join("steamapps")).unwrap();
+        }
+        let index = |origin: &str, active: &str, reverse: bool| {
+            let from = old.to_string_lossy().replace('\\', "\\\\");
+            let to = new.to_string_lossy().replace('\\', "\\\\");
+            let a = format!(r#""0" {{ "path" "{from}" "apps" {{ {origin} }} }}"#);
+            let b = format!(r#""1" {{ "path" "{to}" "apps" {{ {active} }} }}"#);
+            let entries = if reverse { format!("{b} {a}") } else { format!("{a} {b}") };
+            fs::write(root.join("steamapps/libraryfolders.vdf"), format!(r#""libraryfolders" {{ {entries} }}"#)).unwrap();
+        };
+        let empty = r#""42" "0""#;
+        let listed = r#""42" "100""#;
+        let file = "steamapps/appmanifest_42.acf";
+        let a = old.join(file);
+        let b = new.join(file);
+        let dir = "steamapps/common/Test";
+        fs::create_dir_all(new.join(dir)).unwrap();
+        fs::write(new.join(dir).join("content"), "fixture").unwrap();
+        let installed = r#""AppState" { "appid" "42" "name" "Test" "StateFlags" "6" "buildid" "101" "SizeOnDisk" "100" "installdir" "Test" }"#;
+        let stale = installed.replace("\"100\"", "\"0\"").replace("\"101\"", "\"99\"");
+        fs::write(&b, installed).unwrap();
+        let update = || action_path(&root, 42, InstalledAction::Update);
+        let remove = || action_path(&root, 42, InstalledAction::Remove);
+        let check = |actionable: bool| {
+            for id in [Some(42), None] {
+                assert_eq!(manifest_locations(&root, id)[&42], b);
+                let found = available_updates_in(&root, id).unwrap();
+                assert_eq!(found.iter().filter_map(|row| row.installed_build).collect::<Vec<_>>(),
+                    if actionable { vec![101] } else { vec![] });
+            }
+        };
+        for reverse in [true, false] {
+            index(empty, "", reverse);
+            check(true);
+            assert_eq!(remove().as_ref(), Some(&b));
+            fs::write(&a, &stale).unwrap();
+            check(false);
+            assert_eq!(update(), None);
+            assert_eq!(remove(), None);
+            fs::write(&b, installed.replace("\"6\"", "\"4\"")).unwrap();
+            assert!(available_updates_in(&root, None).unwrap().is_empty());
+            fs::write(&b, installed).unwrap();
+            index(empty, listed, reverse);
+            for flags in ["4", "6"] {
+                fs::write(&a, stale.replace("\"6\"", &format!("\"{flags}\""))).unwrap();
+                check(true);
+                assert_eq!(update().as_ref(), Some(&b));
+                assert_eq!(remove(), None);
+            }
+            fs::write(&b, installed.replace("\"6\"", "\"4\"")).unwrap();
+            assert!(available_updates_in(&root, None).unwrap().is_empty());
+            fs::write(&b, installed).unwrap();
+            fs::remove_file(&a).unwrap();
+        }
+        index(listed, listed, false);
+        assert!(update().is_none() && remove().is_none());
+        index(empty, listed, false);
+        for bad in [
+            stale.replace("\"42\"", "\"7\""), stale.replace("\"6\"", "\"1026\""),
+            stale.replace("\"42\"", "\"42\" \"AppID\" \"42\""), stale.replace('}', ""),
+            stale.replace("\"6\"", "\"2052\""), stale.replace("\"0\"", "\"123\""),
+        ] {
+            fs::write(&a, bad).unwrap();
+            check(false);
+            assert!(update().is_none() && remove().is_none());
+        }
+        fs::write(&a, &stale).unwrap();
+        let staging = old.join("steamapps/downloading/42");
+        fs::create_dir_all(&staging).unwrap();
+        assert!(update().is_none() && remove().is_none());
+        fs::remove_dir(&staging).unwrap();
+        fs::create_dir_all(old.join(dir)).unwrap();
+        fs::write(old.join(dir).join("other"), "content").unwrap();
+        assert!(update().is_none() && remove().is_none());
+        fs::write(&a, installed).unwrap();
+        for reverse in [false, true] {
+            index(listed, listed, reverse);
+            assert!(manifest_locations(&root, None).contains_key(&42));
+            assert!(update().is_none() && remove().is_none());
+            assert!(available_updates_in(&root, None).unwrap().iter().all(|row| row.installed_build.is_none()));
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn resumed_update_requires_a_new_revision_of_an_installed_component_or_game() {
+        let apps = std::env::temp_dir().join(format!("aster-restore-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&apps).unwrap();
+        let file = apps.join("appmanifest_42.acf");
+        let game = apps.join("common").join("Demo");
+        fs::create_dir_all(&game).unwrap();
+        let sample = |flags, build, target, depot, revision, extra| {
+            let text = format!(r#""AppState" {{ "appid" "42" "StateFlags" "{flags}" "buildid" "{build}"
+                "TargetBuildID" "{target}" "installdir" "Demo" "InstalledDepots"
+                {{ "{depot}" {{ "manifest" "{revision}" }} }} {extra} }}"#);
+            fs::write(&file, &text).unwrap();
+            transfer_revision(42, &file, &parse_manifest(&text).unwrap())
+        };
+        assert!(sample(1030, 7, 8, 41, 101, "").is_none());
+        fs::write(game.join("data"), b"fixture").unwrap();
+        let pending = sample(1030, 7, 8, 41, 101, "").unwrap();
+        assert!(pending.new_build_pending());
+        let earlier = Manifest { downloaded: Some(20), ..read_title_manifest(42, &file).unwrap() };
+        assert_eq!(transfer_revision(42, &file, &earlier).unwrap(), pending);
+        let before = sample(1030, 7, 7, 41, 101, "").unwrap();
+        assert!(!before.new_build_pending());
+        assert!(sample(4, 8, 8, 41, 101, "").unwrap().changed_from(&pending));
+        assert!(sample(4, 7, 7, 41, 102, "").unwrap().changed_from(&before));
+        assert!(!sample(4, 7, 7, 41, 101, "").unwrap().changed_from(&pending));
+        assert!(!sample(4, 7, 7, 42, 102, "").unwrap().changed_from(&before));
+        assert!(sample(4, 8, 8, 41, 102, r#""UpdateResult" "5""#).is_none());
+        assert!(sample(4, 8, 8, 41, 102, r#""buildid" "8""#).is_none());
+        assert!(sample(4 | 128, 8, 8, 41, 102, "").is_none());
+        let observed = read_title_manifest(42, &file).unwrap();
+        let _ = sample(4, 8, 8, 41, 102, "");
+        assert!(transfer_revision(42, &file, &observed).is_none());
+        assert!(transfer_revision(43, &file, &read_title_manifest(42, &file).unwrap()).is_none());
+        fs::remove_file(file).unwrap();
+        fs::remove_file(game.join("data")).unwrap();
+        fs::remove_dir(&game).unwrap();
+        fs::remove_dir(apps.join("common")).unwrap();
+        fs::remove_dir(apps).unwrap();
+    }
+
+    #[test]
+    fn completion_requires_a_matching_installed_folder() {
+        let path = std::env::temp_dir().join(format!("aster-steam-finish-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&path).unwrap();
+        let file = path.join("appmanifest_42.acf");
+        let write = |flags| fs::write(&file, format!(r#""AppState" {{ "appid" "42" "StateFlags" "{flags}" "buildid" "3" "installdir" "Demo" }}"#)).unwrap();
+        write(4);
+        assert_eq!(installed_build_at(42, &file), None);
+        let folder = path.join("common").join("Demo");
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(installed_build_at(42, &file), None);
+        fs::write(folder.join("content"), "game").unwrap();
+        assert_eq!(installed_build_at(42, &file), Some(3));
+        assert_eq!(installed_build_at(43, &file), None);
+        for flags in [2, 6, 2052, 4_194_308] {
+            write(flags);
+            assert_eq!(installed_build_at(42, &file), None);
+        }
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn only_a_confirmed_live_library_can_redirect_a_restored_download() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("aster-restored-{}-{nonce}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let fixture = Fixture(base);
+        let root = fixture.0.join("steam");
+        let other = fixture.0.join("B");
+        let first = root.join("steamapps");
+        let second = other.join("steamapps");
+        fs::create_dir_all(&first).unwrap();
+        let folder = second.join("downloading/4242");
+        fs::create_dir_all(&folder).unwrap();
+        let file = "appmanifest_4242.acf";
+        let a = first.join(file);
+        let b = second.join(file);
+        let partial = r#""AppState" { "appid" "4242" "name" "Game" "StateFlags" "1026" "BytesToDownload" "100" "BytesDownloaded" "50" "installdir" "Game" }"#;
+        fs::write(&a, partial).unwrap();
+        fs::write(&b, partial).unwrap();
+        let index = |apps: &str| {
+            let escape = |dir: &Path| dir.to_string_lossy().replace('\\', "\\\\");
+            fs::write(first.join("libraryfolders.vdf"), format!(
+                r#""libraryfolders" {{ "0" {{ "path" "{}" "apps" {{ {apps} }} }} "1" {{ "path" "{}" "apps" {{ }} }} }}"#,
+                escape(&root), escape(&other))).unwrap();
+        };
+        let restore = || restored_download(&root, 4242, &a, || Some(other.clone()));
+        for listed in ["", r#""4242" "123""#] {
+            index(listed);
+            assert_eq!(manifest_locations(&root, None)[&4242], a);
+            assert_eq!(manifest_locations(&root, Some(4242))[&4242], a);
+            assert_eq!(restore().as_ref(), Some(&b));
+            assert!(restored_download(&root, 4242, &a, || None).is_none());
+            assert!(restored_download(&root, 4242, &a, || Some(root.clone())).is_none());
+        }
+        for file in [&a, &b] {
+            for invalid in [
+                partial.replace("1026", "4"), partial.replace("1026", "1030"),
+                partial.replace("1026", "2"), partial.replace("1026", "2048"),
+                partial.replace("4242", "7"), partial.replace("4242", "4242\" \"appid\" \"7"),
+                partial.replace("1026", "1026\" \"stateflags\" \"4"), partial.replace('}', ""),
+            ] {
+                fs::write(file, invalid).unwrap();
+                assert!(restored_download(&root, 4242, &a, || panic!("invalid candidate")).is_none());
+                assert_eq!(manifest_locations(&root, None)[&4242], a);
+            }
+            fs::write(file, partial).unwrap();
+        }
+        assert!(restored_download(&root, 4242, &a, || {
+            fs::write(&a, partial.replace("1026", "4")).unwrap();
+            Some(other.clone())
+        }).is_none());
+        fs::write(&a, partial).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        assert!(restore().is_none());
+        fs::write(&folder, b"not a directory").unwrap();
+        assert!(restore().is_none());
+        fs::remove_file(b).unwrap();
+        assert!(restored_download(&root, 4242, &a, || panic!("no duplicate")).is_none());
+    }
+
+    #[test]
+    fn zero_size_index_after_uninstall_recovers_only_a_single_live_update() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("aster-metro-{}-{nonce}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let fixture = Fixture(base);
+        let root = fixture.0.join("steam");
+        let old = fixture.0.join("F");
+        let active = fixture.0.join("G");
+        let old_apps = old.join("steamapps");
+        let apps = active.join("steamapps");
+        let file = "appmanifest_286690.acf";
+        let game = apps.join("common/Metro 2033 Redux");
+        let pending = r#""AppState" { "appid" "286690" "name" "Metro 2033 Redux" "StateFlags" "6" "buildid" "26162904" "installdir" "Metro 2033 Redux" }"#;
+        fs::create_dir_all(root.join("steamapps")).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        let index = |size: &str, reversed: bool| {
+            let from = old.to_string_lossy().replace('\\', "\\\\");
+            let to = active.to_string_lossy().replace('\\', "\\\\");
+            let a = format!(r#""0" {{ "path" "{from}" "apps" {{ "286690" "{size}" }} }}"#);
+            let b = format!(r#""1" {{ "path" "{to}" "apps" {{ }} }}"#);
+            let entries = if reversed { format!("{b} {a}") } else { format!("{a} {b}") };
+            fs::write(root.join("steamapps/libraryfolders.vdf"), format!(r#""libraryfolders" {{ {entries} }}"#)).unwrap();
+        };
+        let check = |expected: bool| {
+            for id in [None, Some(286690)] {
+                let updates = available_updates_in(&root, id).unwrap();
+                assert_eq!(updates.len(), usize::from(expected));
+                if expected {
+                    assert_eq!(updates[0].app_id, "286690");
+                    assert_eq!(updates[0].installed_build, Some(26162904));
+                    assert_eq!(manifest_locations(&root, id)[&286690], apps.join(file));
+                }
+            }
+        };
+        index("0", false);
+        fs::create_dir_all(&old_apps).unwrap();
+        check(false); // The actual post-uninstall state: neither disk contains the game.
+        fs::write(apps.join(file), pending).unwrap();
+        check(false); // No content.
+        fs::write(game.join("content"), "fixture").unwrap();
+        check(true);
+        index("0", true);
+        check(true);
+        fs::remove_dir(&old_apps).unwrap();
+        check(false); // An inaccessible library is not evidence that the game was removed.
+        fs::create_dir(&old_apps).unwrap();
+        for size in ["14900", "?", ""] {
+            index(size, false);
+            check(false);
+        }
+        index("0", false);
+        for conflicting in ["broken", &app_manifest(286690, 4, "Metro 2033 Redux")] {
+            fs::write(old_apps.join(file), conflicting).unwrap();
+            check(false);
+        }
+        fs::write(old_apps.join(file), pending).unwrap();
+        fs::write(apps.join(file), app_manifest(286690, 4, "Metro 2033 Redux")).unwrap();
+        assert_eq!(manifest_locations(&root, None)[&286690], old_apps.join(file));
+        assert_eq!(available_updates_in(&root, None).unwrap().len(), 1);
+        fs::write(apps.join(file), pending).unwrap();
+        fs::remove_file(old_apps.join(file)).unwrap();
+        fs::write(root.join("steamapps").join(file), pending).unwrap();
+        check(false); // Two unlisted manifests.
+        fs::remove_file(root.join("steamapps").join(file)).unwrap();
+        for bad in [pending.replace("26162904", "0"), pending.replace("286690", "1532690"),
+            pending.replace("\"6\"", "\"4\""), pending.replace("\"6\"", "\"1026\"")] {
+            fs::write(apps.join(file), bad).unwrap();
+            check(false);
+        }
     }
 
     #[test]

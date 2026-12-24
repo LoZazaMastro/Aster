@@ -30,6 +30,7 @@ export interface Batch<T = unknown> {
   detail?: string;
   onComplete?: () => void;
   download?: ActivityDownload;
+  downloading?: boolean;
   error?: string;
 }
 interface BatchQueue {
@@ -52,7 +53,7 @@ export function hideBatch(id: BatchId) {
 
 interface Controls<T> {
   signal: AbortSignal;
-  update(patch: Partial<Pick<Batch<T>, "data" | "done" | "total" | "detail" | "download" | "error" | "onComplete">>): void;
+  update(patch: Partial<Pick<Batch<T>, "data" | "done" | "total" | "detail" | "download" | "downloading" | "error" | "onComplete">>): void;
 }
 type Work = () => Promise<Outcome>;
 type Worker = { run: Work; controller: AbortController };
@@ -62,7 +63,7 @@ const resources: Record<BatchId, readonly Resource[]> = {
   refreshMusic: ["music-index"],
   gameThemesStream: ["game-media"],
   gameThemesDownload: ["game-media"],
-  gameSoundbitesDownload: ["game-media", "artwork-iidb"],
+  gameSoundbitesDownload: ["artwork-iidb"],
   coverVertical: ["artwork-iidb"],
   coverSquare: ["artwork-iidb"],
   missingLogos: ["artwork-iidb"],

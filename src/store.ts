@@ -1,6 +1,8 @@
 import { beginLaunchTransition, type LaunchTransition } from "./launchTransition";
 import { measureStartup, startupMark } from "./startupTrace";
+import { gamePassPartner, partnerLibrary } from "./gamePassPartners";
 import { gameBusy, setGameBusy, waitForGameIdle } from "./gameIdle";
+import { stampAppUse } from "./appOrder";
 import { rememberActivityOrigin, type ActivityOrigin } from "./activityFlights";
 import { create } from "zustand";
 import { api, isTauri, type XboxOwnership } from "./api";
@@ -8,17 +10,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { activityProgress, trackActivityTransfer } from "./activityTransfers";
 import { openAsterSettings } from "./settingsRoute";
-import { announceAsterUpdate } from "./asterUpdate";
+import { announceAsterUpdate, firstSightOfUpdate, openAsterUpdates } from "./asterUpdate";
 import type { EmulationScanProgress } from "./emulationCatalog";
 import { withoutRemovedGameMedia, type MediaRemoval } from "./gameMediaSelection";
 import { errorText, loadLanguage, locale, resolveLanguageId, steamLanguage, t } from "./i18n";
-import { ACHIEVEMENT_PROVIDERS, notify, type AchievementProvider, type Notice, type NoticeMessage, type NotificationCategory, type NotificationTone } from "./notifications";
+import { ACHIEVEMENT_PROVIDERS, notify, showWaitingAchievement, type AchievementProvider, type Notice, type NoticeMessage, type NotificationCategory, type NotificationTone } from "./notifications";
 import { DEFAULT_SOUND_VOLUME, setSoundEnabled, setSoundVolume, sound } from "./sound";
 import type { AccountsStatus, ArtKind, Editions, Game, InstallProgress, Running, SavedGameArtwork, Settings, StoreHome, StoreInstallChoice, StoreShelf } from "./types";
-import { accentFor, baseTitle, DEFAULT_ACCENT, money, SOURCE_NAME } from "./util";
+import { accentFor, baseTitle, DEFAULT_ACCENT, downloadComplete, money, SOURCE_NAME } from "./util";
 import { emulationConsoleName } from "./components/EmulationConsoleMark";
 
-import { canStopLauncherWait, externalInstall, launcherInstallFeedback, launcherTracksInstall, resumeExternalInstall } from "./storeInstall";
+import { canStopLauncherWait, externalInstall, launcherInstallFeedback, launcherTracksInstall, resumeExternalInstall, startBattlenetUpdate, startEaUpdate } from "./storeInstall";
+import { linkUbisoftAccount } from "./asterApi";
 import type { StoreUpdate, UpdateSource } from "./storeUpdates";
 
 export type View = import("./types").BuiltinTab | `custom:${string}`;
@@ -42,6 +45,8 @@ export interface Launching {
   message?: string;
   /** The curtain has handed the screen to the game; Aster is still watching that it stays (E57). */
   revealed?: boolean;
+  /** A launcher or configurator of this game has been on screen: the launch sound stays off. */
+  page?: boolean;
 }
 
 interface State {
@@ -58,7 +63,7 @@ interface State {
   /** Settings is to open this store's sign-in. */
   signInAsk: "steam" | "xbox" | "discord" | null;
   /** Installs under way, by game id. */
-  installs: Record<string, InstallProgress>;
+  installs: Record<string, InstallProgress & { queuedLoanFor?: string | null }>;
   /** Whether catalog games are on the player's Microsoft account, as far as the Store says. */
   access: Record<string, boolean | null>;
   /** Xbox library games in the Game Pass catalog: bought, or played through Game Pass, by game id.
@@ -66,13 +71,16 @@ interface State {
   xboxOwned: Record<string, XboxOwnership>;
   /** A trailer is being watched full screen, so the background one holds still. */
   watching: boolean;
+  appInFront: boolean;
   gameAssociationRevisions: Record<string, number>;
   /** The game whose download the player is being asked about cancelling. */
   cancelAsk: string | null;
+  /** The Ubisoft game waiting for an account to install with (StoreAccountPrompt). */
+  accountAsk: string | null;
   /** The game whose install dialog (folder and language) is open on its page. */
   installAsk: { id: string; packages?: string[]; anyway: boolean } | null;
-  /** The game Windows is removing right now. */
-  uninstalling: string | null;
+  /** A second removal can start before the first store replies. */
+  uninstalling: string[];
   loaded: boolean;
   scanning: boolean;
   settings: Settings | null;
@@ -80,6 +88,8 @@ interface State {
   running: Running[];
   launching: Launching | null;
   gameMenu: Game | null;
+  /** The game menu was opened from Home's row: only then it offers «Remove from Home». */
+  gameMenuFromHome: boolean;
   /** Games asked to close, until they're gone or Windows refuses. */
   closing: string[];
   failedEmulatorIds: string[];
@@ -90,9 +100,7 @@ interface State {
   centerOverDashboard: boolean;
   youtubeSiteVideo?: string;
   /** Andrea (E20): games of a console not set up yet were found at startup. */
-  consoleOffer?: { platform: string; folder: string; count: number };
-  /** The Xemu profile to open once before the first original Xbox game (XemuFirstRun). */
-  xemuFirstRun?: string;
+  consoleOffer?: { platform: string; folder: string; count: number; paths?: string[] };
   emulationSetupCount?: number;
   emulationLoadingCount?: number;
   detailsId: string | null;
@@ -121,7 +129,6 @@ interface State {
   selectedId: string | null;
   accent: string;
   /** Custom game whose name is being edited. */
-  renaming: string | null;
   version: string;
   /** A newer release waiting to be installed from Settings. */
   update: string | null;
@@ -151,15 +158,18 @@ export const useStore = create<State>(() => ({
   access: {},
   xboxOwned: savedOwnership(),
   watching: false,
+  appInFront: false,
   cancelAsk: null,
+  accountAsk: null,
   installAsk: null,
-  uninstalling: null,
+  uninstalling: [],
   loaded: false,
   scanning: false,
   settings: null,
   running: [],
   launching: null,
   gameMenu: null,
+  gameMenuFromHome: false,
   closing: [],
   failedEmulatorIds: [],
   view: "home",
@@ -180,7 +190,6 @@ export const useStore = create<State>(() => ({
   gameVeil: false,
   selectedId: null,
   accent: DEFAULT_ACCENT,
-  renaming: null,
   version: "",
   update: null,
   checkingUpdate: false,
@@ -188,6 +197,48 @@ export const useStore = create<State>(() => ({
   updateOffer: null,
   updating: null,
 }));
+
+// Count every change, including a sign-out and return between two renders.
+let steamAchievementRevision = 0;
+export function steamAchievementSession() {
+  return steamAchievementRevision;
+}
+
+// Only the order matters. A personal reading can confirm the same count
+// while a previous library snapshot is still on its way.
+let libraryReadOrder = 0;
+let publishedLibraryRead = 0;
+let pendingLibraryReads = 0;
+const steamReadOrder = new Map<string, number>();
+export function recordSteamAchievementRead(id: string) {
+  if (pendingLibraryReads && libraryReadOrder > publishedLibraryRead) steamReadOrder.set(id, libraryReadOrder);
+}
+
+function finishLibraryRead() {
+  if (--pendingLibraryReads === 0) steamReadOrder.clear();
+}
+
+useStore.subscribe((state, previous) => {
+  const next = state.accounts?.steam;
+  const before = previous.accounts?.steam;
+  if (next === before) return;
+  if (next?.revision != null && next.revision === before?.revision && next.connected === before?.connected) return;
+  steamAchievementRevision++;
+  // Replacing a login and losing connectivity are different events. Keep
+  // offline progress for the same owner. A fresh library will repopulate
+  // the next owner's summary, even if a previous scan was still in flight.
+  if (!before && !previous.games.length) return;
+  if (before?.revision != null && before.revision === next?.revision) return;
+  steamReadOrder.clear();
+  libraryScanVersion++;
+  if (!state.games.length) return;
+  if (state.games === previous.games) {
+    const games = state.games.map(game => game.source === "steam" && game.achievements
+      ? { ...game, achievements: null } : game);
+    useStore.setState({ games });
+  }
+  void refreshLibrary().catch(() => {});
+});
 
 const set = useStore.setState;
 
@@ -202,7 +253,7 @@ export function replaceAssociatedGames(games: Game[], ids: readonly string[]) {
 }
 
 /** A library read which started before a correction may still contain the old game's artwork. */
-function publishLibrary(games: Game[], previousRevisions: State["gameAssociationRevisions"], loaded = false) {
+function publishLibrary(games: Game[], previousRevisions: State["gameAssociationRevisions"], readOrder: number, loaded = false) {
   set((state) => {
     const revisions = state.gameAssociationRevisions;
     let updated = games;
@@ -214,19 +265,26 @@ function publishLibrary(games: Game[], previousRevisions: State["gameAssociation
         return replacement ?? game;
       }).concat([...current.values()]);
     }
-    updated = keepUnchanged(state.games, updated);
+    updated = keepUnchanged(state.games, updated, readOrder);
+    publishedLibraryRead = readOrder;
     return loaded ? { games: updated, loaded: true } : { games: updated };
   });
 }
 
 /** A scan answers with new objects for every game. Those that didn't change keep the object
  *  the interface already holds, so only the covers that really changed are drawn again. */
-function keepUnchanged(previous: Game[], next: Game[]): Game[] {
+function keepUnchanged(previous: Game[], next: Game[], readOrder: number): Game[] {
   if (!previous.length || previous === next) return next;
   const known = new Map(previous.map((game) => [game.id, game]));
   let same = previous.length === next.length;
   const kept = next.map((game, index) => {
     const before = known.get(game.id);
+    // Keep an owner's progress when counters are missing or a personal read
+    // arrived after this request started. A later scan can lower the count.
+    if (game.source === "steam" && before?.achievements &&
+        (!game.achievements || (steamReadOrder.get(game.id) ?? 0) >= readOrder)) {
+      game = { ...game, achievements: before.achievements };
+    }
     const unchanged = before && (before === game || JSON.stringify(before) === JSON.stringify(game)) ? before : game;
     if (unchanged !== previous[index]) same = false;
     return unchanged;
@@ -239,8 +297,14 @@ let libraryScanVersion = 0;
 async function refreshLibrary() {
   const scanVersion = libraryScanVersion;
   const revisions = useStore.getState().gameAssociationRevisions;
-  const games = await api.getLibrary(false);
-  if (scanVersion === libraryScanVersion) publishLibrary(games, revisions);
+  const readOrder = ++libraryReadOrder;
+  pendingLibraryReads++;
+  try {
+    const games = await api.getLibrary(false);
+    if (scanVersion === libraryScanVersion && readOrder > publishedLibraryRead) publishLibrary(games, revisions, readOrder);
+  } finally {
+    finishLibraryRead();
+  }
 }
 const get = useStore.getState;
 
@@ -260,10 +324,12 @@ useStore.subscribe((state, previous) => {
   setGameBusy(state.launching?.phase === "starting" || gamesRunning(state).length > 0);
 });
 
-let appInFront = false;
 /** Whether the pad may drive Aster while it isn't focused: not while a game runs, nor while an
  *  app's window is in front of Aster. */
-export const padIsFree = () => !gamesRunning(get()).length && !appInFront && !handedOff;
+export const padIsFree = () => !gamesRunning(get()).length && !get().appInFront && !handedOff && !padElsewhere;
+
+/** Any other program is in front of Aster's page, known to Aster or not: the pad is that program's. */
+let padElsewhere = false;
 
 /** A launch Aster stopped following («If the game opened, you're all set») may have left a game
  *  in front that Aster doesn't see: until Aster's own window has the focus again, the pad
@@ -292,6 +358,7 @@ export function ownCopy(game: Game): Game {
  * installed plays instead of offering an install. Bundles and editions come without a
  * package name, so the title decides for them. */
 export function gamePassGames(games: Game[], catalog: Game[]): Game[] {
+  const partner = partnerLibrary(games);
   const byPackage = new Map<string, Game>();
   const byTitle = new Map<string, Game>();
   for (const g of games) {
@@ -303,7 +370,7 @@ export function gamePassGames(games: Game[], catalog: Game[]): Game[] {
     if (!named || (!named.installed && g.installed)) byTitle.set(title, g);
   }
   return catalog.map((c) => {
-    const own = (c.sourceId && byPackage.get(c.sourceId.toLowerCase())) || byTitle.get(baseTitle(c.name));
+    const own = c.tags?.includes("external") ? partner(c) : (c.sourceId && byPackage.get(c.sourceId.toLowerCase())) || byTitle.get(baseTitle(c.name));
     // The library's copy, still filed under the catalog's collections and genres.
     if (!own) return c;
     // Its square cover too, when the library's copy has none of its own: square covers stay square here.
@@ -360,7 +427,8 @@ export function chooseGamePass(gamePass: boolean) {
 /** A Game Pass title the player hasn't bought: a catalog entry, or a library game the catalog
  *  lists that the Store doesn't say was bought. A bought game is an Xbox game, Game Pass or not. */
 export function isPassTitle(game: Game) {
-  if (game.source !== "xbox" || !get().settings?.gamePass) return false;
+  if (!get().settings?.gamePass) return false;
+  if (game.source !== "xbox") return gamePassPartner(game) === game.source;
   if (isCatalog(game)) return true;
   return onGamePass(game) && get().xboxOwned[game.id] !== "owned";
 }
@@ -470,6 +538,13 @@ export async function searchStores(query: string): Promise<Game[]> {
 
 /** Installs the game behind an edition: the library's copy of it if there is one, and its own entry if not. */
 export function installEdition(from: Game, found: Editions) {
+  const listing = get().catalog.find(c => c.tags?.includes("external") && (c.id === "gamepass:" + found.game || (found.pfn && c.sourceId.toLowerCase() === found.pfn.toLowerCase())));
+  if (listing) {
+    const [target] = gamePassGames(get().games, [listing]);
+    set({ detailsId: target.id, installAsk: null });
+    if (!target.installed) void launchSelected(target);
+    return;
+  }
   const family = found.pfn.toLowerCase();
   const copy = family ? get().games.find((g) => g.source === "xbox" && g.sourceId.toLowerCase() === family) : undefined;
   const target = copy ?? { ...from, id: `msstore:${found.game}`, name: found.title, sourceId: found.pfn };
@@ -526,7 +601,8 @@ async function recordInstalled(game: Game, installedAt: number) {
  *  is kept whole, as nothing else lists it on the next run. */
 function rememberInstalls() {
   try {
-    const ids = Object.keys(get().installs);
+    const installs = get().installs;
+    const ids = Object.keys(installs).filter(id => installs[id].state !== "done");
     localStorage.setItem(INSTALLING_KEY, JSON.stringify(ids));
     localStorage.setItem(INSTALL_STARTS_KEY, JSON.stringify(Object.fromEntries(installStarts)));
     localStorage.setItem(INSTALLING_STORE_KEY, JSON.stringify(ids.map((id) => get().storeGames[id]).filter((g) => g?.id.startsWith("msstore:"))));
@@ -651,7 +727,7 @@ export function useNoticeCovers(notice: Notice) {
 }
 
 export function gameDownloadNotice(game: Pick<Game, "id" | "name"> & Partial<Pick<Game, "art">>,
-  key: "Download complete" | "Update complete" | "Texture Pack installed") {
+  key: "Download complete" | "Update complete" | "Texture Pack installed" | "DLC installed") {
   notify({ key }, "good", "installs", false, { ...gameNoticeMedia(game), detail: game.name });
 }
 
@@ -684,7 +760,9 @@ export function setFocus(game: Game | null, immediate = false) {
     if (get().focusId === game.id) set({ accent });
   };
   if (immediate) void apply();
-  else focusTimer = window.setTimeout(apply, 90);
+  // Andrea, 22 Dec: «quando si visualizzano degli oggetti nella libreria, metti un cambio di LED sul controller
+  // e sull'interfaccia di accento di 0,05 secondi» (it was half a second since 21 Dec).
+  else focusTimer = window.setTimeout(apply, ["library", "emulation"].includes(get().view) ? 50 : 90);
 }
 
 function syncInterfaceSounds(settings: Settings) {
@@ -737,7 +815,13 @@ async function initialize() {
   await measureStartup("library-enrichment", () => rescan(true));
   void startupEmulationUpdate();
   // Andrea, 17 Dec: a newer Aster on GitHub is announced once, with a notice that opens Settings → Aster updates.
-  if (isTauri || new URLSearchParams(location.search).has("asterUpdate")) setTimeout(() => void announceAsterUpdate(), 6_000);
+  if (isTauri || new URLSearchParams(location.search).has("asterUpdate")) setTimeout(() => void announceAsterUpdate().then((release) => {
+    if (!release) return;
+    // Not over the first setup or a game: the popup waits for a start where it can be answered.
+    const state = useStore.getState();
+    if (state.setupStep !== null || gamesRunning(state).length > 0) return;
+    if (firstSightOfUpdate(release.version)) openAsterUpdates();
+  }), 6_000);
   // A dev build would "update" itself into the installed release, unless it was built to take a
   // test feed (tools/ally.sh build-dev update-test). Sample data offers one with ?mockUpdate.
   if (updatesHere()) {
@@ -759,15 +843,6 @@ export function setupDone(): boolean {
   }
 }
 
-const XEMU_KEY = "aster.xemuOpenedOnce";
-/** Xemu was opened from the first-game pop-up on this PC: its own first start is behind us. */
-function xemuOpenedOnce(): boolean {
-  try { return !!localStorage.getItem(XEMU_KEY); } catch { return true; }
-}
-export function markXemuOpenedOnce() {
-  try { localStorage.setItem(XEMU_KEY, "1"); } catch { /* storage unavailable: the pop-up may come back */ }
-}
-
 /** First-run setup, from the start: Settings offers it again. */
 export function openSetup() {
   set({ setupStep: 0, overlay: null, detailsId: null });
@@ -786,8 +861,8 @@ export function closeSetup() {
     signInAsk: null,
     gameMenu: null,
     cancelAsk: null,
+    accountAsk: null,
     installAsk: null,
-    renaming: null,
     focusId: null,
     selectedId: null,
   });
@@ -930,6 +1005,14 @@ export function configuredEmulationPlatforms(settings: Settings | null | undefin
   return [...found];
 }
 
+/** Andrea, 18 Dec: «sono stati rilevati nuovi giochi per gameboy… Eh certo li avevo esclusi alcuni nell'importazione!»
+ *  Games marked «Do not import» during a review are not new games: only the others count for an offer. */
+export function offeredRomCount(entry: { count: number; paths?: readonly string[] }, excluded: readonly string[] = []) {
+  if (!excluded.length || !entry.paths?.length) return entry.count;
+  const skipped = new Set(excluded.map((path) => path.replaceAll("/", "\\").replace(/[\\]+$/, "").toLowerCase()));
+  return entry.count - entry.paths.filter((path) => skipped.has(path.replaceAll("/", "\\").replace(/[\\]+$/, "").toLowerCase())).length;
+}
+
 /** Andrea (E20): at every start, the ROM folders of the consoles switched on are checked, and new or
  *  deleted games enter or leave the library; with «Scan automatically for new consoles» on, a console
  *  with games but no emulator yet is offered for setup. */
@@ -948,11 +1031,18 @@ async function startupEmulationUpdate() {
     while (gameBusy()) await waitForGameIdle();
     const prefs = get().settings?.aster;
     const current = prefs?.emulation;
-    if (!prefs?.emulatorProfiles?.length || !current || current.libraryRemoved || current.autoDetectConsoles === false) return;
+    if (!prefs?.emulatorProfiles?.length || !current || current.libraryRemoved || current.autoDetectConsoles === false) {
+      if (current?.autoDetectConsoles === false) api.log("info", "emulation: new console search is off in Settings");
+      return;
+    }
     const root = current.roots?.find((folder) => !checked.has(folder));
-    if (!root) return;
+    if (!root) {
+      api.log("info", `emulation: new console search done, ${checked.size} ROM folders read, nothing to offer`);
+      return;
+    }
     checked.add(root);
-    const found = await invoke<{ romPlatforms?: { platform: string; folder: string; count: number }[] }>("emulator_discover", { root }).catch(() => null);
+    const found = await invoke<{ romPlatforms?: { platform: string; folder: string; count: number; paths?: string[] }[] }>("emulator_discover", { root })
+      .catch((error) => { api.log("warn", `emulation: new console search could not read ROM folder ${checked.size}: ${errorText(error)}`); return null; });
     if (!found?.romPlatforms?.length) continue;
     while (gameBusy()) await waitForGameIdle();
     const latest = get();
@@ -960,9 +1050,13 @@ async function startupEmulationUpdate() {
     if (!latest.settings?.aster?.emulatorProfiles?.length || !options?.roots?.includes(root)
         || options.libraryRemoved || options.autoDetectConsoles === false) continue;
     const configured = configuredEmulationPlatforms(latest.settings, latest.games);
-    const offer = found.romPlatforms.find((entry) => entry.count > 0 && !configured.includes(entry.platform)
-      && !options.dismissedConsoles?.includes(entry.platform));
-    if (offer) { set({ consoleOffer: { platform: offer.platform, folder: offer.folder, count: offer.count } }); return; }
+    const offer = found.romPlatforms.find((entry) => !configured.includes(entry.platform)
+      && !options.dismissedConsoles?.includes(entry.platform) && offeredRomCount(entry, options.excluded) > 0);
+    // What was found and why each console is or is not offered: a player's report says it all.
+    api.log("info", `emulation: new console search, ROM folder ${checked.size}: ` + found.romPlatforms.map((entry) => `${entry.platform}=${entry.count}` +
+      (configured.includes(entry.platform) ? " (set up)" : options.dismissedConsoles?.includes(entry.platform) ? " (answered «Not now»)"
+        : offeredRomCount(entry, options.excluded) <= 0 ? " (all left out)" : " (new)")).join(", ") + (offer ? `; offering ${offer.platform}` : ""));
+    if (offer) { set({ consoleOffer: { platform: offer.platform, folder: offer.folder, count: offer.count, paths: offer.paths } }); return; }
   }
 }
 
@@ -1027,6 +1121,7 @@ function libraryIdentity(game: Game) {
     id: game.id,
     title: `${game.source}:${game.name.trim().toLowerCase()}`,
     product: sourceId ? `${game.source}:${sourceId}` : "",
+    bare: baseTitle(game.name),
   };
 }
 
@@ -1050,9 +1145,10 @@ function libraryIdentityLookup(known: LibraryIdentity[]) {
 }
 
 let firstScanPending = true;
-export async function rescan(quiet = false, localOnly = false) {
+export async function rescan(quiet = false, localOnly = false, onLibraryReady?: () => void) {
   if (get().scanning) return;
   set({ scanning: true });
+  pendingLibraryReads++;
   try {
     // Apps on the Apps tab aren't games: they don't count as new games found.
     const shown = (list: Game[]) => list.filter((g) => !g.hidden && isGame(g)).length;
@@ -1063,17 +1159,27 @@ export async function rescan(quiet = false, localOnly = false) {
     const firstScan = firstScanPending;
     firstScanPending = false;
     const revisions = get().gameAssociationRevisions;
-    const scanVersion = libraryScanVersion;
+    let readOrder = ++libraryReadOrder;
+    let scanVersion = libraryScanVersion;
     const read = () => api.getLibrary(true, localOnly || undefined);
     let scanned = await (firstScan ? measureStartup("library-scan", read) : read());
-    if (scanVersion !== libraryScanVersion) scanned = await api.getLibrary(false);
+    // Each replacement request can itself span another account change.
+    while (scanVersion !== libraryScanVersion || readOrder < publishedLibraryRead) {
+      scanVersion = libraryScanVersion;
+      readOrder = ++libraryReadOrder;
+      scanned = await api.getLibrary(false);
+    }
     // The first authoritative scan decides whether Home really is empty. Artwork
     // and catalog enrichment can continue after the playable library is ready.
     libraryScanVersion += 1;
-    publishLibrary(scanned, revisions, true);
+    publishLibrary(scanned, revisions, readOrder, true);
+    onLibraryReady?.();
     const games = get().games;
     const known = libraryIdentityLookup([...previous.map(libraryIdentity), ...uninstalledGames.values()]);
-    const added = games.filter(game => !game.hidden && isGame(game) && !known(game)).length;
+    // Andrea, 24 Dec (The Saboteur, EA): «1 new game found» after an uninstall. The game came back to download
+    // under another store's entry, so its title alone says it is the one just removed.
+    const removedTitles = new Set([...uninstalledGames.values()].map(game => game.bare));
+    const added = games.filter(game => !game.hidden && isGame(game) && !known(game) && !removedTitles.has(baseTitle(game.name))).length;
     if (firstScan) startupMark("library-ready");
     const count = games.filter(isGame).length;
     if (!quiet) toast(count === 1 ? t("Library updated: 1 game") : t("Library updated: {n} games", { n: count }), "good");
@@ -1084,7 +1190,9 @@ export async function rescan(quiet = false, localOnly = false) {
     if (await api.measureSizes()) await refreshLibrary();
     // Games from other stores that matched a Steam page get its art too, Steam turned on or not.
     if (get().games.some((g) => g.steamAppId) && (await api.resolveSteamFacts().catch(() => false))) await refreshLibrary();
-    set({ accounts: await api.accountsStatus() });
+    const previousAccounts = get().accounts;
+    const accounts = await api.accountsStatus();
+    if (get().accounts === previousAccounts) set({ accounts });
     await loadCatalog();
     void checkGamePass();
     void followInstalls();
@@ -1095,6 +1203,7 @@ export async function rescan(quiet = false, localOnly = false) {
     if (get().settings) set({ loaded: true });
     toast(t("Scan failed: {error}", { error: errorText(e) }), "warn");
   } finally {
+    finishLibraryRead();
     set({ scanning: false });
   }
 }
@@ -1226,8 +1335,28 @@ export async function setHidden(game: Game, value: boolean) {
   toast(value ? t("{name} hidden — restore it in Settings", { name: game.name }) : t("{name} is back in your library", { name: game.name }));
 }
 
-export function openGameMenu(game: Game) {
-  if (isGame(game)) set({ gameMenu: game });
+export function openGameMenu(game: Game, fromHome = false) {
+  if (isGame(game)) set({ gameMenu: game, gameMenuFromHome: fromHome });
+}
+
+/** Takes a game off Home's row (issue #15). It stays in the library as it is and comes back when played again. */
+export async function removeFromHome(game: Game) {
+  const at = Date.now();
+  try {
+    // A pinned game is unpinned too, or the pin would keep it on the row.
+    await commitSettings((settings) => {
+      const aster = settings.aster;
+      const dates = { ...aster?.homePinAddedAt };
+      delete dates[game.id];
+      return { ...settings, aster: { ...aster, homeRemovedAt: { ...aster?.homeRemovedAt, [game.id]: at },
+        ...(aster?.homePinnedGames ? { homePinnedGames: aster.homePinnedGames.filter((id) => id !== game.id), homePinAddedAt: dates } : {}) } };
+    });
+  } catch (error) {
+    toast(errorText(error), "warn");
+    return false;
+  }
+  toast(t("{name} removed from Home", { name: game.name }));
+  return true;
 }
 
 export function openGameDetails(game: Game) {
@@ -1247,6 +1376,10 @@ export async function launch(game: Game) {
   if (isGame(game)) return openGameDetails(game);
   if (isTauri && game.site === "youtube.com") {
     sound.launch();
+    // Andrea, 21 Dec: YouTube opens inside Aster without launchGame, so it was never stamped as used and kept
+    // its old place on the Apps shelf. It goes first at once, and the date is saved for the next library read.
+    set((s) => ({ games: stampAppUse(s.games, game.id, Math.floor(Date.now() / 1000)) }));
+    void api.appOpenedInAster(game.id).catch(() => {});
     return set({ youtubeSiteOpen: true, youtubeSiteBackground: false, overlay: null, gameMenu: null });
   }
   return launchSelected(game);
@@ -1257,12 +1390,33 @@ export async function launchFromDetails(game: Game, origin?: ActivityOrigin) {
   return launchSelected(game, origin, true);
 }
 
+/** A game launched again goes back to Home: its removal is forgotten. */
+function forgetHomeRemoval(id: string) {
+  if (!get().settings?.aster?.homeRemovedAt?.[id]) return;
+  void commitSettings((settings) => {
+    const removed = { ...settings.aster?.homeRemovedAt };
+    delete removed[id];
+    return { ...settings, aster: { ...settings.aster, homeRemovedAt: removed } };
+  }).catch(() => {});
+}
+
 async function launchSelected(game: Game, origin?: ActivityOrigin, details = false) {
+  if (get().uninstalling.includes(game.id)) return;
+  if (game.steamLicenseRevoked && !get().running.some(entry => entry.id === game.id)) {
+    const appId = game.steamAppId;
+    if (isTauri && game.source === "steam" && typeof appId === "number" && Number.isInteger(appId)
+        && appId > 0 && appId <= 0xffffffff && game.sourceId === String(appId) && game.id === `steam:${appId}`) {
+      api.log("info", `Steam family steam:${appId}: launch-blocked`);
+    }
+    toast(t("This game is no longer shared with your account"), "warn");
+    return;
+  }
   if (!game.installed) {
     if (get().installs[game.id]) return set({ detailsId: game.id });
-    // Epic, GOG and Amazon games: Aster's dialog asks for the folder and the language first.
-    if (game.managedInstall) return set({ detailsId: game.id, installAsk: { id: game.id, anyway: true } });
-    if (game.source === "steam" || externalInstall(game.source)) {
+    // Ask for the destination before starting a new download.
+    if (game.managedInstall || game.source === "steam") return set({ detailsId: game.id, installAsk: { id: game.id, anyway: true } });
+    if (askStoreAccount(game)) return;
+    if (externalInstall(game.source)) {
       toast(t("Opening {store} to install {name}", { store: sourceLabel(game), name: game.name }));
       return startInstall(game, true, undefined, undefined, origin);
     }
@@ -1283,24 +1437,18 @@ async function launchSelected(game: Game, origin?: ActivityOrigin, details = fal
     // A second press on a pending app must never open another instance.
     if (details && isGame(game)) return resumeGameWindow(game.id);
     if (running.detected && !isGame(game)) {
-      const usedAt = Math.floor(Date.now() / 1000);
-      set((s) => ({ games: s.games.map((entry) => entry.id === game.id ? { ...entry, lastPlayed: usedAt } : entry) }));
+      set((s) => ({ games: stampAppUse(s.games, game.id, Math.floor(Date.now() / 1000)) }));
     }
     return running.detected ? switchTo(game.id) : undefined;
   }
-  // Andrea, 11 Dec: a game started before Xemu was opened once only shows Xemu's own setup. The first
-  // original Xbox game asks for Xemu to be opened once first (XemuFirstRun), then is started by hand.
-  if (isTauri && game.emulationPlatform === "xbox" && !xemuOpenedOnce()) {
-    const xemu = get().settings?.aster?.emulatorProfiles?.find((profile) => profile.preset === "xemu" && (!profile.platform || profile.platform === "xbox"));
-    if (xemu?.executable) return set({ xemuFirstRun: xemu.id });
-  }
+  // Only the title being updated needs its progress page.
+  if (game.managedInstall && get().installs[game.id]) return set({ detailsId: game.id });
   // No rumble here: the app takes the focus before the effect ends and the pad kept vibrating.
   // An app just opens its window: the cover flight and "Starting" are for games.
   if (!isGame(game)) {
     sound.launch();
     // Andrea, 16 Dec: the app used last goes first on the Apps shelf at once, as games do on Home.
-    const usedAt = Math.floor(Date.now() / 1000);
-    set((s) => ({ games: s.games.map((entry) => entry.id === game.id ? { ...entry, lastPlayed: usedAt } : entry) }));
+    set((s) => ({ games: stampAppUse(s.games, game.id, Math.floor(Date.now() / 1000)) }));
     // Marked as opening before the request, so a second quick press doesn't open it twice.
     set((s) => ({ running: [...s.running.filter((r) => r.detected && r.id !== game.id), { id: game.id, startedAt: Date.now() / 1000, detected: false }] }));
     try {
@@ -1318,6 +1466,7 @@ async function launchSelected(game: Game, origin?: ActivityOrigin, details = fal
     ? beginLaunchTransition(curtain, get().settings?.aster?.launchSoundbiteVolume) : undefined;
   if (!transition) sound.launch();
   const pending = { id: game.id, startedAt: Date.now() / 1000, detected: false };
+  forgetHomeRemoval(game.id);
   set((s) => ({
     launching: { id: game.id, phase: "starting", transition, request: pending },
     overlay: null,
@@ -1452,23 +1601,46 @@ export async function closeRunning(id: string) {
 }
 
 export function wireEvents() {
-  api.appInFront().then((v) => void (appInFront = v), () => {});
+  let frontEventReceived = false;
+  api.appInFront().then((appInFront) => { if (!frontEventReceived) set({ appInFront }); }, () => {});
   const offs = [
     // «Turn off controller» on a pad the PC cannot turn off (on a cable, or on a receiver Windows sees as wired).
     api.on("aster-pad-power-off-failed", () => toast(t("This controller cannot be turned off from the PC. Hold its main button to turn it off."), "warn")),
+    // Andrea, 21 Dec: Home + Start (or the Home combination + RT) turns the pad's mouse and keyboard on or off for
+    // the program in front, games included, until it is pressed again or that program ends. An app's Properties
+    // keep its default. The answer shows above whatever is in front, in signs: a mouse and keyboard, or the controller.
+    api.on("aster-pad-control-toggle", (payload) => {
+      const media = { overGame: true, padControl: { mouse: payload === true } };
+      const text = payload === true ? "Mouse and keyboard with the controller: on"
+        : payload === false ? "Mouse and keyboard with the controller: off" : "Aster already works with the controller";
+      notify(t(text), "info", "system", false, media);
+    }),
     api.on("game-achievement-unlocked", (payload) => {
       const event = payload as { achievementName?: unknown; gameTitle?: unknown; gameId?: unknown; eventId?: unknown; icon?: unknown; provider?: unknown; description?: unknown } | null;
       if (typeof event?.achievementName !== "string" || typeof event.gameTitle !== "string" || typeof event.provider !== "string"
         || !Object.prototype.hasOwnProperty.call(ACHIEVEMENT_PROVIDERS, event.provider)) return;
-      notify({ key: "Unlocked {name}", vars: { name: event.achievementName } }, "good", "achievements", false, {
+      // Andrea, 19 Dec: the title is the achievement's name alone, for every store; the banner already says what it is.
+      notify(event.achievementName.trim() || t("Achievement unlocked"), "good", "achievements", false, {
         // Andrea, 15 Dec: under the name goes what the achievement is for; the game only when the source gives no description.
         kind: "achievement", detail: typeof event.description === "string" && event.description.trim() ? event.description.trim().slice(0, 240) : event.gameTitle,
         gameTitle: event.gameTitle.trim(), provider: event.provider as AchievementProvider,
         gameId: typeof event.gameId === "string" && event.gameId.length <= 512 ? event.gameId : undefined,
         eventId: typeof event.eventId === "string" && /^[a-f0-9]{64}$/.test(event.eventId) ? event.eventId : undefined,
-        icon: typeof event.icon === "string" && event.icon.startsWith("https://") ? event.icon : null,
+        // A web picture, or a trophy picture Aster keeps on this PC (RPCS3); Rust sends no other file.
+        icon: typeof event.icon === "string" && (event.icon.startsWith("https://") || /^[a-z]:\\/i.test(event.icon)) ? event.icon : null,
       });
     }),
+    // Andrea, 21 Dec: a GOG game's box with only OK, hidden by its fullscreen window, was answered by Aster
+    // (gog_dialog.rs). What it said stays readable here, over the game.
+    api.on("game-message-closed", (payload) => {
+      const event = payload as { gameId?: unknown; name?: unknown; text?: unknown } | null;
+      if (typeof event?.gameId !== "string" || event.gameId.length > 512) return;
+      const name = typeof event.name === "string" && event.name.trim() ? event.name.trim() : "GOG";
+      const text = typeof event.text === "string" ? event.text.trim().slice(0, 240) : "";
+      notify({ key: "Aster pressed OK on a message from {name}", vars: { name } }, "info", "system", false,
+        { ...gameNoticeMedia({ id: event.gameId }), detail: text || name, overGame: true });
+    }),
+    api.on("notice-overlay-deferred", (payload) => showWaitingAchievement(payload)),
     api.on("game-started", (id) => {
       set((s) => ({
         running: s.running.some((r) => r.id === id)
@@ -1478,10 +1650,47 @@ export function wireEvents() {
       }));
       // Andrea, 14 Dec: no notice for an app that has just opened.
     }),
+    api.on("steam-license-error", () => toast(t("Could not verify the license"), "warn")),
+    // A Steam update downloaded with Aurelia's session waits for Steam to be free before it goes in.
+    api.on("steam-update-ready", (id) => {
+      const game = typeof id === "string" ? gameById(id) : undefined;
+      if (game) toast(t("The update for {name} is ready. It goes in as soon as Steam is free", { name: game.name }), "info", "installs", game.id);
+    }),
+    api.on("steam-dlc-ready", (id) => {
+      const game = typeof id === "string" ? gameById(id) : undefined;
+      if (game) toast(t("The DLC for {name} is downloaded. It goes in as soon as Steam is free", { name: game.name }), "info", "installs", game.id);
+    }),
+    api.on("steam-files-checked", (payload) => {
+      const result = payload as { id?: string; ok?: boolean; error?: string };
+      const game = result.id ? gameById(result.id) : undefined;
+      if (!game) return;
+      if (result.ok) toast(t("{name}: files checked", { name: game.name }), "info", "installs", game.id);
+      else toast(t("Couldn't check the files of {name}: {error}", { name: game.name, error: errorText(result.error ?? "") }), "warn", "installs", game.id);
+    }),
+    api.on("ubisoft-files-checked", (payload) => {
+      const result = payload as { id?: string; ok?: boolean; bad?: number; repaired?: number };
+      const game = result.id ? gameById(result.id) : undefined;
+      if (!game) return;
+      if (!result.ok) toast(t("{name}: some files differ. Update the game to repair them", { name: game.name }), "warn", "installs", game.id);
+      else if (result.repaired) toast(t(result.repaired === 1 ? "{name}: 1 file repaired" : "{name}: {n} files repaired", { name: game.name, n: result.repaired }), "info", "installs", game.id);
+      else toast(t("{name}: files checked", { name: game.name }), "info", "installs", game.id);
+    }),
+    api.on("ubisoft-connect-unavailable", () => {
+      // Shown once: this Windows account can't give Aster administrator rights.
+      toast(t("Ubisoft Connect can't be told about games Aster installs on this Windows account, because it has no administrator rights. Games that need Ubisoft Connect start on their own and may ask for it."), "warn", "system");
+    }),    api.on("ubisoft-sign-in-lost", () => {
+      // Sent once, only when Ubisoft refused the saved session: a slow or offline Ubisoft never gets here.
+      toast(t("Ubisoft signed Aster out. Sign in again in Settings › Accounts to install and update Ubisoft games from Aster."), "warn", "system");
+      void api.getLibrary(false).then((games) => set({ games }), () => {});
+    }),
+    api.on("xbox-sign-in-lost", () => {
+      // Sent once in a run, only when Xbox refused the saved sign-in.
+      toast(t("Your Xbox sign-in expired. Sign in again in Settings › Accounts to keep your Xbox library up to date."), "warn", "system");
+    }),
     api.on("game-launch-client", (id) => {
       set((s) => ({
         launching: s.launching && s.launching.id === id && s.launching.phase === "starting"
-          ? { ...s.launching, message: t("Check Steam to continue") } : s.launching,
+          ? { ...s.launching, message: t("Waiting for Steam…") } : s.launching,
       }));
     }),
     api.on("game-curtain-released", (id) => {
@@ -1493,7 +1702,7 @@ export function wireEvents() {
     api.on("game-window-ready", (id) => {
       set((s) => ({
         launching: s.launching && s.launching.id === id && s.launching.phase === "starting"
-          ? { id: id as string, phase: "started" } : s.launching,
+          ? { id: id as string, phase: "started", revealed: s.launching.revealed } : s.launching,
       }));
     }),
     api.on("game-stopped", async (payload) => {
@@ -1501,7 +1710,11 @@ export function wireEvents() {
       finishRunning(id);
       await refreshLibrary();
     }),
-    api.on("front-app", (payload) => void (appInFront = payload === true)),
+    api.on("aster-pad-elsewhere", (payload) => { padElsewhere = payload === true; }),
+    api.on("front-app", (payload) => {
+      frontEventReceived = true;
+      set({ appInFront: payload === true });
+    }),
     api.on("install-progress", (payload) => void installProgress(payload as InstallProgress)),
     api.on("game-uninstalled", (payload) => void gameUninstalled(payload as string)),
     api.on("cover-cache-updated", () => {
@@ -1512,7 +1725,7 @@ export function wireEvents() {
       const store = source === "epic" ? "Epic Games" : "GOG";
       if (outcome === "downloaded") toast(t("{store} saves restored for {name}", { name, store }), "good", "system", gameId);
       else if (outcome === "uploaded") toast(t("Saves for {name} uploaded to {store}", { name, store }), "good", "system", gameId);
-      else if (outcome === "conflict") toast(t("Save conflict for {name} on {store}. Both copies were kept.", { name, store }), "warn", "system", gameId);
+      // A conflict is never a toast: the player chooses the copy in SaveConflictSheet.
     }),
     api.on("linked-library-refreshed", () => {
       void refreshLibrary().catch(() => {});
@@ -1526,6 +1739,17 @@ export function wireEvents() {
         launching: s.launching?.id === id ? null : s.launching,
       }));
       toast(t("The emulator opened a dialog before the game started."), "warn");
+    }),
+    api.on("game-not-responding", (payload) => {
+      const { id, name } = payload as { id: string; name: string };
+      // The game is left running: it may still be saving. Close game in the quick menu ends it.
+      toast(name ? t("{name} isn’t responding. You can close it with Close game.", { name })
+        : t("The game isn’t responding. You can close it with Close game."), "warn", "system", id);
+    }),
+    api.on("steam-sign-in-lost", () => {
+      // Sent once, only when Steam refused the saved sign-in: a slow or offline Steam never gets here.
+      toast(t("Steam signed Aster out. Sign in again in Settings › Accounts to keep your library and playtime up to date."), "warn", "system");
+      void api.accountsStatus().then((accounts) => set({ accounts }), () => {});
     }),
     api.on("emulator-startup-released", (id) => {
       set((s) => ({ failedEmulatorIds: s.failedEmulatorIds.filter((game) => game !== id) }));
@@ -1553,14 +1777,65 @@ export async function checkAccess(game: Game) {
   return access;
 }
 
+/** A Ubisoft game Aster could install itself if the account were signed in: asks for it instead of
+ *  opening Ubisoft Connect. */
+export function askStoreAccount(game: Game) {
+  if (game.source !== "ubisoft" || game.installed || game.managedInstall || get().installs[game.id]) return false;
+  set({ accountAsk: game.id });
+  return true;
+}
+
+/** Ubisoft Connect installs it: the player chose it, or Aster's own install of this game didn't work. */
+export function installThroughClient(id: string) {
+  const game = gameById(id);
+  set({ accountAsk: null });
+  if (!game || game.installed) return;
+  toast(t("Opening {store} to install {name}", { store: sourceLabel(game), name: game.name }));
+  void startInstall(game, true, undefined, { client: true });
+}
+
+/** Epic's answers that mean Aster has no download for this game: Epic's own launcher can still install it, on a PC that has it. */
+const epicClientFallback = new Set(["epic.no_download", "epic.catalog_missing"]);
+
+/** Ubisoft's answers that end Aster's own install before it downloads anything: Ubisoft Connect can still do it. */
+const ubisoftClientFallback = new Set(["ubisoft.unavailable", "ubisoft.no_download", "ubisoft.not_owned"]);
+
+/** Signs in on Ubisoft's page, then goes on with Aster's own install. */
+export async function installWithAccount(id: string) {
+  await linkUbisoftAccount();
+  set({ games: await api.getLibrary(false) });
+  // Closed or changed while the sign-in was open: the account stays, nothing starts.
+  if (get().accountAsk !== id) return;
+  const game = gameById(id);
+  set({ accountAsk: null });
+  if (!game || game.installed) return;
+  if (get().installs[id]?.state === "paused") return startInstall(game, true);
+  set({ detailsId: id, installAsk: { id, anyway: true } });
+}
+
 /** Windows downloads any game it's asked to, and only refuses it at launch, so this asks first. */
-export async function startInstall(game: Game, anyway = false, chosen?: string[], options?: StoreInstallChoice, origin?: ActivityOrigin) {
+export async function startInstall(game: Game, anyway = false, chosen?: string[], options?: StoreInstallChoice, origin?: ActivityOrigin): Promise<void> {
+  if (isCatalog(game) && game.tags?.includes("external")) return launchSelected(game, origin);
   const previous = get().installs[game.id];
   if (previous && previous.state !== "paused") return;
-  if (!game.installed && !installStarts.has(game.id)) installStarts.set(game.id, Math.floor(Date.now() / 1000));
-  set((s) => ({ installs: { ...s.installs, [game.id]: { id: game.id, state: "pending", percent: 0, downloaded: 0, total: 0 } } }));
+  // Absence from a startup scan can mean a disconnected library. Replace
+  // an abandoned date only on a new, explicit Steam destination choice.
+  const newSteamInstall = game.source === "steam" && !previous && !!options?.location;
+  if (!game.installed && (newSteamInstall || !installStarts.has(game.id))) {
+    installStarts.set(game.id, Math.floor(Date.now() / 1000));
+  }
+  // Only an explicit install can enqueue a new loan. Keep its context on
+  // this pending row, never in the saved list or a separate game cache.
+  const loan = game.source === "steam" && !game.installed && options?.location && (game.steamFamilyCopies ?? 0) > 0;
+  set((s) => ({ installs: { ...s.installs, [game.id]: {
+    id: game.id, state: "pending", percent: 0, downloaded: 0, total: 0,
+    queuedLoanFor: loan && s.accounts?.steam.connected ? s.accounts.steam.user : undefined,
+  } } }));
   rememberInstalls();
-  if (!anyway && (await checkAccess(game)) === false) return dropInstall(game.id);
+  const pending = get().installs[game.id];
+  const denied = !anyway && (await checkAccess(game)) === false;
+  if (game.source === "steam" && get().installs[game.id] !== pending) return;
+  if (denied) return dropInstall(game.id);
   // Cancel pressed while access was being checked: the download must not start after it.
   const now = get().installs[game.id];
   if (!now || now.state === "canceling") return dropInstall(game.id);
@@ -1568,7 +1843,17 @@ export async function startInstall(game: Game, anyway = false, chosen?: string[]
     if (origin && !previous && get().installs[game.id]) rememberActivityOrigin(`install:${game.id}`, origin);
     await api.installGame(game.id, chosen, options);
   } catch (e) {
-    dropInstall(game.id);
+    if (game.source === "steam" && get().installs[game.id] !== now) return;
+    if (previous?.state === "paused" && game.managedInstall && !game.installed) {
+      // A refused resume leaves the journal in place. Never overwrite progress
+      // that the native queue has already published for another request.
+      if (get().installs[game.id] !== now) return;
+      set((s) => ({ installs: { ...s.installs, [game.id]: previous } }));
+    } else dropInstall(game.id);
+    // The saved Ubisoft session is gone: the sign-in opens here, not somewhere in Settings.
+    if (game.source === "ubisoft" && String(e instanceof Error ? e.message : e).startsWith("Sign in to Ubisoft")) {
+      return set({ accountAsk: game.id });
+    }
     const feedback = launcherInstallFeedback(game.source, e);
     if (feedback) toast(feedback, "warn", "installs", game.id);
     else toast(errorText(e), "warn", "installs", game.id);
@@ -1591,7 +1876,7 @@ function removeQueuedStoreUpdate(id: string) {
 function rememberNativeUpdate(progress: InstallProgress) {
   if (!progress.update) return;
   const source = progress.updateSource ?? gameById(progress.id)?.source;
-  if (source === "steam" || source === "epic" || source === "gog" || source === "xbox") {
+  if (source === "steam" || source === "epic" || source === "gog" || source === "ubisoft" || source === "amazon" || source === "xbox" || source === "battlenet" || source === "ea") {
     nativeStoreUpdates.set(progress.id, source);
     removeQueuedStoreUpdate(progress.id);
   }
@@ -1609,8 +1894,8 @@ function restoreInstallSnapshot(list: InstallProgress[]) {
 export function startStoreUpdate(update: StoreUpdate) {
   const { id, source, version } = update;
   const game = gameById(id);
-  if (!update.actionable || !game?.installed || game.source !== source || get().installs[id]) return;
-  if ((source === "epic" || source === "gog") && (!game.managedInstall || !version)) return;
+  if (!update.actionable || !game?.installed || game.source !== source || get().installs[id] || get().uninstalling.includes(id)) return;
+  if ((source === "epic" || source === "gog" || source === "ubisoft" || source === "amazon") && (!game.managedInstall || !version)) return;
   set((state) => ({ installs: { ...state.installs, [id]: { id, update: true,
     state: "pending", percent: 0, downloaded: 0, total: 0 } } }));
   storeUpdateQueue.push(update);
@@ -1620,30 +1905,85 @@ export function startStoreUpdate(update: StoreUpdate) {
 /** Update all, for Steam: every update goes into Steam's own queue at once, scheduled ones included
  * (Andrea, 9 Dec), and Steam works through it; each row follows its game as Steam gets to it. */
 export async function startSteamUpdates(updates: StoreUpdate[]) {
-  const ids = updates.filter(update => update.source === "steam" && update.actionable && gameById(update.id)?.installed
-    && !get().installs[update.id]).map(update => update.id);
+  const ids = Array.from(new Set(updates.filter(update => {
+    if (update.source !== "steam" || !update.actionable || get().installs[update.id] || get().uninstalling.includes(update.id)) return false;
+    const game = gameById(update.id);
+    return game?.source === "steam" && game.installed && !game.steamLicenseRevoked;
+  }).map(update => update.id)));
   if (!ids.length) return;
-  set(state => ({ installs: { ...state.installs, ...Object.fromEntries(ids.map(id => [id, { id, update: true,
-    updateSource: "steam" as const, state: "pending" as const, percent: 0, downloaded: 0, total: 0 }])) } }));
-  let taken: string[] = [];
+  const pending = Object.fromEntries(ids.map(id => [id, { id, update: true,
+    updateSource: "steam" as const, state: "pending" as const, percent: 0, downloaded: 0, total: 0 }]));
+  set(state => ({ installs: { ...state.installs, ...pending } }));
+  let taken: string[] | undefined;
   try {
     taken = await api.queueSteamUpdates(ids);
   } catch (error) {
-    toast(t("Couldn't update {name}: {error}", { name: "Steam", error: errorText(error) }), "warn", "installs");
+    if (!ids.some(id => get().installs[id] === pending[id])) return;
+    toast(t("Couldn't update {name}: {error}", { name: "Steam", error: steamUpdateError(error) }), "warn", "installs");
   }
-  const left = ids.filter(id => !taken.includes(id));
-  left.forEach(id => { if (get().installs[id]?.state === "pending") dropInstall(id); });
-  if (left.length && taken.length) toast(t("Steam didn't take {count} updates", { count: left.length }), "warn", "installs");
+  // A native event or a newer request can replace the placeholder before the reply.
+  const left = ids.filter(id => !taken?.includes(id) && get().installs[id] === pending[id]);
+  left.forEach(id => { if (get().installs[id] === pending[id]) dropInstall(id); });
+  if (left.length && taken) toast(t("Steam didn't take {count} updates", { count: left.length }), "warn", "installs");
+}
+
+/** Without Steam's own control, updates go through the account signed in inside Aster: say so, instead of
+ * a control the player has never heard of. */
+function steamUpdateError(error: unknown) {
+  return !get().accounts?.steam.connected && String(error instanceof Error ? error.message : error).includes("background update control isn't available")
+    ? t("Sign in to Steam") : errorText(error);
+}
+
+// A Steam status event can change the action before the previous request settles.
+const pendingSteamControls = new Set<string>();
+
+async function sendSteamControl(id: string, send: () => Promise<void>, failed: (error: unknown) => void) {
+  if (pendingSteamControls.has(id)) return;
+  pendingSteamControls.add(id);
+  try {
+    await send();
+  } catch (error) {
+    failed(error);
+  } finally {
+    pendingSteamControls.delete(id);
+  }
+}
+
+// Steam owns the transfer. Keep its last confirmed state until it reports the pause.
+export function pauseSteamTransfer(id: string) {
+  void sendSteamControl(id, () => api.cancelInstall(id), error => toast(errorText(error), "warn", "installs", id));
 }
 
 /** A on a download paused in Steam: Steam resumes it. */
 export function resumeSteamTransfer(id: string) {
-  void api.resumeSteamTransfer(id).catch(error =>
+  void sendSteamControl(id, () => api.resumeSteamTransfer(id), error =>
     toast(t("Couldn't resume {name}: {error}", { name: gameById(id)?.name ?? id, error: errorText(error) }), "warn", "installs", id));
 }
 
 async function runNextStoreUpdate(provider: UpdateSource) {
-  if (!installSnapshotReady || currentStoreUpdates.has(provider) || [...nativeStoreUpdates.values()].includes(provider)) return;
+  if (!installSnapshotReady) return;
+  // Managed updates and new installs share the native store queue. A second
+  // queue here would let a later install overtake an earlier update.
+  // Battle.net and the EA app keep their own queues too: every update goes to the client at once and Aster follows each one.
+  if (provider === "epic" || provider === "gog" || provider === "ubisoft" || provider === "amazon" || provider === "steam" || provider === "battlenet" || provider === "ea") {
+    const ready = storeUpdateQueue.filter(item => item.source === provider);
+    for (const { id, version } of ready) {
+      if (!removeQueuedStoreUpdate(id)) continue;
+      // A paused Steam title must not block submission to Steam's own queue.
+      const pending = provider === "steam" ? get().installs[id] : undefined;
+      const request = provider === "steam" ? api.startSteamUpdate(id)
+        : provider === "battlenet" ? startBattlenetUpdate(id) : provider === "ea" ? startEaUpdate(id)
+        : api.startManagedUpdate(id, version ?? "");
+      void request.catch(error => {
+        // A newer transfer confirmed by the native queue owns the row now.
+        if (provider === "steam" ? !pending || get().installs[id] !== pending : nativeStoreUpdates.get(id) === provider) return;
+        dropInstall(id);
+        toast(t("Couldn't update {name}: {error}", { name: gameById(id)?.name ?? id, error: provider === "steam" ? steamUpdateError(error) : errorText(error) }), "warn", "installs", id);
+      });
+    }
+    return;
+  }
+  if (currentStoreUpdates.has(provider) || [...nativeStoreUpdates.values()].includes(provider)) return;
   const index = storeUpdateQueue.findIndex(update => update.source === provider);
   if (index < 0) return;
   const [item] = storeUpdateQueue.splice(index, 1);
@@ -1651,7 +1991,6 @@ async function runNextStoreUpdate(provider: UpdateSource) {
   currentStoreUpdates.set(source, id);
   try {
     if (source === "xbox") await api.startXboxUpdate(id);
-    else if (source === "steam") await api.startSteamUpdate(id);
     else if (version) await api.startManagedUpdate(id, version);
   } catch (error) {
     dropInstall(id);
@@ -1671,7 +2010,7 @@ function finishStoreUpdate(id: string) {
 /** Cancels at once while there's nothing to lose yet, and asks once there is. */
 export function askCancel(game: Game) {
   const install = get().installs[game.id];
-  if (!install || install.state === "canceling") return;
+  if (!install || install.state === "canceling" || install.state === "done") return;
   if (launcherTracksInstall(game)) {
     if (canStopLauncherWait(game, install)) set({ cancelAsk: game.id });
     return;
@@ -1679,13 +2018,13 @@ export function askCancel(game: Game) {
   if (!game.managedInstall && (game.source === "steam" || externalInstall(game.source))) {
     return void api.cancelInstall(game.id).catch((e) => toast(errorText(e), "warn", "installs", game.id));
   }
-  if (install.downloaded < 1024 ** 2) return void cancelInstall(game);
+  if (install.downloaded < 1024 ** 2 && !(game.managedInstall && install.state === "paused")) return void cancelInstall(game);
   set({ cancelAsk: game.id });
 }
 
 export async function cancelInstall(game: Game) {
   const before = get().installs[game.id];
-  if (!before || before.state === "canceling") return;
+  if (!before || before.state === "canceling" || before.state === "done") return;
   if (removeQueuedStoreUpdate(game.id)) {
     dropInstall(game.id);
     return;
@@ -1711,21 +2050,31 @@ function dropInstall(id: string) {
   rememberInstalls();
 }
 
+/** Keep the last speed sample's timestamp when a report adds no information. */
+function sameInstall(a: State["installs"][string], b: State["installs"][string]) {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)] as (keyof typeof a)[]);
+  for (const key of keys) if (key !== "at" && a[key] !== b[key]) return false;
+  return true;
+}
+
 /** The download's speed, smoothed: Windows reports in bursts. */
 function pace(was: InstallProgress | undefined, p: InstallProgress) {
   const at = Date.now();
-  if (!was?.at || !was.downloaded) return { at, speed: was?.speed ?? 0 };
+  if (p.state !== "downloading" || was?.state !== p.state) return { at, speed: 0 };
+  if (!was.at || p.downloaded < was.downloaded || downloadComplete(p)) return { at, speed: 0 };
+  if (!p.downloaded) return { at: was.at, speed: 0 };
   const seconds = (at - was.at) / 1000;
   const got = p.downloaded - was.downloaded;
-  if (got <= 0) return { at: was.at, speed: seconds > 10 ? 0 : was.speed ?? 0 };
+  if (seconds <= 0) return { at: was.at, speed: was.speed ?? 0 };
+  if (got <= 0) return { at: was.at, speed: seconds >= 10 ? 0 : was.speed ?? 0 };
   const now = got / seconds;
   return { at, speed: was.speed ? was.speed * 0.8 + now * 0.2 : now };
 }
 
 /** A scan already under way may predate what just changed, so this one waits its turn. */
-async function rescanFresh() {
+async function rescanFresh(onLibraryReady?: () => void) {
   while (get().scanning) await new Promise((r) => setTimeout(r, 400));
-  await rescan(true);
+  await rescan(true, false, onLibraryReady);
 }
 
 // A store's own uninstall has no event that says it is done: a second press within a few seconds would open
@@ -1733,36 +2082,61 @@ async function rescanFresh() {
 const uninstallAsked = new Map<string, number>();
 export async function uninstall(game: Game) {
   const last = uninstallAsked.get(game.id) ?? 0;
-  if (Date.now() - last < 4000) return;
+  if (Date.now() - last < 4000 || get().uninstalling.includes(game.id) || get().installs[game.id]?.state === "done") return;
   uninstallAsked.set(game.id, Date.now());
+  // An EA game has its own uninstaller, which Aster runs; without one the EA app opens instead.
+  // A Ubisoft game is removed by Aster itself, whoever installed it.
+  const inStore = !game.managedInstall && ["itch", "battlenet", "gog"].includes(game.source);
+  const opening = () => toast(t("Opening {store} to uninstall {name}", { store: sourceLabel(game), name: game.name }));
+  const activity = game.source === "steam" || game.source === "ea" || game.source === "ubisoft" ? trackActivityTransfer({
+    id: `uninstall:${game.id}`, kind: "uninstall", gameId: game.id, state: "processing",
+    icon: "uninstall-games", title: game.name, secondary: t("Uninstalling…"),
+    open: () => set({ detailsId: game.id, overlay: null }),
+  }) : undefined;
   try {
-    // Steam takes it from here, with a dialog of its own.
     // Games Aster installed itself, from GOG too, are removed by Aster without opening the store.
-    if (!game.managedInstall && ["steam","itch","battlenet","gog","ea","ubisoft"].includes(game.source)) toast(t("Opening {store} to uninstall {name}", { store: sourceLabel(game), name: game.name }));
-    else set({ uninstalling: game.id });
-    await api.uninstallGame(game.id);
+    if (inStore) opening();
+    else set(s => ({ uninstalling: [...s.uninstalling, game.id] }));
+    if (await api.uninstallGame(game.id) && !inStore) {
+      set(s => ({ uninstalling: s.uninstalling.filter(id => id !== game.id) }));
+      opening();
+    }
+    // Steam resolves only after the native library check confirms removal. Use that
+    // reply once, even if the corresponding broadcast was delayed or lost.
+    if (game.source === "steam") void gameUninstalled(game.id, game);
   } catch (e) {
-    set({ uninstalling: null });
+    if (get().uninstalling.includes(game.id)) set(s => ({ uninstalling: s.uninstalling.filter(id => id !== game.id) }));
     toast(t("Couldn't uninstall {name}: {error}", { name: game.name, error: errorText(e) }), "warn", "installs", game.id);
+  } finally {
+    activity?.finish();
   }
 }
 
-async function gameUninstalled(id: string) {
-  const game = gameById(id);
+async function gameUninstalled(id: string, confirmedSteamGame?: Game) {
+  // Broadcasts carry only an ID. A late one must not remove a reinstalled copy
+  // or complete a later request. Other windows still receive the broadcast.
+  if (!confirmedSteamGame && id.startsWith("steam:") && uninstallAsked.has(id)) return;
+  const game = confirmedSteamGame ?? gameById(id);
   if (game && isGame(game)) uninstalledGames.set(id, libraryIdentity(game));
   // The open page moves to the catalog's copy, with its Install button, if the game has one.
   const copy = game && get().catalog.find((c) => gamePassGames([game], [c])[0].id === id);
   const media = game ? gameNoticeMedia(game, copy?.id ?? id) : undefined;
+  const open = get().detailsId;
   set((s) => ({
-    uninstalling: null,
+    uninstalling: s.uninstalling.filter(current => current !== id),
     games: s.games.filter((g) => g.id !== id),
+    // Andrea, 24 Dec (The Saboteur): the page he was moved to still offered «Uninstall», and he pressed it
+    // again. The catalog's copy of a game just removed is not installed, whatever the catalog last said.
+    catalog: copy?.installed ? s.catalog.map((c) => c.id === copy.id ? { ...c, installed: false } : c) : s.catalog,
     detailsId: s.detailsId === id ? copy?.id ?? null : s.detailsId,
   }));
+  if (open === id) api.log("info", `[ui] uninstalled ${id}: page open on ${open ?? "none"}, now on ${get().detailsId ?? "none"} (in the library: ${!!game}, catalog copy: ${copy?.id ?? "none"})`);
   if (game) notify(t("{name} was uninstalled", { name: game.name }), "good", "installs", false, media);
   await rescanFresh();
 }
 
 async function installProgress(p: InstallProgress) {
+  if (p.state === "done" && get().installs[p.id]?.state === "done") return;
   const game = gameById(p.id);
   if (!installSnapshotReady) installEventsBeforeSnapshot.add(p.id);
   if (["done", "canceled", "error", "untracked"].includes(p.state)) {
@@ -1778,18 +2152,53 @@ async function installProgress(p: InstallProgress) {
   const freshStart = !get().installs[p.id] && game && !game.installed && !installStarts.has(p.id);
 
   if (p.state === "error" || p.state === "canceled") {
+    const queued = get().installs[p.id];
     dropInstall(p.id);
-    if (!game) return;
+    if (!game) {
+      // Ticket::verify checks Steam's active account before looking up the
+      // game. A refresh can already have removed a returned loan by then.
+      const steam = get().accounts?.steam;
+      const revoked = "This game is no longer shared with your account";
+      if (p.state === "error" && !p.update && queued?.state === "pending" && !queued.update &&
+          queued.queuedLoanFor !== undefined && steam?.connected && steam.user === queued.queuedLoanFor &&
+          (p.errorCode === "steam.game_unavailable" || p.errorCode === "steam.license_revoked")) {
+        toast(t(revoked), "warn", "installs");
+      }
+      return;
+    }
+    // Andrea, 23 Dec: when Aster's own way doesn't work, the other program's right screen opens instead of an error.
+    if (p.state === "error" && !p.update && !game.installed && game.source === "ubisoft" && ubisoftClientFallback.has(p.errorCode ?? "")) {
+      api.log("info", `install ${game.id}: Aster's own install ended with ${p.errorCode}, Ubisoft Connect opens`);
+      return installThroughClient(game.id);
+    }
+    if (p.state === "error" && !p.update && !game.installed && game.source === "epic" && epicClientFallback.has(p.errorCode ?? "")) {
+      // Without Epic's launcher on this PC the player reads why Aster's install ended, as before.
+      void api.installGame(game.id, undefined, { client: true }).then(() => {
+        api.log("info", `install ${game.id}: Aster's own install ended with ${p.errorCode}, Epic's launcher opens`);
+        toast(t("Opening {store} to install {name}", { store: sourceLabel(game), name: game.name }));
+      }, () => toast(t("Couldn't install {name}: {error}", { name: game.name, error: errorText(p.error ?? "") }), "warn", "installs", game.id));
+      return;
+    }
     if (p.state === "error") return toast(t(game.installed ? "Couldn't update {name}: {error}" : "Couldn't install {name}: {error}",
       { name: game.name, error: errorText(p.error ?? "") }), "warn", "installs", game.id);
     return toast(t(game.installed ? "Update canceled: {name}" : "Install canceled: {name}", { name: game.name }), "info", "installs", game.id);
+  }
+  if (p.state === "paused" && p.error && game?.managedInstall && !game.installed) {
+    const before = get().installs[p.id];
+    if (before?.state !== "canceling" && !(before?.state === "paused" && before.error === p.error)) {
+      toast(t("Couldn't install {name}: {error}", { name: game.name, error: errorText(p.error) }), "warn", "installs", game.id);
+    }
   }
   if (p.state !== "done") {
     set((s) => {
       const was = s.installs[p.id];
       // Windows goes on reporting progress for a moment after being told to cancel.
       const state = was?.state === "canceling" && p.state !== "done" ? "canceling" : p.state;
-      return { installs: { ...s.installs, [p.id]: { ...p, update: p.update ?? was?.update, state, ...pace(was, p) } } };
+      const queuedLoanFor = state === "pending" && !p.update && s.accounts?.steam.connected &&
+        (!game || (!game.installed && (game.steamFamilyCopies ?? 0) > 0)) ? was?.queuedLoanFor : undefined;
+      const next = { ...p, update: p.update ?? was?.update, state, queuedLoanFor, ...pace(was, p) };
+      if (was && sameInstall(was, next)) return s;
+      return { installs: { ...s.installs, [p.id]: next } };
     });
     if (freshStart) {
       installStarts.set(p.id, Math.floor(Date.now() / 1000));
@@ -1800,8 +2209,37 @@ async function installProgress(p: InstallProgress) {
   const completed = Math.floor(Date.now() / 1000);
   const update = p.update || get().installs[p.id]?.update;
   const freshInstall = !update && (freshStart || installStarts.has(p.id));
-  dropInstall(p.id);
-  if (game && (freshInstall || update)) gameDownloadNotice(game, update ? "Update complete" : "Download complete");
+  const steam = p.id.startsWith("steam:");
+  // Keep the Steam button stable while the manifest is being rescanned.
+  const finished = steam ? { ...get().installs[p.id], ...p, state: "done" as const, percent: 100 } : undefined;
+  if (finished) {
+    installStarts.delete(p.id);
+    set((s) => ({ installs: { ...s.installs, [p.id]: finished } }));
+    rememberInstalls();
+  } else dropInstall(p.id);
+  const scanVersion = libraryScanVersion;
+  if (!steam && game && (freshInstall || update)) gameDownloadNotice(game, update ? "Update complete" : "Download complete");
+  if (finished) {
+    // A playable game should not wait for artwork and other store catalogs.
+    let recorded: Promise<void> | undefined;
+    const publish = () => {
+      if (get().installs[p.id] !== finished || scanVersion === libraryScanVersion) return;
+      const installed = get().games.find(entry => entry.id === p.id && entry.source === "steam");
+      if (!installed?.installed) return;
+      dropInstall(p.id);
+      // DLC put in through the update queue say so, not «Update complete».
+      if (freshInstall || update) gameDownloadNotice(installed, p.content === "dlc" ? "DLC installed" : update ? "Update complete" : "Download complete");
+      if (freshInstall) recorded = recordInstalled(installed, completed);
+    };
+    try {
+      await rescanFresh(publish);
+      publish();
+      await recorded;
+    } finally {
+      if (get().installs[p.id] === finished) dropInstall(p.id);
+    }
+    return;
+  }
   await rescanFresh();
   // The open page moves to the library's copy, which can play; until then it says "Installed".
   const own = game && (isCatalog(game) ? gamePassGames(get().games, [game])[0] : get().games.find(g => g.id === p.id) ?? ownCopy(game));
@@ -1814,5 +2252,62 @@ async function installProgress(p: InstallProgress) {
 export function sourceLabel(game: Game) {
   // Andrea, 11 Dec (E66): an emulated game says which console it is, not «Local games».
   if (game.emulationPlatform) return t(emulationConsoleName(game.emulationPlatform));
-  return t(SOURCE_NAME[game.source]);
+  const partner = gamePassPartner(game);
+  return partner === "riot" ? "Riot Games" : t(SOURCE_NAME[partner ?? game.source]);
+}
+
+// Andrea, 22 Dec: while a music folder is read file by file (a new folder, a refresh, the one reading after
+// an update) the activity menu shows it with its progress, as it does for the other libraries.
+if (isTauri) {
+  let reading: ReturnType<typeof trackActivityTransfer> | undefined;
+  void listen<{ phase: string; checked?: number; total?: number | null }>("aster:music-reading", ({ payload }) => {
+    if (payload.phase === "done") { reading?.finish(); reading = undefined; return; }
+    reading ??= trackActivityTransfer({ id: "cache:music-library", kind: "cache", state: "running", icon: "rescan",
+      title: t("Scanning music…"), open: () => set({ view: "music", detailsId: null }) });
+    const checked = payload.checked ?? 0;
+    if (payload.phase === "tags") reading.update({ state: "processing", secondary: undefined, progress: activityProgress(checked, payload.total, "items") });
+    else reading.update({ secondary: checked ? t("Audio files found: {n}", { n: checked }) : undefined });
+  }, { target: "main" }).catch(() => undefined);
+
+  // Andrea, 22 Dec: the artists' pictures are looked up by Aster itself, and the activity menu shows it.
+  // Libraries imported before 1.1.0 get one search for what they miss, once: the mark below is written when
+  // that search has run to its end, so closing Aster halfway only puts it off to the next start.
+  const SEARCHED = "aster.music.artistImages.1.1.0.names";
+  let pictures: ReturnType<typeof trackActivityTransfer> | undefined;
+  let most = 0;
+  let firstSearch: "no" | "asked" | "running" = "no";
+  const searched = () => { try { localStorage.setItem(SEARCHED, "1"); } catch { /* storage unavailable */ } };
+  void listen<{ left?: number }>("aster:music-artist-images", ({ payload }) => {
+    const left = payload.left ?? 0;
+    if (left <= 0) {
+      pictures?.finish();
+      pictures = undefined;
+      most = 0;
+      if (firstSearch === "running") { firstSearch = "no"; searched(); api.log("info", "music: the one search for missing artist pictures of 1.1.0 is done"); }
+      return;
+    }
+    if (firstSearch === "asked") firstSearch = "running";
+    most = Math.max(most, left);
+    pictures ??= trackActivityTransfer({ id: "cache:music-artist-images", kind: "cache", state: "running", icon: "rescan",
+      title: t("Download missing artist images"), open: () => set({ view: "music", detailsId: null }) });
+    pictures.update({ state: "processing", secondary: t("Artist portraits {checked} / {total}", { checked: most - left, total: most }),
+      progress: activityProgress(most - left, most, "items") });
+  }, { target: "main" }).catch(() => undefined);
+  window.setTimeout(() => {
+    let done = false;
+    try { done = localStorage.getItem(SEARCHED) !== null; } catch { done = true; }
+    if (done) return;
+    const prefs = get().settings?.aster;
+    const paths = [...new Set([prefs?.musicFolder, ...(prefs?.musicFolders ?? []).map((folder) => folder.path)]
+      .map((path) => path?.trim()).filter((path): path is string => !!path))];
+    if (!paths.length) { searched(); return; }
+    api.log("info", `music: the one search for missing artist pictures of 1.1.0 starts, ${paths.length} folders`);
+    firstSearch = "asked";
+    void (async () => {
+      const { musicLibrary } = await import("./asterApi");
+      for (const path of paths) await musicLibrary(path, true, undefined, true, false, true).catch(() => []);
+      // Nothing was missing: no search ran, and there is none to wait for.
+      window.setTimeout(() => { if (firstSearch === "asked") { firstSearch = "no"; searched(); } }, 5000);
+    })();
+  }, 45_000);
 }

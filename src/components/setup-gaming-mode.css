@@ -72,6 +72,10 @@
   max-inline-size: 100%;
   column-gap: var(--ui-space-6);
 }
+/* The switch above the two modes: Aster's shared row, as in Settings. Off, the modes are no choice. */
+.setup-startup-open { inline-size: min(100%, 36rem); }
+.setup-startup-cards { transition: opacity .18s ease; }
+.setup-startup-cards[data-locked] { opacity: .35; }
 .setup-two-choice .setup-startup-choice { justify-items: center; }
 .setup-two-choice .setup-startup-choice small { text-wrap: balance; }
 .setup-startup-cards,
@@ -237,7 +241,7 @@ html[data-pointer-navigation] .setup-cover-format .setup-cover-choice.setup-acti
   width: 100%;
 }
 .setup-gaming-config .setup-gaming-delay { justify-self: stretch; width: 100%; }
-.setup-gaming-config .aster-row.setup-gaming-row {
+:is(.setup-gaming-config, .setup-startup-open) .aster-row.setup-gaming-row {
   display: grid;
   grid-template-columns: 1.65rem minmax(0, 1fr) auto;
   align-items: center;

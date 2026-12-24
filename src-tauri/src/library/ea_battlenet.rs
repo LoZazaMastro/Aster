@@ -135,9 +135,35 @@ fn ea_executable(entry: &InstallEntry, root: &Path, candidates: &[String]) -> Op
     })
 }
 
+/// The uninstaller EA registered with Windows for this game, the one the EA app itself runs. It is started
+/// as an administrator, so only an entry of the whole PC that points into EA's own folder is taken.
+pub(crate) fn ea_uninstaller(id: &str) -> Option<PathBuf> {
+    if !valid_ea_id(id) { return None; }
+    let homes: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].iter().filter_map(std::env::var_os)
+        .filter_map(|root| PathBuf::from(root).join(r"Common Files\EAInstaller").canonicalize().ok()).collect();
+    installed_entries().iter().filter(|entry| entry.hive == HKEY_LOCAL_MACHINE && removes_game(&entry.command))
+        .filter(|entry| ea_entry(entry).is_some_and(|(offer, ..)| offer == id))
+        .find_map(|entry| {
+            let exe = local_path(executable(&entry.command)?)?.canonicalize().ok()?;
+            (exe.is_file() && homes.iter().any(|home| exe.starts_with(home))).then(|| PathBuf::from(super::real_path(&exe.to_string_lossy())))
+        })
+}
+
+fn removes_game(command: &str) -> bool {
+    command.split_ascii_whitespace().any(|part| part.eq_ignore_ascii_case("uninstall_game"))
+}
+
 pub(crate) fn ea_install_state(id: &str) -> ExternalInstall {
     if !valid_ea_id(id) { return ExternalInstall::Unknown; }
-    ea_install_state_from(id, &installed_entries())
+    match ea_install_state_from(id, &installed_entries()) {
+        // No uninstall entry: ask EA's own install check, kept from the last library sync.
+        ExternalInstall::Unknown => match crate::ea_offers::install_state(id) {
+            Some(true) => ExternalInstall::Complete,
+            Some(false) => ExternalInstall::Incomplete,
+            None => ExternalInstall::Unknown,
+        },
+        state => state,
+    }
 }
 
 fn ea_install_state_from(id: &str, entries: &[InstallEntry]) -> ExternalInstall {
@@ -233,11 +259,16 @@ fn deduplicate(games: impl Iterator<Item = Game>) -> Scan {
         ids.insert(game.id.to_ascii_lowercase())
             && paths.insert((game.install_dir.as_deref().unwrap_or_default().to_ascii_lowercase(), game.exe_names.clone()))
     }).collect();
-    Scan { games, asset_dirs: Vec::new() }
+    Scan { games, ..Default::default() }
 }
 
 pub fn scan_ea() -> Scan {
-    deduplicate(installed_entries().iter().filter_map(ea_game))
+    let found: Vec<Game> = installed_entries().iter().filter_map(ea_game).collect();
+    let folders: HashSet<String> = found.iter().filter_map(|game| game.install_dir.as_deref()).map(str::to_ascii_lowercase).collect();
+    // Games whose uninstall entry is gone but EA's install check still finds them.
+    let extra = crate::ea_offers::installed_games().into_iter()
+        .filter(|game| game.install_dir.as_deref().is_some_and(|dir| !folders.contains(&dir.to_ascii_lowercase())));
+    deduplicate(found.into_iter().chain(extra))
 }
 
 pub(crate) fn battle_client() -> Option<PathBuf> { battlenet(&installed_entries()) }
@@ -254,18 +285,119 @@ pub(crate) fn battle_removal(game: &Game) -> Option<super::Removal> {
         let exe = local_path(executable(&entry.command)?)?.canonicalize().ok()?;
         let official = PathBuf::from(std::env::var_os("ProgramData")?).join(r"Battle.net\Agent\Blizzard Uninstaller.exe").canonicalize().ok()?;
         if exe != official || !exe.is_file() {return None;}
-        let mut command = std::process::Command::new(exe);
-        command.arg(format!("--uid={}",game.source_id));
+        let exe = PathBuf::from(super::real_path(&exe.to_string_lossy()));
+        let arguments = format!("--uid={}", game.source_id);
         let registry = RegKey::predef(entry.hive).open_subkey_with_flags(UNINSTALL, KEY_READ | entry.view).ok()?;
-        return Some(super::Removal{marker, command, registry, key:entry.key});
+        return Some(super::Removal{marker, exe, arguments, registry, key:entry.key});
     }
     None
+}
+
+/// Titles for games the Agent records without a Windows uninstall entry (product.db carries no
+/// name). Names as Blizzard's own app shows them; any other game takes its install folder's name,
+/// which Battle.net sets to the title by default.
+fn battle_title(uid: &str) -> Option<&'static str> {
+    Some(match uid {
+        "wow" => "World of Warcraft",
+        "wow_classic" => "World of Warcraft Classic",
+        "diablo3" => "Diablo III",
+        "fenris" => "Diablo IV",
+        "osi" => "Diablo II: Resurrected",
+        "anbs" => "Diablo Immortal",
+        "s1" => "StarCraft",
+        "s2" => "StarCraft II",
+        "hs_beta" => "Hearthstone",
+        "heroes" => "Heroes of the Storm",
+        "prometheus" => "Overwatch 2",
+        "w3" => "Warcraft III: Reforged",
+        "rtro" => "Blizzard Arcade Collection",
+        "wlby" => "Crash Bandicoot 4: It's About Time",
+        "viper" => "Call of Duty: Black Ops 4",
+        "odin" => "Call of Duty: Modern Warfare",
+        "zeus" => "Call of Duty: Black Ops Cold War",
+        "fore" => "Call of Duty: Vanguard",
+        _ => return None,
+    })
+}
+
+/// Test realms and betas the Agent keeps beside the game itself. Hearthstone's real UID is `hs_beta`.
+fn battle_side_build(uid: &str) -> bool {
+    uid != "hs_beta" && ["_ptr", "_test", "_beta", "_alpha", "_qa"].iter().any(|suffix| uid.ends_with(suffix))
+}
+
+/// Helpers that sit next to Blizzard games and are never the game itself.
+fn battle_helper(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["launcher", "crash", "error", "uninstall", "setup", "agent", "helper", "repair", "report", "redist",
+        "vc_redist", "dxsetup", "battle.net", "browser", "bootstrap", "updater", "cefprocess", "handler"]
+        .iter().any(|part| name.contains(part))
+}
+
+/// The game's executable in a folder product.db names: the largest program at the top or in the
+/// folders Blizzard games keep it in (`_retail_`, `_classic_`, `x64`). Only for telling the running
+/// game apart; it is launched through Battle.net either way.
+fn battle_folder_exe(root: &Path) -> Option<PathBuf> {
+    let mut best: Option<(u64, PathBuf)> = None;
+    for folder in [root.to_path_buf(), root.join("_retail_"), root.join("_classic_"), root.join("_classic_era_"), root.join("x64")] {
+        let Ok(items) = std::fs::read_dir(&folder) else { continue };
+        for item in items.take(512).flatten() {
+            let path = item.path();
+            if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) || battle_helper(file_name(&path)) { continue; }
+            let Ok(info) = item.metadata() else { continue };
+            if !info.is_file() { continue; }
+            if best.as_ref().map_or(true, |(size, _)| info.len() > *size) { best = Some((info.len(), path)); }
+        }
+    }
+    let exe = best?.1.canonicalize().ok()?;
+    exe.starts_with(root).then_some(exe)
+}
+
+/// The product code Battle.net's `--exec=launch` takes: the UID's known code, else the Agent's own
+/// product code when that one is known, else the UID in capitals as for any other game.
+fn battle_launch_code(uid: &str, code: &str) -> String {
+    let from_uid = battle_product(uid);
+    if from_uid != uid.to_ascii_uppercase() { return from_uid; }
+    let from_code = battle_product(code);
+    if from_code != code.to_ascii_uppercase() { from_code } else { from_uid }
+}
+
+/// A game the Agent lists as installed and playable whose uninstall entry is missing, launched the
+/// same way as the others: `Battle.net.exe --exec="launch <code>"`.
+fn agent_game(record: &crate::battlenet_agent::Product, client: &Path) -> Option<Game> {
+    if !record.installed || !record.playable || battle_side_build(&record.uid) { return None; }
+    let root = record.path.as_ref()?.canonicalize().ok()?;
+    if !root.is_dir() { return None; }
+    let folder = root.file_name().and_then(|name| name.to_str()).map(game_name).filter(|name| !name.is_empty());
+    let name = battle_title(&record.uid).map(str::to_owned).or(folder)?;
+    let launch = Launch::Exe {
+        path: super::real_path(&client.to_string_lossy()),
+        args: vec![format!("--exec=launch {}", battle_launch_code(&record.uid, &record.code))],
+        cwd: client.parent().map(|dir| super::real_path(&dir.to_string_lossy())),
+    };
+    let mut game = Game::new("battlenet", &record.uid, name, launch);
+    game.install_dir = Some(super::real_path(&root.to_string_lossy()));
+    if let Some(exe) = battle_folder_exe(&root) { game.exe_names.extend(crate::model::exe_name(&exe.to_string_lossy())); }
+    Some(game)
+}
+
+/// Registry games first; then the Agent's own records for games Windows doesn't list, skipping any
+/// whose UID or folder a registry game already has.
+fn with_agent_games(found: Vec<Game>, records: &[crate::battlenet_agent::Product], client: &Path) -> Vec<Game> {
+    let ids: HashSet<String> = found.iter().map(|game| game.source_id.to_ascii_lowercase()).collect();
+    let folders: HashSet<String> = found.iter().filter_map(|game| game.install_dir.as_deref()).map(str::to_ascii_lowercase).collect();
+    let extra: Vec<Game> = records.iter()
+        .filter(|record| !ids.contains(&record.uid))
+        .filter_map(|record| agent_game(record, client))
+        .filter(|game| game.install_dir.as_deref().is_some_and(|dir| !folders.contains(&dir.to_ascii_lowercase())))
+        .collect();
+    found.into_iter().chain(extra).collect()
 }
 
 pub fn scan_battlenet() -> Scan {
     let entries = installed_entries();
     let Some(client) = battlenet(&entries) else { return Scan::default() };
-    deduplicate(entries.iter().filter_map(|entry| battle_game(entry, &client)))
+    let found: Vec<Game> = entries.iter().filter_map(|entry| battle_game(entry, &client)).collect();
+    deduplicate(with_agent_games(found, &crate::battlenet_agent::products(), &client).into_iter())
 }
 
 #[cfg(test)]
@@ -313,6 +445,53 @@ mod tests {
         assert_eq!(ea_manifest(flagged), Some(("197044".into(), vec!["Game.exe".into()])));
         assert!(ea_manifest("<game><contentIDs><contentID>path/escape</contentID></contentIDs></game>").is_none());
         assert!(ea_manifest("<!DOCTYPE game [<!ENTITY a SYSTEM 'file:///private'>]><game>&a;</game>").is_none());
+    }
+
+    #[test]
+    fn battlenet_adds_agent_games_missing_from_the_registry_once() {
+        use crate::battlenet_agent::{parse, tests::record};
+        use std::fs;
+        let base = std::env::temp_dir().join(format!("aster-bnet-agent-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let diablo = base.join("Diablo IV");
+        let crash = base.join("Crash Bandicoot 4");
+        let ptr = base.join("Overwatch Test");
+        for dir in [&diablo, &crash, &ptr] { fs::create_dir_all(dir).unwrap(); }
+        fs::write(diablo.join("Diablo IV.exe"), vec![0u8; 64]).unwrap();
+        fs::write(diablo.join("Diablo IV Launcher.exe"), vec![0u8; 128]).unwrap();
+        fs::write(diablo.join("BlizzardError.exe"), vec![0u8; 256]).unwrap();
+        let build = "a3821180eceeda683cf6c7794172f390";
+        let path = |dir: &Path| dir.to_string_lossy().replace('\\', "/");
+        let mut db = record("fenris", "fenris", &path(&diablo), (true, true, true), build, None);
+        db.extend(record("wlby", "wlby", &path(&crash), (true, true, false), build, None));
+        db.extend(record("prometheus_test", "prot", &path(&ptr), (true, true, true), build, None));
+        db.extend(record("wow", "wow", &path(&base.join("missing")), (true, true, true), build, None));
+        db.extend(record("osi", "osi", &path(&base), (false, false, false), "", Some((0.2, 100, 80))));
+        let records = parse(&db);
+        let client = Path::new(r"C:\Program Files (x86)\Battle.net\Battle.net.exe");
+        // Crash Bandicoot 4 is already in the registry: it stays once, as the registry has it.
+        let mut registered = Game::new("battlenet", "wlby", "Crash Bandicoot 4", Launch::Uri { uri: String::new() });
+        registered.install_dir = Some(super::super::real_path(&crash.canonicalize().unwrap().to_string_lossy()));
+        let games = with_agent_games(vec![registered], &records, client);
+        assert_eq!(games.iter().map(|game| game.source_id.as_str()).collect::<Vec<_>>(), ["wlby", "fenris"]);
+        let added = &games[1];
+        assert_eq!(added.name, "Diablo IV");
+        // The game itself, not the larger launcher or error reporter beside it.
+        assert_eq!(added.exe_names, ["diablo iv.exe"]);
+        let Launch::Exe { args, .. } = &added.launch else { panic!("launched through Battle.net") };
+        assert_eq!(args, &vec!["--exec=launch FENRIS".to_string()]);
+        assert_eq!(battle_launch_code("prometheus", "pro"), "Pro");
+        assert_eq!(battle_launch_code("newgame", "fen"), "Fen");
+        assert!(battle_side_build("wow_ptr") && !battle_side_build("hs_beta"));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn only_an_ea_command_that_removes_the_game_is_run() {
+        assert!(removes_game(r#""C:\Program Files (x86)\Common Files\EAInstaller\The Saboteur\Cleanup.exe" uninstall_game -autologging"#));
+        assert!(!removes_game(r#""C:\Program Files (x86)\Common Files\EAInstaller\The Saboteur\Cleanup.exe" uninstall_pdlc -autologging"#));
+        assert!(!removes_game(""));
+        assert!(ea_uninstaller("../escape").is_none());
     }
 
     #[test]

@@ -78,7 +78,7 @@ export const emulatorPresets: EmulatorPreset[] = [
     download: "https://www.retroarch.com/?page=platforms", guide: "https://docs.libretro.com/guides/download-cores/" },
   { id: "dolphin", name: "Dolphin", system: "GameCube · Wii", extensions: ["iso", "gcm", "gcz", "rvz", "wbfs", "wia", "ciso", "dol", "elf"],
     arguments: ["--batch", "--exec", "{rom}"], kind: "files", download: "https://dolphin-emu.org/download/" },
-  { id: "cemu", name: "Cemu", system: "Wii U", extensions: ["wua", "rpx"],
+  { id: "cemu", name: "Cemu", system: "Wii U", extensions: ["wua", "rpx", "wux", "wud"],
     arguments: ["-g", "{rom}"], kind: "files", download: "https://cemu.info/" },
   { id: "azahar", name: "Azahar", system: "Nintendo 3DS", extensions: ["cci", "3ds", "cxi", "3dsx", "zcci", "zcxi", "z3dsx"],
     arguments: ["{rom}"], kind: "files", download: "https://azahar-emu.org/" },
@@ -108,8 +108,10 @@ export const emulatorPresets: EmulatorPreset[] = [
     arguments: ["-batch", "-fullscreen", "--", "{rom}"], kind: "files", download: "https://github.com/stenzek/duckstation/releases" },
   { id: "flycast", name: "Flycast", system: "Dreamcast", extensions: ["chd", "gdi", "cdi", "cue"],
     arguments: ["{rom}"], kind: "files", download: "https://github.com/flyinghead/flycast/releases" },
-  { id: "xemu", name: "xemu", system: "XBOX", extensions: ["iso"],
-    arguments: ["-full-screen", "-dvd_path", "{rom}"], kind: "files", download: "https://xemu.app/docs/", guide: "https://xemu.app/docs/required-files/" },
+  // Andrea, 21 Dec: xbased plays the original Xbox in place of xemu. It needs no BIOS or hard disk image;
+  // the disc is named with -i so a path holding "=" is never read as one of its options.
+  { id: "xbased", name: "xbased", system: "XBOX", extensions: ["iso", "xiso", "chd", "cci"],
+    arguments: ["-i", "{rom}"], kind: "files", download: "https://github.com/crazyriddler/xbased/releases" },
   { id: "xenia", name: "Xenia", system: "XBOX 360", extensions: ["iso", "xex"],
     arguments: ["{rom}"], kind: "files", download: "https://xenia.jp/download/" },
   { id: "mame", name: "MAME", system: "Arcade", extensions: ["zip", "7z"],
@@ -124,12 +126,14 @@ function nativeProfile({ id, name, executable, extensions, arguments: args, kind
   return { id, name, executable, extensions, arguments: args, kind, preset: nativePreset };
 }
 
-const portablePresets = new Set(["flycast", "xemu", "ppsspp", "xenia", "pcsx2", "rpcs3", "retroarch",
-  "dolphin", "cemu", "azahar", "eden", "vita3k", "duckstation", "mednafen", "mame"]);
+const portablePresets = new Set(["flycast", "xbased", "ppsspp", "xenia", "pcsx2", "rpcs3", "retroarch",
+  "dolphin", "cemu", "azahar", "eden", "vita3k", "duckstation", "mednafen", "mame", "mgba", "mesen", "melonds"]);
 export const canInstallPortableEmulator = (preset: string | undefined) => !!preset && portablePresets.has(preset);
-export const canInstallEmulator = (preset: string | undefined) => canInstallPortableEmulator(preset) || !!preset &&
-  ["mgba", "mesen", "melonds"].includes(preset);
+export const canInstallEmulator = canInstallPortableEmulator;
 export const usePortableEmulatorDownload = () => useActivityTransfers(state => Object.keys(state.jobs).some(id => id.startsWith("emulator:")));
+
+/** Whose logo an install or update shows in the activity menu: RetroArch's for RetroArch and for its cores. */
+export const activityEmulator = (preset: string) => preset.startsWith("retroarch") ? "retroarch" : preset;
 
 type EmulatorInstallProgress = { preset: string; phase: "download" | "extract"; received: number; total: number };
 
@@ -139,7 +143,7 @@ export async function installEmulator(preset: string, portableOnly = false) {
   if (useActivityTransfers.getState().jobs[id]) throw new Error(t("An emulator installation is already in progress"));
   const name = emulatorPresets.find(item => item.id === preset)?.name ?? preset;
   const transfer = trackActivityTransfer({ id, kind: "batch", state: "queued", title: t("Install {name}", { name }),
-    icon: "emulator", open: () => {
+    icon: "emulator", emulator: activityEmulator(preset), open: () => {
       if (useStore.getState().view !== "settings") openAsterSettings("emulation");
     } });
   let remove: (() => void) | undefined;
@@ -159,7 +163,7 @@ export const discoverEmulators = (root?: string) => invoke<EmulatorDiscovery>("e
 
 export type EmulatorMaintenance = {
   preset: string;
-  method: "winget" | "official";
+  method: "winget" | "official" | "melondsds";
   status: "notInstalled" | "updateAvailable" | "upToDate" | "versionUnknown" | "updated" | "restartRequired" | "manualUpdate";
   installedVersion?: string;
   latestVersion?: string;
@@ -168,8 +172,8 @@ export type EmulatorMaintenance = {
 
 export const checkEmulatorUpdate = (preset: string, executable?: string) =>
   invoke<EmulatorMaintenance>("emulator_check_update", { preset, executable });
-export const updateEmulator = (preset: string, executable?: string) =>
-  invoke<EmulatorMaintenance>("emulator_update", { preset, executable });
+export const updateEmulator = (preset: string, executable?: string, coreVersion?: string) =>
+  invoke<EmulatorMaintenance>("emulator_update", { preset, executable, coreVersion });
 
 export type EmulatorBiosContext = { platform?: string; core?: string; sourceFolder?: string; arguments?: readonly string[] };
 export type EmulatorBiosNeed = "none" | "optional" | "conditional" | "required";
@@ -194,7 +198,6 @@ export type EmulatorBiosStatus = {
   firmwareViaEmulator: boolean;
   appliesDirectory: boolean;
   importState?: "alreadyPresent" | "copied" | "pendingEmulator" | null;
-  sourceUse?: "copiedAndActive" | "originalInUse";
   configurationApplied?: boolean;
 };
 
@@ -212,8 +215,7 @@ export type BiosFolderEmulator = {
   found: string[];
   missing: string[];
   requiredMissing: boolean;
-  downloadFile?: string | null;
-  downloadState?: "downloading" | "failed" | "waiting" | null;
+  downloads?: Record<string, "downloading" | "failed" | "waiting">;
 };
 export type BiosFolderReport = { folder: string; emulators: BiosFolderEmulator[] };
 export const biosFolderLocation = () => invoke<string>("bios_folder_location");
@@ -284,6 +286,7 @@ export type GameImprovements = {
   gecko: GameImprovement[];
   addGecko: boolean;
   patches: GameImprovement[];
+  patchPreview?: string[];
   edenStatus?: "needsLaunch" | "catalogUnavailable";
 };
 export const gameImprovements = (id: string) => inApp()
@@ -294,7 +297,7 @@ export const saveGameImprovement = (id: string, key: string, enabled: boolean) =
 export const addGameGeckoCode = (id: string, name: string, code: string) =>
   invoke<void>("emulation_add_gecko", { id, name, code });
 export const gameHasImprovements = (choices?: GameImprovements) =>
-  !!choices && (choices.gecko.length > 0 || choices.patches.length > 0 || !!choices.edenStatus);
+  !!choices && (choices.gecko.length > 0 || choices.patches.length > 0 || !!choices.patchPreview?.length || !!choices.edenStatus);
 /** Sample packs for the browser preview (npm run dev), so the texture screens can be seen without the app. */
 const SAMPLE_TEXTURE_LIBRARY: LibraryTexturePack[] = [
   { id: "sample-spiderman-2", name: "Spider-Man 2", state: "installed", serial: "SLES-52373", size: 1_610_612_736, active: true, packName: "Spider-Man 2 HD Textures", choices: 2 },
@@ -311,10 +314,7 @@ const inApp = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in wi
 export const emulationTextureLibrary = () => inApp() ? invoke<LibraryTexturePack[]>("emulation_texture_library")
   : Promise.resolve(SAMPLE_TEXTURE_LIBRARY);
 export const removeTexturePack = (id: string) => invoke<TexturePack>("emulation_texture_remove", { id });
-/** Request 137: the newest Widescreen Patches from PCSX2's authors, put in every PCSX2 folder the player has. */
-export type WidescreenPatchesReport = { folders: number; updated: number; bytes: number };
-export const downloadWidescreenPatches = () => inApp() ? invoke<WidescreenPatchesReport>("widescreen_patches_download")
-  : new Promise<WidescreenPatchesReport>((resolve) => setTimeout(() => resolve({ folders: 1, updated: 1, bytes: 2_184_203 }), 1200));
+
 /** Asked again for a pack already in place, Aster only turns the emulator's own switch on. */
 export const loadTexturePack = (id: string) => invoke<TexturePack>("emulation_texture_install", { id });
 /** Andrea, 14 Dec: «chiudo il programma e poi lo riapro, non ricomincia il download da dove l'avevo lasciato».

@@ -148,7 +148,13 @@ pub struct Game {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emulation_platform: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emulation_profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emulation_association_id: Option<u64>,
+    /// The console of the associated record, when the player picked one of another console than the
+    /// game's own (a port of an older game). Details and artwork are looked up there; the launch is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emulation_association_platform: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emulator_achievements: Option<crate::emulator_achievements::Provider>,
     #[serde(default)]
@@ -161,6 +167,12 @@ pub struct Game {
     pub exe_names: Vec<String>,
     /// Steam app id for store metadata: the game's own on Steam, a name match elsewhere.
     pub steam_app_id: Option<u32>,
+    #[serde(default)]
+    pub steam_family_copies: u8,
+    #[serde(default)]
+    pub steam_family_pool_size: u8,
+    #[serde(default)]
+    pub steam_license_revoked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_edition_id: Option<u32>,
     /// The selected catalog entry of a local game, populated on library snapshots.
@@ -212,6 +224,12 @@ pub struct Game {
     /// (the store pages in cache.json, a corrected association), for sorting the Library by year.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
+    /// «Sort as», as in Steam's game properties: the name alphabetical order uses in place of the title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_as: Option<String>,
+    /// The player's own short note («Tag» in the properties), shown over the cover when it is selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_tag: Option<String>,
 }
 
 fn installed_default() -> bool {
@@ -228,6 +246,11 @@ impl Game {
         self.catalog_title.as_deref().unwrap_or(&self.name)
     }
 
+    /// The console whose catalogs hold this emulated game's pictures: its record's, else its own.
+    pub fn artwork_console(&self) -> Option<&str> {
+        self.emulation_association_platform.as_deref().or(self.emulation_platform.as_deref())
+    }
+
     pub fn new(source: &str, source_id: impl Into<String>, name: impl Into<String>, launch: Launch) -> Self {
         let source_id = source_id.into();
         Game {
@@ -239,12 +262,17 @@ impl Game {
             launch,
             emulated_title_path: None,
             emulation_platform: None,
+            emulation_profile_id: None,
             emulation_association_id: None,
+            emulation_association_platform: None,
             emulator_achievements: None,
             art: Art::default(),
             custom_cover: false,
             exe_names: Vec::new(),
             steam_app_id: None,
+            steam_family_copies: 0,
+            steam_family_pool_size: 0,
+            steam_license_revoked: false,
             catalog_edition_id: None,
             catalog_identity: None,
             catalog_title: None,
@@ -266,6 +294,8 @@ impl Game {
             color: None,
             site: None,
             release_date: None,
+            sort_as: None,
+            user_tag: None,
         }
     }
 }

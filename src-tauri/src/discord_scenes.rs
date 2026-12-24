@@ -148,19 +148,22 @@ async fn get(dir: PathBuf, title: &str, state: &crate::AppState) -> Option<Vec<u
     // Never queue a local hit behind another friend's network request.
     use super::SceneProvider::*;
     let _slot = DOWNLOAD.acquire().await.ok()?;
-    for provider in [Grid, Steam, Xbox] {
+    for (provider, name) in [(Grid, "SteamGridDB"), (Steam, "Steam"), (Xbox, "Xbox")] {
         let urls = super::activity_sources(state, title, provider).await;
         // A listing may succeed while its CDN fails or serves unusable art.
         // Leave time in the overall budget for the next provider.
-        if let Ok(Some(image)) = tokio::time::timeout(
-            Duration::from_secs(if matches!(provider, Steam) { 5 } else { 3 }),
-            fetch_scene(urls),
-        ).await {
+        let listed = urls.len();
+        if let Ok(Some(image)) = tokio::time::timeout(Duration::from_secs(8), fetch_scene(urls)).await {
+            // The log says which source answered, never the friend or the game.
+            crate::log::info(&format!("friend scene: {name} image kept, {} KB", image.len() / 1024));
             return tokio::task::spawn_blocking(move || {
-                let _ = save(&dir, &path, &image);
+                if let Err(reason) = save(&dir, &path, &image) {
+                    crate::log::warn(&format!("friend scene: not saved ({reason})"));
+                }
                 image
             }).await.ok();
         }
+        crate::log::info(&format!("friend scene: {name} gave {listed} addresses, none usable"));
     }
     None
 }
@@ -171,7 +174,7 @@ async fn fetch_scene(urls: Vec<String>) -> Option<Vec<u8>> {
             continue;
         };
         let Ok(Ok(bytes)) =
-            tokio::time::timeout(Duration::from_secs(2), curtain_background::download(url)).await
+            tokio::time::timeout(Duration::from_secs(5), curtain_background::download(url)).await
         else {
             continue;
         };
@@ -185,7 +188,8 @@ async fn fetch_scene(urls: Vec<String>) -> Option<Vec<u8>> {
 
 pub(super) async fn lookup(title: &str, state: &crate::AppState) -> Vec<String> {
     let dir = crate::paths::get().cache().join("discord-scenes");
-    let request = tokio::time::timeout(Duration::from_secs(10), get(dir, title, state)).await;
+    // Nothing waits on this: the card shows the friend at once and the picture when it arrives.
+    let request = tokio::time::timeout(Duration::from_secs(30), get(dir, title, state)).await;
     request
         .ok()
         .flatten()

@@ -3,7 +3,7 @@
 //! the session. It never names a process it did not start, writes no registry value and starts no
 //! Explorer: opening the desktop stays in `shell_mode.rs`, handed in as `Desktop`.
 //!
-//! Contract with the child (Codex's side): `--shell-ready-handle=<hex>` names the write end of an
+//! Contract with the child process: `--shell-ready-handle=<hex>` names the write end of an
 //! anonymous pipe made here, the only handle the child inherits; it writes `P`, `W`, `U`.
 
 use super::guard::{Child, Signals};

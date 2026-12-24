@@ -17,8 +17,19 @@ const CACHE = "aster-setup-music";
 const SONG_LEVEL = .343 * .60;
 
 /** While Aster's headphones play, Aster's own background music steps aside (InterfaceMusic). */
-const useLeak = create(() => ({ playing: false }));
+const useLeak = create(() => ({ playing: false, paused: false, resting: false, step: false }));
+/** Andrea, 22 Dec: with the song paused, Aster's own background music takes its place, and leaves again when the song resumes. */
 export const useHeadphoneLeakPlaying = () => useLeak((state) => state.playing);
+/** Issue #22 («is there a way to stop the music?») and Andrea, 22 Dec: R3 stops the song and plays it again. */
+export const useHeadphoneSongPaused = () => useLeak((state) => state.paused);
+export const toggleHeadphoneSong = () => {
+  useLeak.setState((state) => ({ paused: !state.paused }));
+  void api.log("info", "Setup music: " + (useLeak.getState().paused ? "paused by the player" : "resumed by the player"));
+};
+/** The song is not heard: paused, or resting while Aster reads a music library. */
+export const useHeadphoneSongSilent = () => useLeak((state) => state.paused || state.resting);
+export const restHeadphoneSong = (resting: boolean) => useLeak.setState({ resting });
+export const headphoneStep = (step: boolean) => useLeak.setState(step ? { step } : { step, resting: false });
 /** The background music fades out and back in over this time around the headphones. */
 export const HEADPHONE_DUCK_MS = 700;
 

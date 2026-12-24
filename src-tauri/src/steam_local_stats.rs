@@ -125,6 +125,7 @@ fn unlocked(root: &Node) -> HashMap<Slot, i64> {
 
 pub struct Described {
     pub slot: Slot,
+    pub internal_name: Option<String>,
     pub name: String,
     pub description: String,
     pub icon: Option<String>,
@@ -139,7 +140,8 @@ fn localized<'a>(node: Option<&'a Node>, language: &str) -> Option<&'a str> {
 
 fn described(schema: &Node, appid: u32, slot: &Slot, language: &str) -> Option<Described> {
     let stats = schema.items().first().map(|(_, node)| node)?.get("stats")?;
-    let display = stats.get(&slot.0)?.get("bits")?.get(&slot.1)?.get("display")?;
+    let bit = stats.get(&slot.0)?.get("bits")?.get(&slot.1)?;
+    let display = bit.get("display")?;
     let name = localized(display.get("name"), language)?.trim().to_owned();
     if name.is_empty() { return None; }
     let icon = display.get("icon").and_then(Node::text).map(str::trim)
@@ -147,10 +149,58 @@ fn described(schema: &Node, appid: u32, slot: &Slot, language: &str) -> Option<D
         .map(|file| format!("https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/{appid}/{file}"));
     Some(Described {
         slot: slot.clone(),
+        internal_name: bit.get("name").and_then(Node::text).filter(|s| !s.is_empty()).map(str::to_owned),
         name,
         description: localized(display.get("desc"), language).unwrap_or_default().trim().to_owned(),
         icon,
     })
+}
+
+fn icon_file(appid: u32, display: &Node, key: &str) -> Option<String> {
+    display.get(key).and_then(Node::text).map(str::trim)
+        .filter(|file| !file.is_empty() && file.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'_'))
+        .map(|file| format!("https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/{appid}/{file}"))
+}
+
+/// A game's whole list as the Steam client keeps it on this PC: the definitions from its schema
+/// file, the unlocks from the player's stats file. English, as the web read is. None unless both
+/// files are there and readable; a game never played on this PC has no stats file.
+pub(crate) fn local_list(appid: u32, account: u64) -> Option<Vec<crate::model::Achievement>> {
+    let dir = crate::library::steam::steam_root()?.join("appcache").join("stats");
+    let schema = read(&dir.join(format!("UserGameStatsSchema_{appid}.bin")))?;
+    let stats = read(&dir.join(format!("UserGameStats_{}_{appid}.bin", Watch::account_number(account))))?;
+    stats.get("cache")?;
+    Some(listed(&schema, &stats, appid)).filter(|list| !list.is_empty())
+}
+
+fn listed(schema: &Node, stats: &Node, appid: u32) -> Vec<crate::model::Achievement> {
+    let earned = unlocked(stats);
+    let mut list = Vec::new();
+    let Some(defined) = schema.items().first().and_then(|(_, node)| node.get("stats")) else { return list };
+    for (stat, node) in defined.items() {
+        let Some(bits) = node.get("bits") else { continue };
+        for (bit, entry) in bits.items() {
+            let Some(display) = entry.get("display") else { continue };
+            let Some(name) = localized(display.get("name"), "english").map(str::trim).filter(|name| !name.is_empty()) else { continue };
+            let at = earned.get(&(stat.clone(), bit.clone())).copied();
+            let icon = if at.is_some() { icon_file(appid, display, "icon") }
+                else { icon_file(appid, display, "icon_gray").or_else(|| icon_file(appid, display, "icon")) };
+            list.push(crate::model::Achievement {
+                provider_id: entry.get("name").and_then(Node::text).filter(|id| !id.is_empty()).map(str::to_owned),
+                name: name.to_owned(),
+                description: localized(display.get("desc"), "english").unwrap_or_default().trim().to_owned(),
+                icon,
+                unlocked: at.is_some(),
+                unlocked_at: at,
+                rarity: None,
+                gamerscore: None,
+                progress: None,
+                secret: at.is_none() && display.get("hidden").and_then(Node::number).unwrap_or(0) != 0,
+            });
+        }
+    }
+    list.sort_by_key(|item| !item.unlocked);
+    list
 }
 
 /// Steam's own name for an interface language of Aster.
@@ -192,6 +242,19 @@ impl Identity {
     }
 }
 
+/// The active player may differ from both the library owner and the last login on disk.
+/// A zero value means signed out. Only an unavailable registry entry allows a file fallback.
+pub(crate) fn active_user() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam\ActiveProcess")
+            .ok()?.get_value("ActiveUser").ok()
+    }
+    #[cfg(not(windows))]
+    { None }
+}
+
 /// Re-resolve Steam's identity when its login file or the detected play session changes.
 pub(crate) struct LoginCache {
     path: PathBuf,
@@ -225,15 +288,18 @@ pub struct Watch {
     pending: HashMap<Slot, i64>,
     schema_ready: bool,
     announced: HashMap<u64, HashSet<Slot>>,
+    // A changed timestamp alone is not a new unlock while the slot remains present.
+    history: HashMap<u64, HashSet<Slot>>,
 }
 
 impl Watch {
-    /// `None` when Steam's cache folder is missing: the caller keeps asking the web instead.
+    /// Steam may create its cache only after the first game is running.
     pub fn start(dir: PathBuf, appid: u32, account: Option<u64>) -> Option<Self> {
-        if !dir.is_dir() { return None; }
+        if appid == 0 || dir.is_file() { return None; }
         Some(Self {
             dir, appid, account: account.map(Self::account_number), stamp: Vec::new(),
             pending: HashMap::new(), announced: HashMap::new(), schema_ready: false,
+            history: HashMap::new(),
         })
     }
 
@@ -307,10 +373,20 @@ impl Watch {
             // Steam replaces this file while running. A sharing violation or a partial
             // write is not a new baseline, even if size and mtime do not change again.
             let Some(snapshot) = self.snapshot(&stamp) else { return Vec::new(); };
+            // A complete replacement revokes pending entries absent from the new snapshot.
+            self.pending.clear();
+            // A temporarily missing file is not evidence that an achievement was reset.
+            let history = self.history.entry(account).or_default();
+            if !stamp.is_empty() { history.retain(|slot| snapshot.contains_key(slot)); }
+            // Keep the existing allowance for corrected clocks near the session start.
+            const CLOCK_SKEW_SECONDS: i64 = 120;
             for (slot, time) in snapshot {
-                if time < started_at {
-                    self.pending.remove(&slot);
-                } else if !self.announced.get(&account).is_some_and(|known| known.contains(&slot)) {
+                if time < started_at.saturating_sub(CLOCK_SKEW_SECONDS) {
+                    history.insert(slot);
+                    continue;
+                }
+                if history.contains(&slot) { continue; }
+                if time >= started_at && !self.announced.get(&account).is_some_and(|known| known.contains(&slot)) {
                     self.pending.insert(slot, time);
                 }
             }
@@ -388,6 +464,21 @@ mod tests {
         }
         bytes.extend([8, 8, 8, 8]);
         bytes
+    }
+
+    #[test]
+    fn the_local_files_give_the_whole_list_with_the_unlocked_first() {
+        let schema = parse(&schema_with_bits(&["22", "23"])).unwrap();
+        let times = Node::Map(vec![("23".into(), Node::Number(1_700_000_000))]);
+        let stats = Node::Map(vec![("cache".into(), Node::Map(vec![
+            ("1".into(), Node::Map(vec![("AchievementTimes".into(), times)])),
+        ]))]);
+        let list = listed(&schema, &stats, 2698940);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].provider_id.as_deref(), list[0].unlocked, list[0].unlocked_at), (Some("Ach_23"), true, Some(1_700_000_000)));
+        assert_eq!((list[1].provider_id.as_deref(), list[1].unlocked), (Some("Ach_22"), false));
+        assert_eq!(list[0].name, "The Big League");
+        assert!(list[1].icon.as_deref().is_some_and(|icon| icon.ends_with("/2698940/42cf0626.jpg")));
     }
 
     #[test]
@@ -531,6 +622,70 @@ mod tests {
         assert!(watch.changed_at("english", start, start + 4).is_empty());
         assert_eq!(times(watch.changed_at("english", start, start + 5)), [start + 5]);
         assert!(watch.changed_at("english", start, start + 6).is_empty());
+    }
+
+    #[test]
+    fn late_schema_cannot_announce_a_slot_missing_from_replaced_stats() {
+        let scratch = Scratch::new("replaced-pending");
+        let start = 0x69556b00;
+        scratch.stats(7, 1, &[("22", start as u32)]);
+        let mut watch = scratch.watch(7);
+        assert!(watch.changed_at("english", start, start + 1).is_empty());
+        scratch.stats(7, 2, &[("23", start as u32 + 2)]);
+        scratch.schema();
+        let fresh = watch.changed_at("english", start, start + 3);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].0.internal_name.as_deref(), Some("Ach_23"));
+    }
+
+    #[test]
+    fn old_slots_stay_quiet_across_rewrites_but_other_unlocks_arrive() {
+        let scratch = Scratch::new("synced-again");
+        scratch.schema();
+        let start = 0x69556b00;
+        let mut watch = scratch.watch(7);
+        scratch.stats(7, 1, &[("22", start as u32 - 86_400)]);
+        assert!(watch.changed_at("english", start, start + 1).is_empty());
+        scratch.stats(7, 2, &[("22", start as u32 + 5)]);
+        assert!(watch.changed_at("english", start, start + 6).is_empty());
+        scratch.stats(7, 3, &[("22", start as u32 + 5), ("23", start as u32 + 9)]);
+        assert_eq!(times(watch.changed_at("english", start, start + 10)), [start + 9]);
+    }
+
+    #[test]
+    fn reconnect_history_is_scoped_to_the_active_account() {
+        let scratch = Scratch::new("synced-account");
+        scratch.schema();
+        let start = 0x69556b00;
+        let mut watch = scratch.watch(7);
+        scratch.stats(7, 1, &[("22", start as u32 - 86_400)]);
+        assert!(watch.changed_at("english", start, start + 1).is_empty());
+        watch.set_account(None);
+        scratch.stats(7, 2, &[("22", start as u32 + 2)]);
+        assert!(watch.changed_at("english", start, start + 2).is_empty());
+        watch.set_account(Some(8));
+        scratch.stats(8, 1, &[("22", start as u32 + 3)]);
+        assert_eq!(times(watch.changed_at("english", start, start + 3)), [start + 3]);
+        watch.set_account(Some(76_561_197_960_265_735));
+        assert!(watch.changed_at("english", start, start + 4).is_empty());
+    }
+
+    #[test]
+    fn temporary_loss_of_stats_is_not_an_achievement_reset() {
+        let scratch = Scratch::new("synced-renamed");
+        scratch.schema();
+        let start = 0x69556b00;
+        let mut watch = scratch.watch(7);
+        scratch.stats(7, 1, &[("22", start as u32 - 86_400)]);
+        assert!(watch.changed_at("english", start, start + 1).is_empty());
+        std::fs::remove_file(scratch.0.join("UserGameStats_7_2698940.bin")).unwrap();
+        assert!(watch.changed_at("english", start, start + 2).is_empty());
+        scratch.stats(7, 2, &[("22", start as u32 + 3)]);
+        assert!(watch.changed_at("english", start, start + 4).is_empty());
+        scratch.stats(7, 3, &[]);
+        assert!(watch.changed_at("english", start, start + 5).is_empty());
+        scratch.stats(7, 4, &[("22", start as u32 + 6)]);
+        assert_eq!(times(watch.changed_at("english", start, start + 6)), [start + 6]);
     }
 
     #[test]

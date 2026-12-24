@@ -2,6 +2,8 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use crate::emulator_portable::melonds_core;
+use crate::store::AppState;
 
 #[derive(Clone, Copy)]
 struct Preset {
@@ -19,13 +21,13 @@ fn preset(id: &str) -> Option<Preset> {
         "rpcs3" => ("https://rpcs3.net/download", None, None),
         "ppsspp" => ("https://www.ppsspp.org/download/", Some("PPSSPPTeam.PPSSPP"), Some("hrydgard/ppsspp")),
         "mgba" => ("https://mgba.io/downloads.html", Some("JeffreyPfau.mGBA"), Some("mgba-emu/mgba")),
-        "mesen" => ("https://www.mesen.ca/", Some("SourMesen.Mesen2"), Some("SourMesen/Mesen2")),
+        "mesen" => ("https://www.mesen.ca/", Some("SourMesen.Mesen2"), Some("nesdev-org/MesenCE")),
         "snes9x" => ("https://github.com/snes9xgit/snes9x/releases", None, Some("snes9xgit/snes9x")),
         "mupen64plus" => ("https://github.com/mupen64plus/mupen64plus-core/releases", None, Some("mupen64plus/mupen64plus-core")),
         "melonds" => ("https://github.com/melonDS-emu/melonDS/releases", Some("melonDS.melonDS"), Some("melonDS-emu/melonDS")),
         "duckstation" => ("https://github.com/stenzek/duckstation/releases", Some("Stenzek.DuckStation"), Some("stenzek/duckstation")),
         "flycast" => ("https://github.com/flyinghead/flycast/releases", None, Some("flyinghead/flycast")),
-        "xemu" => ("https://xemu.app/docs/download/", Some("xemu-project.xemu"), Some("xemu-project/xemu")),
+        "xbased" => ("https://github.com/crazyriddler/xbased/releases", None, Some("crazyriddler/xbased")),
         // The WinGet entry predates the current master and Canary downloads.
         "xenia" => ("https://xenia.jp/download/", None, Some("xenia-project/release-builds-windows")),
         "mame" => ("https://www.mamedev.org/release.html", Some("MAMEdev.MAME"), Some("mamedev/mame")),
@@ -128,7 +130,6 @@ fn expected_binary(package: &str, target: &Path) -> bool {
         "SourMesen.Mesen2" => &["Mesen.exe"],
         "melonDS.melonDS" => &["melonDS.exe"],
         "Stenzek.DuckStation" => &["duckstation-qt-x64-ReleaseLTCG.exe", "duckstation-qt-ARM64-ReleaseLTCG.exe"],
-        "xemu-project.xemu" => &["xemu.exe"],
         "MAMEdev.MAME" => &["mame.exe"],
         _ => return false,
     };
@@ -242,12 +243,24 @@ async fn official_released(repo: Option<&str>) -> Option<String> {
 static UPGRADING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tauri::command]
-pub async fn emulator_check_update(preset: String, executable: Option<String>) -> Result<Status, String> {
+pub async fn emulator_check_update(state: tauri::State<'_, AppState>, preset: String, executable: Option<String>) -> Result<Status, String> {
     let info = self::preset(&preset).ok_or("Unknown emulator")?;
     let mut result = Status {
         preset, method: "official", status: "notInstalled", installed_version: None,
         latest_version: None, official_url: info.url,
     };
+    if result.preset == "retroarch" {
+        if let Some(raw) = executable.as_deref().map(PathBuf::from) {
+            let configured = crate::emulators::has_bundled_melonds(&state.user.lock().unwrap().settings, &raw);
+            if configured && tauri::async_runtime::spawn_blocking(move || melonds_core::available(&raw)).await.unwrap_or(false) {
+                result.method = "melondsds";
+                result.status = "updateAvailable";
+                result.installed_version = Some("1.2.0".into());
+                result.latest_version = Some("1.4.0".into());
+                return Ok(result);
+            }
+        }
+    }
     let Some(executable) = executable_path(executable.as_deref()) else { return Ok(result); };
     #[cfg(windows)]
     {
@@ -275,9 +288,21 @@ pub async fn emulator_check_update(preset: String, executable: Option<String>) -
 }
 
 #[tauri::command]
-pub async fn emulator_update(preset: String, executable: Option<String>) -> Result<Status, String> {
+pub async fn emulator_update(state: tauri::State<'_, AppState>, preset: String, executable: Option<String>,
+    core_version: Option<String>) -> Result<Status, String> {
     let _guard = UPGRADING.try_lock().map_err(|_| "An emulator update is already running")?;
-    let mut current = emulator_check_update(preset.clone(), executable.clone()).await?;
+    let mut current = emulator_check_update(state.clone(), preset.clone(), executable.clone()).await?;
+    if current.method == "melondsds" || core_version.is_some() {
+        // A stale confirmation must never start a package manager or switch targets.
+        if current.method != "melondsds" || current.status != "updateAvailable"
+            || core_version.is_none() || core_version != current.latest_version {
+            return Err("Emulator installation changed. Check for updates again".into());
+        }
+        melonds_core::install(PathBuf::from(executable.ok_or("Emulator installation not found")?)).await?;
+        current.status = "updated";
+        current.installed_version = current.latest_version.clone();
+        return Ok(current);
+    }
     if current.method != "winget" {
         if current.status != "upToDate" { current.status = "manualUpdate"; }
         return Ok(current);
@@ -306,7 +331,7 @@ pub async fn emulator_update(preset: String, executable: Option<String>) -> Resu
             _ => return Err("Could not update the emulator".into()),
         };
         if current.status == "updated" {
-            let refreshed = emulator_check_update(preset, executable).await?;
+            let refreshed = emulator_check_update(state, preset, executable).await?;
             current.installed_version = refreshed.installed_version;
             current.latest_version = refreshed.latest_version;
         }
@@ -337,13 +362,13 @@ mod tests {
         let fixture = std::env::temp_dir().join(format!("aster-emu-update-{}", std::process::id()));
         let portable = fixture.join("separate-portable");
         std::fs::create_dir_all(&portable).unwrap();
-        let selected = fixture.join("xemu.exe");
-        let other = portable.join("xemu.exe");
+        let selected = fixture.join("melonDS.exe");
+        let other = portable.join("melonDS.exe");
         std::fs::write(&selected, []).unwrap();
         std::fs::write(&other, []).unwrap();
         let target = selected.canonicalize().unwrap();
         let wrong_target = other.canonicalize().unwrap();
-        assert!(expected_binary("xemu-project.xemu", &target));
+        assert!(expected_binary("melonDS.melonDS", &target));
         assert!(!expected_binary("Stenzek.DuckStation", &target));
         assert!(registered_executable_matches(&target, fixture.to_str(), None));
         assert!(!registered_executable_matches(&wrong_target, fixture.to_str(), None));

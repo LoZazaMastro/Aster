@@ -1,5 +1,5 @@
 //! Game improvements backed by the emulator's own game configuration.
-//! Both available codes and their compatibility are derived locally, and raw codes stay in Rust.
+//! Match local settings and catalog entries by game identity. Raw codes stay in Rust.
 
 use super::{
     emulator_ini, managed_binary_running, ppsspp, read_improvement_subject, Emulator, Subject, Target,
@@ -20,13 +20,27 @@ use crate::emulators::eden_game_improvements;
 #[path = "duckstation_game_improvements.rs"]
 mod duckstation_game;
 
+#[path = "pinned_patch_catalog.rs"]
+mod pinned;
+#[path = "sony_patch_catalog.rs"]
+mod sony_catalog;
+#[path = "vita3k_game_improvements.rs"]
+mod vita_game;
 #[path = "ppsspp_game_improvements.rs"]
 mod ppsspp_game;
 #[path = "azahar_game_improvements.rs"]
 mod azahar_game;
+#[path = "nintendo_codes.rs"]
+mod nintendo_codes;
+#[path = "retro_cheats.rs"]
+pub(crate) mod retro_cheats;
+#[path = "cemu_graphics.rs"]
+pub(super) mod cemu_graphics;
 
 #[path = "flycast_game_improvements.rs"]
 pub(crate) mod flycast_game;
+#[path = "xbased_game_improvements.rs"]
+pub(crate) mod xbased_game;
 
 const READ: &str = "The game's improvements could not be read";
 const WRITE: &str = "The game's improvements could not be saved";
@@ -68,6 +82,8 @@ pub(crate) struct Improvements {
     gecko: Vec<Improvement>,
     add_gecko: bool,
     patches: Vec<Improvement>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    patch_preview: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     eden_status: Option<eden_game_improvements::EdenImprovementStatus>,
 }
@@ -326,6 +342,12 @@ impl Dolphin {
         Ok((codes, user))
     }
 
+    fn catalogue(&self, local: &[GeckoCode]) -> Vec<GeckoCode> {
+        nintendo_codes::cached(nintendo_codes::dolphin_url(&self.id))
+            .map(|body| nintendo_codes::wiird(&self.id, &body, local))
+            .unwrap_or_default()
+    }
+
     fn master_enabled(&self, user: &[String]) -> bool {
         user.iter()
             .rev()
@@ -357,6 +379,7 @@ impl Dolphin {
 
     fn rows(&self) -> Result<Vec<Improvement>, String> {
         let (codes, user) = self.loaded(None)?;
+        let remote = self.catalogue(&codes);
         let master_enabled = self.master_enabled(&user);
         let matches = name_counts(&codes);
         let approved = self.approval();
@@ -364,6 +387,7 @@ impl Dolphin {
         Ok(codes
             .iter()
             .filter(|code| usable(code) && matches.get(&code.name) == Some(&1))
+            .chain(remote.iter())
             .map(|code| {
                 let hash = code.fingerprint();
                 let compatibility = match &approved {
@@ -394,7 +418,14 @@ impl Dolphin {
         let path = self.path();
         let original = read_optional(&path)?;
         let mut next = original.clone().unwrap_or_default();
-        let (codes, user) = self.loaded(Some(&next))?;
+        let (mut codes, user) = self.loaded(Some(&next))?;
+        if enabled && !codes.iter().any(|code| code.key() == key) {
+            let code = self.catalogue(&codes).into_iter().find(|code| code.key() == key).ok_or(UNAVAILABLE)?;
+            let mut block = vec![format!("${}", code.name)];
+            block.extend(code.pairs.iter().map(|(a, b)| format!("{a:08X} {b:08X}")));
+            set_section_lines(&mut next, GECKO, |_| false, &block);
+            codes.push(code);
+        }
         let matches = name_counts(&codes);
         let code = codes
             .iter()
@@ -560,6 +591,7 @@ enum PnachKind {
 }
 
 struct Pnach {
+    import: Option<sony_catalog::Import>,
     name: String,
     kind: PnachKind,
 }
@@ -676,7 +708,7 @@ struct Pcsx2 {
 impl Pcsx2 {
     fn target(target: &Target) -> Result<Self, String> {
         let root = super::pcsx2_video::managed(&target.binary).ok_or(UNAVAILABLE)?;
-        let config = read_optional(&root.join("inis/PCSX2.ini"))?.ok_or(UNAVAILABLE)?;
+        let config = read_optional(&root.join("inis/PCSX2.ini"))?.unwrap_or_default();
         let (serial, crc) =
             crate::rom_signatures::verified_pcsx2_identity(&target.rom).ok_or(UNAVAILABLE)?;
         Ok(Self {
@@ -802,8 +834,24 @@ impl Pcsx2 {
                 patches.entry(name).or_insert(PnachKind::Bundled);
             }
         }
+        if !unnamed_patch {
+            if let Ok(folder) = self.folder("Patches", "patches") {
+                if folder.starts_with(&self.root) {
+                    for (name, text) in sony_catalog::sections(&self.stem(), false) {
+                        if patches.contains_key(&name) || cheats.contains_key(&name)
+                            || pnach_names(&text) != [name.as_str()] || has_unnamed_pnach(&text) {
+                            continue;
+                        }
+                        rows.push(Pnach {
+                            name, kind: PnachKind::Patch,
+                            import: Some(sony_catalog::Import { folder: folder.clone(), stem: self.stem(), text }),
+                        });
+                    }
+                }
+            }
+        }
         for (name, kind) in patches.into_iter().chain(cheats) {
-            rows.push(Pnach { name, kind });
+            rows.push(Pnach { name, kind, import: None });
         }
         rows
     }
@@ -821,6 +869,7 @@ impl Pcsx2 {
         let rows = self
             .entries()
             .into_iter()
+            .filter(|patch| patch.import.is_none() || !pnach_list(&config, "Patches", "Enable", &patch.name))
             .map(|patch| {
                 let section = pnach_section(patch.kind);
                 let enabled = pnach_list(&config, section, "Enable", &patch.name);
@@ -859,6 +908,10 @@ impl Pcsx2 {
         let original = read_optional(&path)?;
         let mut next = original.clone().unwrap_or_default();
         let section = pnach_section(entry.kind);
+        if let Some(import) = &entry.import {
+            if !enabled || pnach_list(&next, section, "Enable", &entry.name) { return Err(UNAVAILABLE.into()); }
+            import.publish(&self.root, "pnach")?;
+        }
         if entry.kind == PnachKind::Cheat {
             let master = self.effective_flag(&next, "EnableCheats", false);
             let any_enabled = select_cheat(&mut next, section, &entry.name, enabled, master);
@@ -915,7 +968,21 @@ pub(crate) async fn emulation_game_enhancements(
     app: AppHandle,
     id: String,
 ) -> Result<Improvements, String> {
+    if let Some(target) = retro_cheats::target(&app, &id) {
+        let patches = retro_cheats::rows(target).await?;
+        return Ok(Improvements { patches, ..Default::default() });
+    }
+    if let Some(game) = super::cemu_improvement_target(&app, &id) {
+        return tauri::async_runtime::spawn_blocking(move ||
+            game.rows().map(|patches| Improvements { patches, ..Default::default() })
+        ).await.map_err(|_| READ.to_owned())?;
+    }
     if let Some(target) = flycast_game::target(&app, &id) {
+        return tauri::async_runtime::spawn_blocking(move ||
+            target.rows().map(|patches| Improvements { patches, ..Default::default() })
+        ).await.map_err(|_| READ.to_owned())?;
+    }
+    if let Some(target) = xbased_game::target(&app, &id) {
         return tauri::async_runtime::spawn_blocking(move ||
             target.rows().map(|patches| Improvements { patches, ..Default::default() })
         ).await.map_err(|_| READ.to_owned())?;
@@ -931,16 +998,24 @@ pub(crate) async fn emulation_game_enhancements(
             Err(status) => Improvements { eden_status: Some(status), ..Default::default() },
         });
     }
+    if let Some(target) = vita_game::target(&app, &id) {
+        return Ok(Improvements { patches: target.rows(&app).await?, ..Default::default() });
+    }
     if let Some(target) = xenia_patch_target(&app, &id) {
         return tauri::async_runtime::spawn_blocking(move || {
-            let patches = crate::emulator_portable::xenia_patches::game_improvements(&target.root, &target.binary, &target.rom)
+            let patches: Vec<_> = crate::emulator_portable::xenia_patches::game_improvements(&target.root, &target.binary, &target.rom)
                 .map_err(str::to_owned)?.into_iter().map(|(id, name, enabled)| Improvement {
                     id, name, enabled, retro_achievements: Compatibility::Unknown,
                 }).collect();
-            Ok(Improvements { patches, ..Default::default() })
+            let patch_preview = if patches.is_empty() {
+                crate::emulator_portable::xenia_patches::preview(&target.root, &target.binary, &target.rom)
+                    .map_err(str::to_owned)?
+            } else { Vec::new() };
+            Ok(Improvements { patches, patch_preview, ..Default::default() })
         }).await.map_err(|_| READ.to_owned())?;
     }
     if let Some(target) = rpc_patch_target(&app, &id) {
+        crate::rpcs3_patches::prepare(&target.root, &target.rom).await;
         return tauri::async_runtime::spawn_blocking(move || {
             let patches = crate::rpcs3_patches::game_improvements(&target.root, &target.rom)
                 .map_err(str::to_owned)?.into_iter().map(|(id, name, enabled)| Improvement {
@@ -952,6 +1027,17 @@ pub(crate) async fn emulation_game_enhancements(
     let Subject::Game(target) = read_improvement_subject(&app, &id).await? else {
         return Ok(Improvements::default());
     };
+    let catalogue = match target.emulator {
+        Emulator::Dolphin => Dolphin::target(&target).ok().and_then(|disc| nintendo_codes::dolphin_url(&disc.id)),
+        Emulator::Azahar => nintendo_codes::azahar_url(&target.serial),
+        _ => None,
+    };
+    nintendo_codes::refresh(catalogue).await;
+    if target.emulator == Emulator::Ppsspp {
+        ppsspp_game::prepare(&app, &target).await;
+    } else if matches!(target.emulator, Emulator::DuckStation | Emulator::Pcsx2) {
+        sony_catalog::prepare(&app).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let mut result = Improvements::default();
         match target.emulator {
@@ -983,7 +1069,20 @@ pub(crate) async fn emulation_game_enhancement_toggle(
     key: String,
     enabled: bool,
 ) -> Result<(), String> {
+    if let Some(target) = retro_cheats::target(&app, &id) {
+        return retro_cheats::toggle(target, key, enabled).await;
+    }
+    if let Some(game) = super::cemu_improvement_target(&app, &id) {
+        return game.toggle(key, enabled).await;
+    }
     if let Some(target) = flycast_game::target(&app, &id) {
+        return tauri::async_runtime::spawn_blocking(move || {
+            let _guard = EDIT.lock().map_err(|_| WRITE.to_owned())?;
+            if managed_binary_running(&target.binary).map_err(|_| UNAVAILABLE.to_owned())? { return Err(RUNNING.into()); }
+            target.toggle(&key, enabled)
+        }).await.map_err(|_| WRITE.to_owned())?;
+    }
+    if let Some(target) = xbased_game::target(&app, &id) {
         return tauri::async_runtime::spawn_blocking(move || {
             let _guard = EDIT.lock().map_err(|_| WRITE.to_owned())?;
             if managed_binary_running(&target.binary).map_err(|_| UNAVAILABLE.to_owned())? { return Err(RUNNING.into()); }
@@ -995,6 +1094,13 @@ pub(crate) async fn emulation_game_enhancement_toggle(
             let _guard = eden_game_improvements::LAUNCH.lock().map_err(|_| WRITE.to_owned())?;
             if managed_binary_running(&binary).map_err(|_| UNAVAILABLE.to_owned())? { return Err(RUNNING.into()); }
             eden_game_improvements::toggle(&binary, &rom, &key, enabled).map_err(str::to_owned)
+        }).await.map_err(|_| WRITE.to_owned())?;
+    }
+    if let Some(target) = vita_game::target(&app, &id) {
+        return tauri::async_runtime::spawn_blocking(move || {
+            let _guard = EDIT.lock().map_err(|_| WRITE.to_owned())?;
+            if managed_binary_running(&target.binary).map_err(|_| UNAVAILABLE.to_owned())? { return Err(RUNNING.into()); }
+            target.toggle(&key, enabled)
         }).await.map_err(|_| WRITE.to_owned())?;
     }
     if let Some(target) = xenia_patch_target(&app, &id) {

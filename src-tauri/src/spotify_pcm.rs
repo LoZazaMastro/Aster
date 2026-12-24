@@ -13,6 +13,14 @@ pub struct PlaybackLevels {
     treble: f32,
 }
 
+impl PlaybackLevels {
+    /// Levels measured elsewhere with the same bands (the page of Spotify's web player).
+    pub fn measured(energy: f32, bass: f32, mid: f32, treble: f32) -> Self {
+        let level = |value: f32| if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+        Self { energy: level(energy), bass: level(bass), mid: level(mid), treble: level(treble) }
+    }
+}
+
 #[derive(Default)]
 pub struct PlaybackMeter {
     requested: Option<Instant>,
@@ -117,6 +125,9 @@ pub fn configure_upmix(app_mix: Option<bool>, mix_channels: Option<u64>) {
     let channels = if app_mix == Some(false) { 0 } else if mix_channels == Some(6) { 6 } else { 8 };
     UPMIX_CHANNELS.store(channels, Ordering::Release);
 }
+
+/// The surround mix asked for in Settings: 0 = stereo, 6 = 5.1, 8 = 7.1.
+pub fn upmix_wanted() -> u8 { UPMIX_CHANNELS.load(Ordering::Acquire) }
 
 /// Speaker layout that a stereo Spotify packet is written in for an output with
 /// `device` channels. Windows orders 5.1/7.1 as FL FR FC LFE (B/S)L (B/S)R [SL SR].

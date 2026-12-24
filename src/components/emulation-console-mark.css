@@ -9,7 +9,7 @@
   --console-mark-mask: url("/emulation-console-marks/switch-mark.svg#alpha");
 }
 
-:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light))
+:is(.aster-light:not([data-shows~="setup-setup-preview-dark"][data-shows~="setup-setup-preview-dark"]), .app[data-shows~="setup-setup-preview-light"][data-shows~="setup-setup-preview-light"])
   .emulation-console-mark { filter: var(--console-mark-mask, ) brightness(0); }
 
 .emulation-console-mark--badge {
@@ -19,7 +19,7 @@
 
 /* LaunchBox's icons keep their own colours, in both themes. */
 .emulation-console-mark.emulation-console-mark--badge,
-:is(.aster-light:not(:has(.setup.setup-preview-dark)), .app:has(.setup.setup-preview-light))
+:is(.aster-light:not([data-shows~="setup-setup-preview-dark"][data-shows~="setup-setup-preview-dark"]), .app[data-shows~="setup-setup-preview-light"][data-shows~="setup-setup-preview-light"])
   .emulation-console-mark.emulation-console-mark--badge { filter: none; }
 
 .emulation-console-mark--wordmark {

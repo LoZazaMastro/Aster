@@ -175,6 +175,8 @@ html[data-pointer-navigation] .discord-tab :is(.dc-row, .dc-channel, .dc-card, .
   background: var(--ui-surface-3);
   color: var(--ui-ink-2);
 }
+.dc-card-art:has(> img) { padding: 0; overflow: hidden; }
+.dc-card-art > img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .dc-quiet { display: grid; place-items: center; min-height: 100%; padding-block: 2rem; }
 .dc-quiet .ui-state { max-width: 22rem; text-align: center; }
 

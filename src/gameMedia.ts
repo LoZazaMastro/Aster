@@ -25,12 +25,16 @@ export interface CurtainSettings {
   finishDelay?: number;
   track?: GameTrack;
 }
+/** Andrea, 22 Dec: on the launch screens found in bulk the logo sits where he placed Assassin's Creed Unity's,
+ *  at its size: on the left, half way down. */
+const FOUND_LOGO = { x: 10, y: 50, size: 100 };
+
 export function curtainLogoPlacement(settings?: CurtainSettings, automatic = false) {
   const legacyAnchor = settings?.position === "left" ? 0 : settings?.position === "right" ? 100 : 50;
   return {
-    x: settings?.logoX ?? (automatic && !settings?.position ? 26 : legacyAnchor),
-    y: settings?.logoY ?? (automatic ? 52 : 50),
-    size: settings?.size ?? 100,
+    x: settings?.logoX ?? (automatic && !settings?.position ? FOUND_LOGO.x : legacyAnchor),
+    y: settings?.logoY ?? FOUND_LOGO.y,
+    size: settings?.size ?? FOUND_LOGO.size,
     shadow: settings?.logoShadowOpacity ?? (automatic ? 50 : 0),
     blur: settings?.logoShadowBlur ?? 40,
   };
@@ -46,6 +50,8 @@ declare module "./types" {
     gameThemeNormalize?: boolean;
     /** Play the selected game's theme in the Home (default on). */
     gameThemeInHome?: boolean;
+    /** Download the theme of a game once it is installed (default off). */
+    gameThemeAfterInstall?: boolean;
     launchSoundbiteVolume?: number;
   }
 }
@@ -223,8 +229,11 @@ export async function deleteDownloadedSoundbites() {
 }
 
 const streams = new Map<string, { expires: number; job: ReturnType<typeof resolveYouTubeAudio> }>();
+// Addresses the player could not open: the next request asks the backend for a new one instead of its kept copy.
+const refused = new Set<string>();
 export function forgetStream(id: string) {
   streams.delete(id);
+  refused.add(id);
 }
 
 export function rememberStream(id: string) {
@@ -234,7 +243,8 @@ export function rememberStream(id: string) {
   for (const [key, entry] of streams) {
     if (now >= entry.expires) streams.delete(key);
   }
-  const job = resolveYouTubeAudio(id).catch((error) => {
+  const fresh = refused.delete(id);
+  const job = resolveYouTubeAudio(id, fresh).catch((error) => {
     if (streams.get(id)?.job === job) streams.delete(id);
     throw error;
   });

@@ -16,9 +16,16 @@ mod aster_update;
 mod site_viewer;
 mod news_article;
 mod guide;
+mod home_timing;
+mod motion;
 #[cfg(windows)]
 mod dualsense_xbox;
+mod dualsense_support;
+#[cfg(windows)]
+mod xbox360_pad;
+mod controller_drivers;
 mod devices;
+mod network;
 mod device_sounds;
 mod pad_battery;
 mod pad_haptics;
@@ -26,11 +33,44 @@ mod music_exclusive;
 #[cfg(windows)]
 mod game_dialog;
 #[cfg(windows)]
+mod pad_front;
+#[cfg(windows)]
+mod panel_hold;
+#[cfg(windows)]
+mod gog_dialog;
+#[cfg(windows)]
+mod install_trust;
+#[cfg(windows)]
 mod setup_pad;
 #[cfg(windows)]
-pub use setup_pad::run_setup_pad;
+pub use setup_pad::{register_setup_pad_task, run_setup_pad, run_setup_pad_task};
 #[cfg(windows)]
 pub use lossless_scaling::run_lossless_host;
+#[cfg(windows)]
+mod gog_move;
+/// The elevated task's other requests: GOG's keys for a game that moved (gog_move.rs), and Ubisoft
+/// Connect's records of a game Aster installed (ubisoft_installs.rs).
+#[cfg(windows)]
+pub fn run_gog_move_request() -> bool {
+    // Where ordinary programs can change aster.exe, the task's rights are used for nothing
+    // (install_trust.rs): the controller entry that follows refuses as well and removes the task.
+    if setup_pad::task_entry_refused() { return false; }
+    gog_move::run_task_request() || ubisoft_installs::run_task_request()
+}
+#[cfg(windows)]
+mod ubisoft_installs;
+#[cfg(windows)]
+mod ui_access;
+#[cfg(windows)]
+pub use ui_access::run_helper as run_ui_access_helper;
+#[cfg(windows)]
+mod window_maximizer;
+#[cfg(windows)]
+mod window_log;
+
+/// Whether this process is the signed controller helper the setup makes (ui_access.rs).
+#[cfg(windows)]
+pub fn is_ui_access_helper() -> bool { ui_access::is_helper() }
 mod window_dashboard;
 mod window_previews;
 mod shell_mode;
@@ -56,6 +96,7 @@ mod curtain_background;
 mod replaced_media;
 mod aster_backup;
 mod diagnostics;
+mod playtime;
 mod startup_trace;
 mod discord_account;
 mod webview_memory;
@@ -71,12 +112,21 @@ mod gamepass;
 mod icons;
 mod install;
 mod launcher_updates;
+mod steam_access;
 mod steam_install;
+#[cfg(windows)]
+mod aurelia_steam;
+#[cfg(windows)]
+mod aurelia_library;
+#[cfg(windows)]
+mod steam_new_library;
 #[cfg(windows)]
 mod steam_update_client;
 #[cfg(windows)]
 mod steam_awake;
 mod steam_store;
+#[cfg(windows)]
+mod steam_dlc;
 mod stremio_account;
 #[cfg(windows)]
 mod spotify_connect;
@@ -105,32 +155,40 @@ mod linked_folders;
 mod external_stores;
 mod playtime_sync;
 mod amazon_client;
+mod battlenet_agent;
 mod client_lifecycle;
 mod connected_catalogs;
 mod playnite_catalog;
 mod ea_library;
+mod ea_offers;
+mod ubisoft_direct;
 mod ubisoft_library;
 mod amazon_download;
 mod amazon_games;
 mod amazon_manifest;
+mod epic_dlc;
 mod epic_download;
 mod epic_install;
 mod epic_manifest;
 mod epic_signin;
 mod gog_download;
 mod gog_install;
+mod game_language;
 mod gog_manifest;
 mod itch_library;
 mod store_web_catalog;
 mod external_installs;
+mod xbox_dlc;
 mod xbox_store;
 mod xbox_rta;
 mod cloud_saves_local;
 mod cloud_saves;
+mod save_conflict;
 mod youtube_audio;
 mod youtube_tool;
 mod youtube_music;
 mod launcher;
+mod game_process;
 mod launch_arguments;
 mod emulators;
 mod emulation_catalog;
@@ -138,6 +196,7 @@ mod emulation_scan;
 mod emulation_metadata;
 mod emulation_review_artwork;
 mod art_shrink;
+mod art_cleanup;
 mod game_series;
 mod emulation_cover_aspect;
 mod rom_signatures;
@@ -163,6 +222,7 @@ mod eden_setup;
 mod rpcs3_database;
 mod rpcs3_patches;
 mod rpcs3_pads;
+mod pad_names;
 mod rpcs3_trophies;
 mod shadps4_trophies;
 mod vita3k_launch;
@@ -184,6 +244,7 @@ mod steam_dialog_uia;
 mod xenia_prompt;
 mod library;
 mod log;
+mod failure;
 mod model;
 mod pick;
 mod store;
@@ -200,6 +261,8 @@ mod display_modes;
 mod display_lock;
 #[cfg(windows)]
 mod game_presenter;
+#[cfg(windows)]
+mod exit_cover;
 #[cfg(windows)]
 mod fullscreen_layout;
 #[cfg(windows)]
@@ -230,6 +293,21 @@ pub fn restore_device_sounds_on_exit() {
 /// Started elevated by Aster itself: downloads and installs the waiting Windows updates.
 pub fn install_windows_updates() {
     windows_update::install_from_command_line();
+}
+
+/// Started elevated by Aster itself: installs one controller driver from the folder it is given.
+pub fn install_controller_driver() {
+    controller_drivers::install_from_command_line();
+}
+
+/// Started by the setup, already elevated: installs the controller drivers that are missing.
+pub fn install_controller_drivers() {
+    controller_drivers::install_all_from_command_line();
+}
+
+/// Started elevated by Aster itself: one change to a network, then it ends.
+pub fn change_network() {
+    network::change_from_command_line();
 }
 
 /// Waits for the Aster that installed an update to end, then starts the new one in the same mode.
@@ -266,6 +344,7 @@ fn snapshot_inner(state: &AppState, include_covers: bool) -> Vec<Game> {
     let apps: std::collections::HashSet<_> = user.apps.iter().map(apps::AppEntry::id).collect();
     let custom: std::collections::HashSet<_> = linked_folders::visible_custom(&user).map(|entry| entry.id.as_str()).collect();
     games.retain(|game| {
+        if game.source == "xbox" && matches!(&game.launch, model::Launch::Uri { uri } if uri.rsplit_once('!').is_some_and(|(_, id)| gamepass::stub_app(id))) { return false; }
         if game.id.starts_with("app:") { return apps.contains(&game.source_id); }
         if game.id.starts_with("custom:") { return custom.contains(game.source_id.as_str()); }
         true
@@ -273,8 +352,8 @@ fn snapshot_inner(state: &AppState, include_covers: bool) -> Vec<Game> {
     emulators::remove_stale_emulation_rows(&mut games, &user);
     external_stores::merge(&mut games, &cache.owned_external, &user.accounts, &user.settings.sources);
     library::apply_meta(&mut games, &user, &cache.art);
-    if games.iter().any(|game| user.meta.get(&game.id).is_some_and(|meta| meta.display_name.is_some())) {
-        games.sort_by_cached_key(|game| library::sort_key(&game.name));
+    if games.iter().any(|game| user.meta.get(&game.id).is_some_and(|meta| meta.display_name.is_some() || meta.sort_as.is_some())) {
+        games.sort_by_cached_key(|game| library::title_sort_key(game.sort_as.as_deref().unwrap_or(&game.name)));
     }
     let art_dir = state.art_dir();
     apply_xbox_artwork(&cache, &user, &mut games, &art_dir);
@@ -283,10 +362,16 @@ fn snapshot_inner(state: &AppState, include_covers: bool) -> Vec<Game> {
     }
     let covers_dir = state.art_dir().join("cover-cache");
     let gog_session = user.accounts.external_store_sessions.contains_key("gog");
+    let ubisoft_session = !user.accounts.ubisoft_session.is_empty();
+    let interrupted = if (!gog_session || !ubisoft_session) && games.iter().any(|g| !g.installed && matches!(g.source.as_str(), "gog" | "ubisoft")) {
+        store_game_operations::pending_signed_in(state.dir())
+    } else { Default::default() };
     for g in games.iter_mut() {
         g.emulator_achievements = emulator_achievements::Provider::for_game(g);
         // Epic and Amazon games install inside Aster: their page shows Aster's own progress.
-        if !g.installed && store_game_operations::installable_with(g, gog_session) {
+        // GOG and Ubisoft games too, once that account is signed in to Aster.
+        let signed_in = if g.source == "ubisoft" { ubisoft_session } else { gog_session };
+        if !g.installed && store_game_operations::handles_install(g, signed_in, &interrupted) {
             g.managed_install = true;
         }
         if g.catalog_identity.is_some() || g.id.strip_prefix("custom:").is_some_and(linked_folders::managed_game) {
@@ -421,12 +506,15 @@ fn install_default_apps(state: &AppState) {
 }
 
 fn rescan(app: &AppHandle, local_only: bool) {
+    // Store refreshes from the library watcher wait for this scan to finish.
+    let _full_scan = library::watch::FullScan::start();
     let state = app.state::<AppState>();
-    let (settings, custom, steam_signed_in, mut exclude) = {
+    let (settings, custom, (steam_signed_in, steam_profile), steam_revision, mut exclude) = {
         let user = state.user.lock().unwrap();
         let mut exclude = apps::Exclude { taken: user.apps.iter().map(|a| a.target.clone()).collect(), ..Default::default() };
         exclude.taken.extend(user.dismissed_apps.iter().cloned());
-        (user.settings.clone(), linked_folders::visible_custom(&user).cloned().collect::<Vec<_>>(), user.accounts.steam_signed_in, exclude)
+        (user.settings.clone(), linked_folders::visible_custom(&user).cloned().collect::<Vec<_>>(),
+            accounts::steam_identity(&user.accounts), user.accounts.steam_revision, exclude)
     };
     // The Start menu is read while the stores scan: known apps join the Apps tab by themselves,
     // and Store apps on it follow their folder across updates.
@@ -440,8 +528,13 @@ fn rescan(app: &AppHandle, local_only: bool) {
             (list, found)
         }
     });
-    let mut scan = library::scan_all(&settings, &custom);
+    let mut scan = library::scan_all(&settings, &custom, steam_profile);
     store_game_operations::scan_installed(app, &mut scan.games, &settings.sources);
+    // A store that could not be read keeps the games it had: no game vanishes, none comes back as "new".
+    if !scan.unreadable.is_empty() || !scan.partial.is_empty() {
+        let kept = library::keep_last_known(&state.cache.lock().unwrap().library, &mut scan.games, &scan.unreadable, &scan.partial);
+        log::info(&format!("library: {kept} last known games kept (unreadable: {:?}, partly read: {:?})", scan.unreadable, scan.partial));
+    }
     let (list, found) = discovery.join().unwrap_or_default();
     let entries = {
         let mut user = state.user.lock().unwrap();
@@ -474,12 +567,9 @@ fn rescan(app: &AppHandle, local_only: bool) {
     allow_assets(app, &scan.asset_dirs);
 
     let refreshed_steam = if settings.sources.steam && steam_signed_in && !local_only {
-        match tauri::async_runtime::block_on(accounts::steam_owned(app)) {
-            Ok((account, mut list)) => {
+        match tauri::async_runtime::block_on(accounts::steam_owned(app, &scan.games)) {
+            Ok((account, list)) => {
                 log::info(&format!("steam account: {} owned games", list.len()));
-                if let Err(e) = tauri::async_runtime::block_on(accounts::steam_achievements(app, account, &mut list)) {
-                    log::warn(&e);
-                }
                 Some((account, list))
             }
             Err(e) => {
@@ -501,15 +591,22 @@ fn rescan(app: &AppHandle, local_only: bool) {
             }
             Err(e) => {
                 log::warn(&format!("xbox account: {e}; using last known list"));
+                // Said once in a run, only when Xbox refused the saved sign-in: a slow or offline Xbox Live
+                // never gets here.
+                static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if e == accounts::XBOX_RECONNECT && !TOLD.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let _ = app.emit("xbox-sign-in-lost", ());
+                }
                 None
             }
         }
     } else { None };
 
-    let xbox_to_check = {
+    let (xbox_to_check, steam_achievements_for) = {
         let mut cache = state.cache.lock().unwrap();
         let mut user = state.user.lock().unwrap();
         let mut xbox_to_check = None;
+        let mut steam_achievements_for = None;
         if user.settings.sources.xbox && !user.accounts.xbox_refresh.is_empty() {
             if let Some(mut list) = refreshed_xbox {
                 // A concurrent scan can have received Store answers while this scan fetched the history.
@@ -519,10 +616,21 @@ fn rescan(app: &AppHandle, local_only: bool) {
             }
             accounts::merge_xbox(&mut scan.games, &cache.owned_xbox);
         }
+        if user.accounts.steam_revision != steam_revision {
+            // The local scan may have read the outgoing player's time before the relink.
+            for game in scan.games.iter_mut().filter(|g| g.source == "steam") {
+                game.playtime_minutes = 0;
+                game.last_played = None;
+            }
+        }
         if user.settings.sources.steam && (user.accounts.steam_signed_in || user.accounts.steam_account_id.is_some()) {
-            if let Some((id, list)) = refreshed_steam {
-                if user.accounts.steam_signed_in && user.accounts.steam_account_id == Some(id) {
+            if let Some((id, mut list)) = refreshed_steam {
+                if user.accounts.steam_signed_in && user.accounts.steam_account_id == Some(id)
+                    && user.accounts.steam_revision == steam_revision {
+                    // Achievement counts are read after this save; until then the confirmed ones stay.
+                    accounts::carry_steam_achievements(&mut list, &cache.owned_steam);
                     cache.owned_steam = list;
+                    steam_achievements_for = Some(id);
                 }
             }
             accounts::merge_steam(&mut scan.games, &cache.owned_steam);
@@ -545,6 +653,8 @@ fn rescan(app: &AppHandle, local_only: bool) {
         for entry in linked_folders::visible_custom(&user) {
             if !included.contains(&entry.id) { scan.games.push(library::custom_game(entry)); }
         }
+        // A game moving to another folder keeps the entry it had until its move is over.
+        library::moving::hold(&cache.library, &mut scan.games, None);
         scan.games.sort_by_key(|game| library::sort_key(&game.name));
         let t = now();
         for g in scan.games.iter().filter(|g| g.installed) {
@@ -555,8 +665,11 @@ fn rescan(app: &AppHandle, local_only: bool) {
         cache.library = scan.games;
         cache.asset_dirs = scan.asset_dirs;
         state.save_cache(&cache);
-        xbox_to_check
+        (xbox_to_check, steam_achievements_for)
     };
+    if let Some(account) = steam_achievements_for {
+        tauri::async_runtime::spawn(accounts::refresh_steam_achievements(app.clone(), account));
+    }
     if let Some(titles) = xbox_to_check {
         // An early Store answer must not be overwritten by the scan that opened the request.
         accounts::check_xbox_ownership(app, &titles);
@@ -764,14 +877,6 @@ async fn open_xbox_store(app: AppHandle, product: String) -> Result<(), String> 
     launcher::open_external_window(app, format!("{}{}", gamepass::install_uri(), xbox_store::checked(&product)?)).await
 }
 
-/// A game's page in the Steam client, or on the web without one.
-#[tauri::command]
-async fn open_steam_store(app: AppHandle, appid: u32) -> Result<(), String> {
-    let uri = if library::steam_user().is_some() { format!("steam://store/{appid}") }
-        else { format!("https://store.steampowered.com/app/{appid}") };
-    launcher::open_external_window(app, uri).await
-}
-
 /// Measures the install folders of games whose store reports no size: Xbox, GOG, Ubisoft and
 /// games added by hand. Returns whether anything changed.
 #[tauri::command]
@@ -847,16 +952,37 @@ async fn gamepass_catalog(state: State<'_, AppState>, language: String) -> Resul
 #[tauri::command]
 fn install_game(app: AppHandle, state: State<'_, AppState>, id: String, chosen: Option<Vec<String>>, options: Option<store_game_operations::InstallChoice>) -> Result<(), String> {
     if id.starts_with(steam_install::ID_PREFIX) {
-        let already_installed = find_game(&state, &id).is_some_and(|game| game.installed);
-        return steam_install::start(&app, &id, already_installed);
+        let player = steam_access::verified_player(&state)?;
+        let game = find_game(&state, &id).filter(|game| game.source == "steam").ok_or("Steam game unavailable")?;
+        if game.steam_license_revoked { return Err(steam_access::REVOKED.into()); }
+        let already_installed = game.installed;
+        return steam_install::start(&app, &id, already_installed, options.and_then(|o| o.location), player);
     }
     if let Some(game) = find_game(&state, &id) {
-        if !game.installed && store_game_operations::installable(&state, &game) { return store_game_operations::start(&app, &game, options.unwrap_or_default()); }
-        if external_installs::supports(&game.source) {
-        return external_installs::start(&app, game, true);
+        let way_out = external_installs::client_fallback(&game.source);
+        let through_client = options.as_ref().is_some_and(|choice| choice.client) && (external_installs::supports(&game.source) || way_out);
+        if !game.installed && !through_client && store_game_operations::installable(&state, &game) { return store_game_operations::start(&app, &game, options.unwrap_or_default()); }
+        // Andrea, 23 Dec: a Ubisoft game is installed by Aster. Ubisoft Connect is the way out when Aster
+        // can't (this game has no download Aster knows how to take, or its own install failed) or when the
+        // player picks it; never silently in place of a sign-in.
+        if game.source == "ubisoft" && !game.installed && !through_client && !ubisoft_direct::signed_in(&state) {
+            return Err(store_game_operations::sign_in_needed(&game).into());
+        }
+        if external_installs::supports(&game.source) || (through_client && way_out && !game.installed) {
+            if game.source == "ubisoft" {
+                crate::log::info(&format!("install {}: Ubisoft Connect opens ({})", game.id,
+                    if through_client { "asked for" } else { "Aster can't install this one itself" }));
+            }
+            return external_installs::start(&app, game, true);
         }
     }
     let product = store_product(&state, &id).ok_or("Only Store games install from Aster")?;
+    {
+        let cache = state.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if std::iter::once(&product).chain(chosen.iter().flatten()).any(|p| gamepass::external_entry(&cache.gamepass, p).is_some()) {
+            return Err("This game installs through its publisher's launcher. The Xbox app can start the install.".into());
+        }
+    }
     let explicit_packages = chosen.is_some();
     let targets = chosen.unwrap_or_else(|| vec![product.clone()]);
     // A catalog bundle's own packages; anywhere else, what was asked for.
@@ -869,6 +995,7 @@ fn install_game(app: AppHandle, state: State<'_, AppState>, id: String, chosen: 
 #[tauri::command]
 async fn xbox_install_volumes(state: State<'_, AppState>, id: String) -> Result<Vec<install::InstallVolume>, String> {
     store_product(&state, &id).ok_or("Only Store games install from Aster")?;
+    if partner_listing(&state, &id).is_some() { return Ok(Vec::new()); }
     tauri::async_runtime::spawn_blocking(install::volumes).await.map_err(|e| e.to_string())?
 }
 
@@ -894,25 +1021,35 @@ fn start_xbox_update(app: AppHandle, state: State<'_, AppState>, id: String) -> 
 
 #[tauri::command]
 async fn start_steam_update(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    steam_access::verify(&state)?;
     let game = find_game(&state, &id).filter(|game| game.installed && game.source == "steam")
         .ok_or("Game not found — refresh the library")?;
     if state.running.lock().unwrap().iter().any(|running| running.id == game.id) {
         return Err("Close the game before updating it".into());
     }
+    if game.steam_license_revoked { return Err(steam_access::REVOKED.into()); }
+    // With Aurelia's Steam session the update downloads without Steam's window.
+    #[cfg(windows)]
+    if aurelia_library::take_update(&app, &game.id) { return Ok(()); }
     steam_install::start_update(&app, &game.id).await
 }
 
 /// Update all: Steam takes every listed update into its own queue at once, scheduled ones included, and
 /// answers which it now has running or queued. Aster then follows each as Steam gets to it.
 #[tauri::command]
-async fn queue_steam_updates(state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<String>, String> {
+async fn queue_steam_updates(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<String>, String> {
+    steam_access::verify(&state)?;
     let appids: Vec<u32> = ids.iter()
-        .filter(|id| find_game(&state, id).is_some_and(|game| game.installed && game.source == "steam"))
+        .filter(|id| find_game(&state, id).is_some_and(|game| game.installed && game.source == "steam" && !game.steam_license_revoked))
         .filter(|id| !state.running.lock().unwrap().iter().any(|running| &running.id == *id))
         .filter_map(|id| id.strip_prefix("steam:")?.parse().ok()).collect();
     #[cfg(windows)]
     {
-        let started = steam_update_client::queue_updates(&appids).await?;
+        // Aurelia takes what it can; Steam's queue gets the rest.
+        let (taken, appids): (Vec<u32>, Vec<u32>) = appids.into_iter()
+            .partition(|appid| aurelia_library::take_update(&app, &format!("steam:{appid}")));
+        let mut started = if appids.is_empty() { Vec::new() } else { steam_install::queue_updates(&app, &appids).await? };
+        started.extend(taken);
         Ok(started.into_iter().map(|appid| format!("steam:{appid}")).collect())
     }
     #[cfg(not(windows))]
@@ -922,17 +1059,19 @@ async fn queue_steam_updates(state: State<'_, AppState>, ids: Vec<String>) -> Re
     }
 }
 
+fn revoked_steam_transfer(owned: &[accounts::OwnedSteam], id: &str) -> bool {
+    id.strip_prefix("steam:").and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|id| owned.iter().any(|g| g.appid == id && g.license_revoked))
+}
+
 /// A on a download Steam has paused: Steam resumes it, as with its own Resume button.
 #[tauri::command]
-async fn resume_steam_transfer(id: String) -> Result<(), String> {
-    let appid: u32 = id.strip_prefix("steam:").and_then(|id| id.parse().ok()).ok_or_else(|| format!("Not a Steam game: {id}"))?;
-    #[cfg(windows)]
-    { steam_update_client::continue_transfer(appid).await }
-    #[cfg(not(windows))]
-    {
-        let _ = appid;
-        Err("Steam's background update control isn't available".into())
+async fn resume_steam_transfer(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    steam_access::verify(&state)?;
+    if revoked_steam_transfer(&state.cache.lock().unwrap().owned_steam, &id) {
+        return Err(steam_access::REVOKED.into());
     }
+    steam_install::continue_transfer(&id).await
 }
 
 #[tauri::command]
@@ -949,26 +1088,58 @@ fn start_managed_update(app: AppHandle, state: State<'_, AppState>, game_id: Str
 /// The install dialog's choices for a game Aster installs itself: folder, language, size.
 #[tauri::command]
 async fn store_install_options(app: AppHandle, state: State<'_, AppState>, id: String, language: Option<String>) -> Result<store_game_operations::InstallOptions, String> {
-    let game = find_game(&state, &id).filter(|g| !g.installed && store_game_operations::installable(&state, g))
+    let game = find_game(&state, &id).filter(|g| !g.installed && (g.source == "steam" || store_game_operations::installable(&state, g)))
         .ok_or("Game not found — refresh the library")?;
     store_game_operations::options(&app, &game, language.as_deref().unwrap_or("en")).await
 }
 
+/// The folder of a download that finished without its program, for the picker on the game's page.
+#[tauri::command]
+fn install_program_folder(app: AppHandle, id: String) -> Option<String> {
+    store_game_operations::pending_folder(&app, &id)
+}
+
 /// Free space for a folder picked in the install dialog.
 #[tauri::command]
-fn install_location_space(path: String) -> Option<u64> {
-    let path = std::path::PathBuf::from(path);
-    if !path.is_absolute() || !path.is_dir() { return None; }
-    store_game_operations::free_bytes(&path)
+async fn install_location_space(path: String) -> Option<u64> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::PathBuf::from(path);
+        if !path.is_absolute() || !path.is_dir() { return None; }
+        store_game_operations::disk_space::available(&path, None)
+    }).await.ok().flatten()
+}
+
+#[tauri::command]
+async fn steam_install_cancelable(app: AppHandle, id: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        steam_install::can_request_cancellation(&app, &id)
+    }).await.unwrap_or(false)
+}
+
+#[tauri::command]
+async fn steam_install_withdrawal(app: AppHandle, id: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        steam_install::withdrawal_id(&app, &id)
+    }).await.ok().flatten()
+}
+
+#[tauri::command]
+async fn cancel_steam_install(app: AppHandle, id: String, queued_only: bool, withdrawal: Option<String>) -> Result<(), String> {
+    let result = steam_install::cancel_fresh(&app, &id, queued_only, withdrawal.as_deref()).await;
+    diagnostics::record_steam_cancel_error(&id, if queued_only { "queued" } else { "fresh" }, &result);
+    result
 }
 
 #[tauri::command]
 async fn cancel_install(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     if id.starts_with(steam_install::ID_PREFIX) {
-        return steam_install::cancel(&id);
+        steam_access::verify(&state)?;
+        let result = steam_install::cancel(&app, &id).await;
+        diagnostics::record_steam_cancel_error(&id, "pause", &result);
+        return result;
     }
     if store_game_operations::cancel(&app, &id) { return Ok(()); }
-    if id.split_once(':').is_some_and(|(source, _)| external_installs::supports(source)) {
+    if id.split_once(':').is_some_and(|(source, _)| external_installs::supports(source) || external_installs::client_fallback(source)) {
         external_installs::stop(&app, &id);
         return Ok(());
     }
@@ -987,23 +1158,32 @@ async fn cancel_install(app: AppHandle, state: State<'_, AppState>, id: String) 
 /// Installs under way, for a UI that just (re)loaded, and Aster's own downloads a crash or a
 /// closed Aster interrupted (paused: they go on or are canceled from the game's page).
 #[tauri::command]
-fn installs(app: AppHandle) -> Vec<install::ProgressEvent> {
-    let mut list = install::active_events();
-    for p in store_game_operations::interrupted(&app) {
-        if !list.iter().any(|event| event.progress.id == p.id) { list.push(p.into()); }
-    }
-    list
+async fn installs(app: AppHandle) -> Result<Vec<install::ProgressEvent>, String> {
+    // Recovering interrupted installs walks the partial download directories.
+    // Read the active list last so paused entries cannot mask a new transfer.
+    tauri::async_runtime::spawn_blocking(move || {
+        let interrupted = store_game_operations::interrupted(&app);
+        let mut list = install::active_events();
+        for p in interrupted {
+            if !list.iter().any(|event| event.progress.id == p.id) { list.push(p.into()); }
+        }
+        list
+    }).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn uninstall_game(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+async fn uninstall_game(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<bool, String> {
     if state.running.lock().unwrap().iter().any(|r| r.id == id) {
         return Err("Close the game first".into());
     }
+    if library::moving::is_moving(&id) { return Err(MOVING.into()); }
     let game = find_game(&state, &id).filter(|g| g.installed).ok_or("Game not found — refresh the library")?;
-    if store_game_operations::managed(&app, &game) { return store_game_operations::uninstall(&app, &game).await; }
+    if game.source == "steam" { steam_access::verify(&state)?; }
+    if store_game_operations::managed(&app, &game) { return store_game_operations::uninstall(&app, &game).await.map(|()| false); }
     tauri::async_runtime::spawn_blocking(move || uninstall::start(&app, &game)).await.map_err(|e| e.to_string())?
 }
+
+const MOVING: &str = "This game is moving. Wait for the move to finish, or cancel it";
 
 /// Moves a game Aster installed into another folder, usually on another drive. Progress comes as
 /// "aster:game-move-progress"; `cancel_game_move` stops the copy and leaves the game where it was.
@@ -1012,13 +1192,87 @@ async fn move_installed_game(app: AppHandle, state: State<'_, AppState>, id: Str
     if state.running.lock().unwrap().iter().any(|r| r.id == id) {
         return Err("Close the game first".into());
     }
-    let game = find_game(&state, &id).filter(|g| g.installed && store_game_operations::managed(&app, g))
-        .ok_or("Only games installed by Aster can be moved")?;
-    store_game_operations::move_install(&app, &game, &destination).await
+    let game = find_game(&state, &id).filter(|g| g.installed).ok_or("Game not found — refresh the library")?;
+    // While the files move, library scans keep the game as it was: one entry, installed, with
+    // the same id and everything the player set for it.
+    let moving = library::moving::Moving::start(&id).ok_or(MOVING)?;
+    let result = move_by_store(&app, &state, &game, &destination).await;
+    drop(moving);
+    // One refresh once it's over: the new folder after a move, the same game after a cancel.
+    let source: &'static str = match game.source.as_str() { "steam" => "steam", "epic" => "epic", "gog" => "gog", "amazon" => "amazon", "ubisoft" => "ubisoft", _ => "" };
+    if !source.is_empty() {
+        let app = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || library::watch::refresh_now(&app, &[source])).await;
+    }
+    result
+}
+
+async fn move_by_store(app: &AppHandle, state: &State<'_, AppState>, game: &model::Game, destination: &str) -> Result<(), String> {
+    if store_game_operations::managed(app, game) { return store_game_operations::move_install(app, game, destination).await; }
+    #[cfg(windows)]
+    match game.source.as_str() {
+        // To another Steam library with Aurelia, when its session is linked.
+        "steam" => {
+            steam_access::verify(state)?;
+            return aurelia_library::move_game(app, game, destination).await;
+        }
+        "epic" => return store_game_operations::move_epic_launcher(app, game, destination).await,
+        "gog" => return store_game_operations::move_gog_galaxy(app, game, destination).await,
+        _ => {}
+    }
+    let _ = state;
+    Err("This game can't be moved".into())
+}
+
+/// Whether Aster can check this Ubisoft game's files itself (signed in, files where Aster or
+/// Ubisoft Connect put them).
+#[tauri::command]
+fn ubisoft_can_verify(app: AppHandle, state: State<'_, AppState>, id: String) -> bool {
+    find_game(&state, &id).is_some_and(|game| match game.source.as_str() {
+        // Epic and GOG games Aster installed are checked against the inventory of that install.
+        "epic" | "gog" => store_game_operations::can_check_files(&app, &game),
+        _ => store_game_operations::ubisoft_can_verify(&app, &game),
+    })
+}
+
+/// Checks a Ubisoft game's files, or those of an Epic or GOG game Aster installed, and downloads
+/// again only what differs, through the store queue.
+#[tauri::command]
+fn ubisoft_verify_game(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let game = find_game(&state, &id).filter(|g| g.installed).ok_or("Game not found — refresh the library")?;
+    if matches!(game.source.as_str(), "epic" | "gog") {
+        if library::moving::is_moving(&id) { return Err(MOVING.into()); }
+        return store_game_operations::start_file_check(&app, &game);
+    }
+    store_game_operations::ubisoft_verify(&app, &game)
+}
+
+/// Where an installed game can move to. An error means it can't move: the option stays hidden.
+#[tauri::command]
+async fn move_destinations(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Vec<store_game_operations::MoveDestination>, String> {
+    let game = find_game(&state, &id).filter(|g| g.installed && !g.is_app()).ok_or("Game not found — refresh the library")?;
+    if store_game_operations::managed(&app, &game) {
+        return tauri::async_runtime::spawn_blocking(move || store_game_operations::move_destinations(&app, &game))
+            .await.map_err(|e| e.to_string())?;
+    }
+    match game.source.as_str() {
+        #[cfg(windows)]
+        "steam" => aurelia_library::move_destinations(&game).await,
+        "epic" => tauri::async_runtime::spawn_blocking(move || store_game_operations::epic_destinations(&game))
+            .await.map_err(|e| e.to_string())?,
+        // GOG's keys need administrator rights: only with Aster's elevated task (gog_move.rs).
+        #[cfg(windows)]
+        "gog" => tauri::async_runtime::spawn_blocking(move || store_game_operations::gog_destinations(&game))
+            .await.map_err(|e| e.to_string())?,
+        // Xbox games move only through the Xbox app.
+        _ => Err("This game can't be moved".into()),
+    }
 }
 
 #[tauri::command]
 fn cancel_game_move(app: AppHandle, id: String) -> bool {
+    #[cfg(windows)]
+    if aurelia_library::cancel_move(&id) { return true; }
     store_game_operations::cancel(&app, &id)
 }
 
@@ -1138,8 +1392,13 @@ async fn steam_store_search(query: String, language: String) -> Result<Vec<Game>
 
 #[tauri::command]
 async fn installs_under_way(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    let busy = tauri::async_runtime::spawn_blocking(install::under_way).await.unwrap_or_default();
+    // Reading every Steam manifest may wake sleeping drives. Keep the library
+    // available to Home and game details until both scans have finished.
+    let steam = tauri::async_runtime::spawn_blocking(steam_install::under_way);
+    let mut busy = tauri::async_runtime::spawn_blocking(install::under_way).await.unwrap_or_default();
+    let steam = steam.await.map_err(|e| e.to_string())?;
     let cache = state.cache.lock().unwrap();
+    busy.retain(|p| gamepass::external_entry(&cache.gamepass, p).is_none());
     let played = cache.owned_xbox.iter().filter(|t| t.product_id.as_ref().is_some_and(|p| busy.contains(p))).map(|t| format!("xbox:{}", t.pfn));
     let listed = busy.iter().map(|product| format!("{}{product}", xbox_store::ID_PREFIX));
     Ok(cache
@@ -1151,7 +1410,7 @@ async fn installs_under_way(state: State<'_, AppState>) -> Result<Vec<String>, S
         .map(String::from)
         .chain(played)
         .chain(listed)
-        .chain(steam_install::under_way())
+        .chain(steam)
         .collect())
 }
 
@@ -1163,6 +1422,12 @@ fn store_product(state: &AppState, id: &str) -> Option<String> {
     }
     let pfn = id.strip_prefix("xbox:")?;
     state.cache.lock().unwrap().owned_xbox.iter().find(|t| t.pfn.eq_ignore_ascii_case(pfn))?.product_id.clone()
+}
+
+fn partner_listing(state: &AppState, id: &str) -> Option<Game> {
+    let product = store_product(state, id)?;
+    let cache = state.cache.lock().unwrap_or_else(|e| e.into_inner());
+    gamepass::external_entry(&cache.gamepass, &product).cloned()
 }
 
 /// A library game, or one from the Game Pass catalog.
@@ -1761,6 +2026,19 @@ async fn get_achievements(app: AppHandle, state: State<'_, AppState>, id: String
     store_achievement_list(&app, &state, &game).await
 }
 
+/// What a Steam game's page can show at once while its achievements are read again: the player's
+/// last confirmed list, or Steam's files on this PC. Nothing for a borrowed copy.
+#[tauri::command]
+async fn get_cached_achievements(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Option<Vec<model::Achievement>>, String> {
+    let found = state.cache.lock().unwrap().library.iter().find(|game| game.id == id)
+        .filter(|game| game.source == "steam" && game.steam_family_copies == 0 && !game.steam_license_revoked)
+        .and_then(|game| Some((game.source_id.parse::<u32>().ok()?, game.achievements.clone())));
+    let Some((appid, confirmed)) = found else { return Ok(None) };
+    // Nothing to show at once is not a failure: the page waits for Steam's answer as before.
+    Ok(tauri::async_runtime::spawn_blocking(move || accounts::cached_steam_achievements(&app, appid, confirmed.as_ref()))
+        .await.unwrap_or(None))
+}
+
 async fn store_achievement_list(app: &AppHandle, state: &AppState, game: &Game) -> Result<Vec<model::Achievement>, String> {
     match game.source.as_str() {
         "steam" => accounts::steam_achievement_list(app, game.source_id.parse().map_err(|_| "Unknown Steam app")?).await,
@@ -1808,8 +2086,27 @@ fn get_settings(state: State<'_, AppState>) -> Settings {
 }
 
 #[tauri::command]
+fn set_download_activity(webview: tauri::Webview, active: bool) {
+    #[cfg(windows)]
+    if webview.label() == "main" {
+        steam_awake::activity(webview.app_handle(), active);
+    }
+    #[cfg(not(windows))]
+    let _ = (webview, active);
+}
+
+// Off the window's own thread, where the keys arrive. The page sends one save at a time, so they stay in order.
+#[tauri::command(async)]
 fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    #[cfg(windows)]
+    let old_output = display_modes::destination(&app);
     let new_key = replaced_media::save_settings(&state, settings)?;
+    #[cfg(windows)]
+    steam_awake::sync(&app);
+    #[cfg(windows)]
+    if old_output != display_modes::destination(&app) { display_modes::apply_destination(&app, false); }
+    #[cfg(windows)]
+    display_modes::sync_main(&app, false);
     {
         let user = state.user.lock().unwrap();
         let profile = user.settings.aster.as_ref().and_then(|settings| settings.get("cinemaTorrentProfile")).and_then(Value::as_str);
@@ -1837,8 +2134,6 @@ fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings)
     #[cfg(windows)]
     configure_spotify_audio(&state);
     gaming_mode::sync(&app);
-    #[cfg(windows)]
-    steam_awake::sync(&app);
     Ok(())
 }
 
@@ -2015,12 +2310,56 @@ fn rename_library_item(state: &AppState, id: String, name: &str) -> Result<Vec<G
     Ok(snapshot(state))
 }
 
-#[tauri::command]
+// Off the window's own thread, as the sort name and the tag below: they save while the player is typing, and
+// that thread is the one the keys arrive on.
+#[tauri::command(async)]
 fn rename_game(state: State<'_, AppState>, id: String, name: String) -> Result<Vec<Game>, String> {
     rename_library_item(&state, id, &name)
 }
 
-#[tauri::command]
+/// «Sort as», as Steam has it in a game's properties. Empty goes back to sorting by the title.
+#[tauri::command(async)]
+fn set_sort_name(state: State<'_, AppState>, id: String, name: String) -> Result<Vec<Game>, String> {
+    find_game(&state, &id).ok_or("Game or app not found")?;
+    let name = name.trim();
+    if name.chars().count() > 180 || name.chars().any(char::is_control) { return Err("Enter a shorter name".into()); }
+    let next = (!name.is_empty()).then(|| name.to_owned());
+    {
+        let mut user = state.user.lock().unwrap();
+        let old = user.meta.get(&id).cloned();
+        if old.as_ref().and_then(|meta| meta.sort_as.as_ref()) != next.as_ref() {
+            user.meta.entry(id.clone()).or_default().sort_as = next;
+            if let Err(error) = state.save_user_checked(&user) {
+                if let Some(old) = old { user.meta.insert(id, old); } else { user.meta.remove(&id); }
+                return Err(error);
+            }
+        }
+    }
+    Ok(snapshot(&state))
+}
+
+/// The player's «Tag» for a game: a one-line note shown over its cover. Blank removes it.
+#[tauri::command(async)]
+fn set_game_tag(state: State<'_, AppState>, id: String, tag: String) -> Result<Vec<Game>, String> {
+    find_game(&state, &id).ok_or("Game or app not found")?;
+    let tag = tag.trim();
+    if tag.chars().count() > 180 || tag.chars().any(char::is_control) { return Err("Enter a shorter tag".into()); }
+    let next = (!tag.is_empty()).then(|| tag.to_owned());
+    {
+        let mut user = state.user.lock().unwrap();
+        let old = user.meta.get(&id).cloned();
+        if old.as_ref().and_then(|meta| meta.user_tag.as_ref()) != next.as_ref() {
+            user.meta.entry(id.clone()).or_default().user_tag = next;
+            if let Err(error) = state.save_user_checked(&user) {
+                if let Some(old) = old { user.meta.insert(id, old); } else { user.meta.remove(&id); }
+                return Err(error);
+            }
+        }
+    }
+    Ok(snapshot(&state))
+}
+
+#[tauri::command(async)]
 fn rename_custom_game(state: State<'_, AppState>, id: String, name: String) -> Result<Vec<Game>, String> {
     rename_library_item(&state, id, &name)
 }
@@ -2100,6 +2439,30 @@ mod game_name_tests {
 #[tauri::command]
 async fn list_dir(path: Option<String>, images: Option<bool>, audio: Option<bool>, all_files: Option<bool>) -> Result<pick::Listing, String> {
     tauri::async_runtime::spawn_blocking(move || pick::list_dir(path.as_deref(), images.unwrap_or(false), audio.unwrap_or(false), all_files.unwrap_or(false))).await.map_err(|e| e.to_string())?
+}
+
+/// A small copy of a picture listed by the file browser, so its row shows the image next to the name.
+/// Only the image types the browser lists; nothing is written or cached.
+#[tauri::command]
+async fn image_preview(path: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || image_preview_data(std::path::Path::new(&path))).await.ok().flatten()
+}
+
+fn image_preview_data(path: &std::path::Path) -> Option<String> {
+    use base64::Engine;
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !pick::IMAGES.contains(&ext.as_str()) { return None; }
+    let mime = match ext.as_str() { "png" | "apng" => "image/png", "webp" => "image/webp", "gif" => "image/gif", _ => "image/jpeg" };
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 64 << 20 { return None; }
+    let bytes = std::fs::read(path).ok()?;
+    let (bytes, mime) = match art_thumbs::make_thumbnail(&bytes, 192) {
+        Ok(Some(thumb)) => (thumb.bytes, thumb.mime),
+        // Small already, or animated: the file as it is, when it is light enough.
+        Ok(None) if bytes.len() <= 2 << 20 => (bytes, mime),
+        _ => return None,
+    };
+    Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 #[derive(serde::Serialize)]
@@ -2879,6 +3242,8 @@ struct SteamStatus {
     /// Account signed in to the Steam client on this machine.
     user: Option<String>,
     connected: bool,
+    // Opaque local generation. A displayed name cannot identify the player.
+    revision: u32,
     owned: usize,
 }
 
@@ -2887,22 +3252,29 @@ struct SteamStatus {
 pub(crate) struct AccountsStatus {
     steam: SteamStatus,
     xbox_gamertag: Option<String>,
+    /// Signed in before 1.1.1: one more sign-in lists the games bought and never started.
+    xbox_sign_in_again: bool,
     discord_linked: bool,
 }
 
 pub(crate) fn accounts_snapshot(state: &AppState) -> AccountsStatus {
-    let owned = state.cache.lock().unwrap().owned_steam.len();
-    let ((connected, steam_id), xbox_gamertag, discord_linked) = {
+    let (owned, (connected, steam_id), revision, xbox_gamertag, discord_linked) = {
+        let cache = state.cache.lock().unwrap();
         let user = state.user.lock().unwrap();
-        (accounts::steam_identity(&user.accounts), user.accounts.xbox_gamertag.clone(), user.accounts.discord_linked)
+        let account = &user.accounts;
+        let owned = cache.owned_steam.iter().filter(|g| !g.license_revoked).count();
+        (owned, accounts::steam_identity(account), account.steam_revision,
+            account.xbox_gamertag.clone(), account.discord_linked)
     };
     AccountsStatus {
         steam: SteamStatus {
             user: library::steam_user().filter(|(id, _)| !connected || steam_id == Some(*id)).map(|(_, name)| name),
             connected,
+            revision,
             owned,
         },
         xbox_gamertag: Some(xbox_gamertag).filter(|g| !g.is_empty()),
+        xbox_sign_in_again: { let user = state.user.lock().unwrap(); !user.accounts.xbox_refresh.is_empty() && user.accounts.xbox_client == 0 },
         discord_linked,
     }
 }
@@ -2914,8 +3286,34 @@ fn accounts_status(state: State<'_, AppState>) -> AccountsStatus {
 
 /// Steam's own sign-in page; a temporary library error keeps the account connected.
 #[tauri::command]
+async fn steam_friend_activity(app: AppHandle, appid: u32) -> Result<(Vec<String>, Vec<String>), String> {
+    accounts::steam_friend_activity(&app, appid).await
+}
+
+#[tauri::command]
+async fn steam_friends(app: AppHandle) -> Result<Vec<accounts::SteamFriend>, String> {
+    accounts::steam_friends(&app).await.inspect_err(|error|
+        steam_update_client::chat::note("friends list", format!("Steam friends list: not read: {error}")))
+}
+
+#[tauri::command]
+async fn steam_family_activity(app: AppHandle) -> Result<std::collections::HashMap<u32, Vec<String>>, String> {
+    accounts::steam_family_activity(&app).await
+}
+
+#[tauri::command]
 async fn steam_sign_in(app: AppHandle, state: State<'_, AppState>) -> Result<AccountsStatus, String> {
     accounts::steam_sign_in(&app).await?;
+    Ok(accounts_snapshot(&state))
+}
+
+/// Steam sign-in by QR from the Steam app on the phone: one approval for the library reads
+/// and for installs without the Steam window. Codes arrive as "steam-downloads-qr" events.
+#[cfg(windows)]
+#[tauri::command]
+async fn steam_qr_sign_in(app: AppHandle, state: State<'_, AppState>) -> Result<AccountsStatus, String> {
+    let account = aurelia_steam::sign_in_everywhere(&app).await?;
+    accounts::steam_sign_in_as(&app, account).await?;
     Ok(accounts_snapshot(&state))
 }
 
@@ -2929,11 +3327,12 @@ async fn xbox_sign_in(app: AppHandle, state: State<'_, AppState>) -> Result<Acco
 #[tauri::command]
 async fn disconnect_account(app: AppHandle, state: State<'_, AppState>, service: String) -> Result<AccountsStatus, String> {
     match service.as_str() {
-        "steam" => accounts::steam_sign_out(&app).await,
+        "steam" => accounts::steam_sign_out(&app).await?,
         "xbox" => {
             {
                 let mut user = state.user.lock().unwrap();
                 user.accounts.xbox_refresh.clear();
+                user.accounts.xbox_client = 0;
                 user.accounts.xbox_gamertag.clear();
                 user.accounts.xbox_session = Default::default();
                 state.save_user(&user);
@@ -2945,19 +3344,7 @@ async fn disconnect_account(app: AppHandle, state: State<'_, AppState>, service:
         }
         _ => {}
     }
-    if service == "steam" {
-        let mut cache = state.cache.lock().unwrap();
-        cache.owned_steam.clear();
-        cache.library.retain(|g| g.installed || g.source != "steam");
-        state.save_cache(&cache);
-    }
     Ok(accounts_snapshot(&state))
-}
-
-/// Pausing and resuming are Steam's to do.
-#[tauri::command]
-async fn open_steam_downloads(app: AppHandle) -> Result<(), String> {
-    launcher::open_external_window(app, "steam://open/downloads".into()).await
 }
 
 #[tauri::command]
@@ -2977,8 +3364,37 @@ async fn open_url(app: AppHandle, url: String) -> Result<(), String> {
 #[tauri::command]
 async fn launch_game(app: AppHandle, id: String, curtain_hold_ms: Option<u64>, curtain_min_ms: Option<u64>,
     hold: tauri::ipc::Channel<(String, u64)>) -> Result<Option<launcher::SkippedLaunch>, String> {
+    if library::moving::is_moving(&id) { return Err(MOVING.into()); }
     // The animation is already running. A long sync spends its time, not the game's.
+    let partner = partner_listing(&app.state::<AppState>(), &id);
+    if let Some(listing) = partner {
+        if let Some(target) = external_installs::game_pass_target(&listing) {
+            log::info(&format!("game pass: publisher handoff for {} ({:?})", listing.id, listing.tags));
+            launcher::open_external_window(app, target).await?;
+            return Ok(None);
+        }
+    }
     let initial = find_game(&app.state::<AppState>(), &id).ok_or("Game not found — refresh the library")?;
+    if initial.source == "steam" {
+        steam_access::verify(&app.state::<AppState>())?;
+        if initial.steam_license_revoked || initial.steam_family_copies > 0 {
+            let copies = initial.steam_family_copies;
+            let pool = initial.steam_family_pool_size;
+            if let Some(appid) = initial.steam_app_id.filter(|&app| app != 0
+                && initial.source_id == app.to_string() && initial.id == format!("steam:{app}")) {
+                if initial.steam_license_revoked {
+                    log::info(&format!("Steam family steam:{appid}: launch-blocked"));
+                } else if initial.installed && (1..=5).contains(&copies) && copies == pool {
+                    log::info(&format!("Steam family steam:{appid}: loan-launch copies={copies} pool={pool}"));
+                }
+            }
+        }
+        if initial.steam_license_revoked { return Err(steam_access::REVOKED.into()); }
+        if !initial.installed { return Err("Install this game first".into()); }
+    }
+    // While Aster has Steam closed to put an update in, a Steam game waits instead of starting Steam.
+    #[cfg(windows)]
+    let _steam_launch = if initial.source == "steam" { Some(aurelia_library::launch_permit().await?) } else { None };
     #[cfg(windows)]
     let timing = (initial.installed && !initial.is_app()).then(|| launch_curtain::prepare(&id, curtain_hold_ms, curtain_min_ms));
     #[cfg(not(windows))]
@@ -2988,18 +3404,40 @@ async fn launch_game(app: AppHandle, id: String, curtain_hold_ms: Option<u64>, c
         ticket.watch_hold(hold);
     }
     // Saves changed only in the cloud come down first; a slow or failed sync never holds the game back.
+    // When both copies changed the player chooses on the finestra d'avvio, and may go back instead.
     let _cloud_operation = if cloud_saves::applies(&initial) {
         let permit = cloud_saves::game_operation(&id).ok_or("Wait for cloud saves to finish")?;
-        let _ = tokio::time::timeout(cloud_saves::BEFORE_LAUNCH, cloud_saves::before_launch(&app, &initial)).await;
+        #[cfg(windows)]
+        let current = || timing.as_ref().is_none_or(|ticket| ticket.current(&id));
+        #[cfg(not(windows))]
+        let current = || true;
+        if cloud_saves::before_launch(&app, &initial, current).await == cloud_saves::Start::Cancel {
+            return Ok(Some(launcher::SkippedLaunch::Superseded));
+        }
         Some(permit)
     } else { None };
+    // A Steam game: when Steam would ask which save stays, the player chooses here first and Steam's
+    // window gets the same answer (save_conflict_steam.rs).
+    #[cfg(windows)]
+    if initial.source == "steam" {
+        let current = || timing.as_ref().is_none_or(|ticket| ticket.current(&id));
+        if save_conflict::before_steam_launch(&app, &initial, current).await == cloud_saves::Start::Cancel {
+            return Ok(Some(launcher::SkippedLaunch::Superseded));
+        }
+    }
     let refresh = _cloud_operation.is_some();
     tauri::async_runtime::spawn_blocking(move || {
         let game = if refresh {
             find_game(&app.state::<AppState>(), &id).ok_or("Game not found — refresh the library")?
         } else { initial };
         #[cfg(windows)]
+        let hdr = display_modes::game_hdr(&app, &game);
+        #[cfg(windows)]
         let skipped = launcher::launch(&app, &game, curtain_hold_ms, timing)?;
+        #[cfg(windows)]
+        if skipped.is_none() {
+            if let Some(restore) = hdr { restore.track(app.clone(), id.clone()); }
+        }
         #[cfg(not(windows))]
         let skipped = launcher::launch(&app, &game, curtain_hold_ms)?;
         if skipped.is_none() && game.installed && game.source == "steam" { steam_install::observe_launch(&app, &id); }
@@ -3035,6 +3473,13 @@ async fn switch_to_game(app: AppHandle, id: String) -> bool {
         if switched { launcher::mark_app_used(&app, &id); }
         switched
     }).await.unwrap_or(false)
+}
+
+/// An app Aster shows itself (YouTube's TV page) opens without launch_game: its use is saved here, so it
+/// leads the Apps shelf after the next library read and after a restart too.
+#[tauri::command]
+async fn app_opened_in_aster(app: AppHandle, id: String) {
+    let _ = tauri::async_runtime::spawn_blocking(move || launcher::mark_app_used(&app, &id)).await;
 }
 
 #[tauri::command]
@@ -3085,7 +3530,7 @@ async fn open_game_folder(app: AppHandle, state: State<'_, AppState>, id: String
 /// Lets the UI report what only it can see, such as artwork that failed to load.
 #[tauri::command]
 fn client_log(level: String, message: String) {
-    log::write(&level.to_uppercase(), &format!("[ui] {message}"));
+    log::client_message(&level, &message);
 }
 
 #[tauri::command]
@@ -3249,6 +3694,16 @@ fn main_window(app: &AppHandle, folders: &paths::Paths, gaming_boot: bool) -> Re
     Ok(())
 }
 
+/// The commands of the page, each one named to the main thread's watch while it runs.
+fn named_commands<R: tauri::Runtime>(
+    commands: impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        let _running = crash_watch::Running::start(invoke.message.command());
+        commands(invoke)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -3330,7 +3785,11 @@ pub fn run() {
         .on_page_load(|webview, payload| {
             if webview.label() != "main" || payload.url().as_str() == "about:blank" { return; }
             match payload.event() {
-                tauri::webview::PageLoadEvent::Started => startup_trace::mark("webview-page-started"),
+                tauri::webview::PageLoadEvent::Started => {
+                    #[cfg(windows)]
+                    steam_awake::activity(webview.app_handle(), false);
+                    startup_trace::mark("webview-page-started");
+                }
                 tauri::webview::PageLoadEvent::Finished => startup_trace::mark("webview-page-finished"),
             }
         })
@@ -3346,6 +3805,7 @@ pub fn run() {
                 log::init(folders.logs(), &app.package_info().version.to_string());
                 for note in notes { log::info(&note); }
             }
+            diagnostics::journal::open(folders.logs());
             startup_trace::mark("data-folders-ready");
             // Request 106: Aster's own sounds for devices coming and going, while it runs.
             #[cfg(windows)]
@@ -3353,6 +3813,7 @@ pub fn run() {
             let startup_mode = gaming_mode::startup_mode(folders.data());
             main_window(app.handle(), &folders, startup_mode && shell_mode::launched_as_shell())?;
             crash_watch::install(app.handle());
+            ubisoft_direct::init(app.handle());
             #[cfg(windows)]
             if let Some(view) = app.get_webview("main") { site_viewer::identify_youtube_embeds(&view); }
             let dir = folders.data().to_path_buf();
@@ -3362,6 +3823,8 @@ pub fn run() {
             launch_feedback::log_status();
             #[cfg(windows)]
             log::record_hardware();
+            #[cfg(windows)]
+            window_log::start();
             let state = AppState::load(dir);
             startup_trace::mark("state-loaded");
             install_default_apps(&state);
@@ -3377,6 +3840,8 @@ pub fn run() {
             dirs.push(state.icons_dir());
             dirs.push(state.dir().join("game-themes"));
             dirs.push(folders.cache().join("emulation").join("artwork"));
+            // RPCS3 trophy pictures, copied there from the emulator's profile (rpcs3_trophies.rs).
+            dirs.push(rpcs3_trophies::icon_cache());
             let customs: Vec<_> = linked_folders::visible_custom(&state.user.lock().unwrap())
                 .filter_map(|c| std::path::Path::new(&c.path).parent().map(|p| p.to_path_buf())).collect();
             let cinema_downloads = cinema_torrent::CinemaDownloads::new(state.dir());
@@ -3399,12 +3864,18 @@ pub fn run() {
             }
             app.manage(youtube_music::YouTubeMusic::new(app.handle().clone(), state.dir()));
             app.manage(state);
+            store::write_cache_in_background(app.handle());
+            #[cfg(windows)]
+            display_modes::apply_destination(app.handle(), true);
             // E92, after Aster's data is in place (called before it, R145 stopped at every start).
             achievement_links::auto_link_rpcs3(app.handle().clone());
             std::thread::spawn(emulator_portable::migrate_retroarch_audio);
             std::thread::spawn(audio_devices::audio_control_refresh);
+            controller_drivers::log_at_startup();
             if !isolated_qa { volume_watch::start(app.handle().clone()); }
+            if !isolated_qa { audio_devices::watch_devices(app.handle().clone()); }
             art_shrink::start();
+            if !isolated_qa { art_cleanup::start(app.handle().clone()); }
             if !isolated_qa { playtime_sync::start(app.handle()); }
             startup_trace::mark("services-ready");
             #[cfg(windows)]
@@ -3419,21 +3890,37 @@ pub fn run() {
             }
             #[cfg(windows)]
             steam_awake::watch(app.handle());
+            // Updates with Aurelia's Steam session; never in an isolated copy, which must not touch Steam.
+            #[cfg(windows)]
+            if !isolated_qa { aurelia_library::start(app.handle().clone()); }
             app.manage(aster_services::MusicCoverScope::default());
             app.manage(stremio_account::StremioLink::default());
             allow_assets(app.handle(), &dirs);
             allow_assets(app.handle(), &customs);
             launcher::spawn_tracker(app.handle().clone());
             launcher::watch_front(app.handle());
+            system::watch_sleep(app.handle());
             linked_folders::watch(app.handle().clone());
+            library::watch::start(app.handle().clone());
             emulator_portable::update_in_background(app.handle().clone());
+            dualsense_support::watch(app.handle().clone());
+            emulators::xbased_setup::migrate_in_background(app.handle().clone());
+            widescreen_patches::refresh_in_background(app.handle().clone());
             bios_folder::watch(app.handle().clone());
+            #[cfg(windows)]
+            if !isolated_qa { panel_hold::start(app.handle()); }
             if !isolated_qa { guide::start(app.handle().clone()); }
             lossless_scaling::start_debug_hud();
+            // A task left by an earlier version in a folder ordinary programs can write to goes at
+            // the next start, when Windows lets this account remove it; it is never used meanwhile.
+            #[cfg(windows)]
+            if !isolated_qa {
+                let _ = std::thread::Builder::new().name("setup-task-check".into()).spawn(setup_pad::retire_loose_task);
+            }
             startup_trace::mark("setup-complete");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(named_commands(tauri::generate_handler![
             music_exclusive::music_local_started,
             music_exclusive::music_preview_gain,
             guide::guide_native_ready,
@@ -3445,6 +3932,21 @@ pub fn run() {
             guide::pad_haptic,
             guide::pad_power_off,
             guide::pad_can_power_off,
+            network::network_status,
+            network::network_details,
+            network::network_wifi,
+            network::network_nearby,
+            network::network_join,
+            network::network_password,
+            network::network_connect,
+            network::network_disconnect,
+            network::network_forget,
+            network::network_auto_connect,
+            network::network_random_address,
+            network::network_metered,
+            network::network_private,
+            network::network_address,
+            network::network_location_settings,
             devices::devices_controllers,
             devices::devices_bluetooth_scan,
             devices::devices_bluetooth_scan_stop,
@@ -3452,6 +3954,7 @@ pub fn run() {
             devices::devices_bluetooth_unpair,
             devices::devices_bluetooth_pin,
             guide::guide_set_input_available,
+            motion::set_interface_motion,
             window_dashboard::dashboard_windows,
             window_dashboard::dashboard_window_icon,
             window_dashboard::dashboard_action,
@@ -3470,6 +3973,10 @@ pub fn run() {
             runtime_icon::set_aster_window_icon,
             external_stores::external_store_status,
             external_stores::link_gog_galaxy,
+            external_stores::link_ubisoft_account,
+            external_stores::ubisoft_sign_out,
+            ubisoft_verify_game,
+            ubisoft_can_verify,
             external_stores::link_amazon_library,
             external_stores::link_store_catalog,
             ea_library::scan_installed_ea_games,
@@ -3521,28 +4028,30 @@ pub fn run() {
             external_keyboard::external_keyboard_close,
             notice_overlay::notice_overlay_show,
             notice_overlay::notice_overlay_pending,
+            notice_overlay::notice_overlay_extend,
             notice_overlay::notice_overlay_call,
             notice_overlay::notice_overlay_rendered,
             notice_overlay::notice_overlay_choose,
             app_hints::app_hints_state,
             cinema_torrent::cinema_torrent_action,
             aster_services::music_library,
+            aster_services::music_library_check,
             aster_services::music_playlists::music_playlists,
             aster_services::cancel_music_scan,
             aster_services::music_file,
             aster_services::music_cover,
             aster_services::music_lyrics,
             music_portraits::music_artist_bio,
+            music_portraits::music_album_about,
             music_portraits::artist_artwork::artist_artwork_search,
             music_portraits::artist_artwork::artist_artwork_download,
-            music_portraits::artist_artwork::artist_portrait_search,
-            music_portraits::artist_artwork::artist_portrait_download,
             youtube_music::youtube_music_start,
             youtube_music::youtube_music_status,
             youtube_music::youtube_music_cancel,
             youtube_music::youtube_music_disconnect,
             youtube_music::youtube_music_consent,
             youtube_music::youtube_music_browse,
+            youtube_music::youtube_music_partial,
             youtube_music::youtube_music_open,
             youtube_music::youtube_music_player,
             youtube_music::youtube_music_queue,
@@ -3550,6 +4059,7 @@ pub fn run() {
             youtube_tool::update_youtube_tool,
             youtube_audio::search_youtube_audio,
             youtube_audio::resolve_youtube_audio,
+            youtube_audio::warm_youtube_audio,
             youtube_audio::download_youtube_audio,
             youtube_audio::cancel_youtube_audio,
             replaced_media::remove_game_theme_downloads,
@@ -3586,6 +4096,7 @@ pub fn run() {
             spotify_connect_service::spotify_connect_media,
             #[cfg(windows)]
             spotify_connect_service::spotify_connect_levels,
+            spotify_connect_service::spotify_connect_beats,
             #[cfg(windows)]
             provider_visuals::provider_visual_levels,
             #[cfg(windows)]
@@ -3624,6 +4135,8 @@ pub fn run() {
             open_game_bar_settings,
             windows_update::windows_update_install,
             windows_update::windows_update_progress,
+            controller_drivers::controller_drivers_status,
+            controller_drivers::controller_driver_install,
             windows_update::amd_driver_available,
             windows_update::amd_driver_inventory,
             site_viewer::open_youtube_site,
@@ -3632,6 +4145,7 @@ pub fn run() {
             site_viewer::set_youtube_site_visible,
             site_viewer::youtube_site_action,
             get_achievements,
+            get_cached_achievements,
             get_epic_achievement_catalog,
             playnite_catalog::choose_success_story_profile,
             achievement_links::achievement_link_status,
@@ -3678,11 +4192,22 @@ pub fn run() {
             emulator_bios::import_emulator_bios,
             bios_folder::bios_folder_location,
             bios_folder::bios_folder_sweep,
+            emulators::xbased_setup::xbox_saves_note,
+            emulators::xbased_setup::xbox_saves_note_read,
             cloud_saves::qa_epic_cloud_observe,
             cloud_saves::cloud_saves_available,
             cloud_saves::sync_cloud_saves,
+            save_conflict::save_conflict_pending,
+            save_conflict::save_conflict_answer,
+            save_conflict::steam_local_saves,
+            save_conflict::keep_steam_local_saves,
+            save_conflict::prepare_steam_cloud_saves,
+            save_conflict::keep_steam_cloud_saves,
+            save_conflict::steam_save_choice,
+            save_conflict::steam_save_chosen,
             bios_folder::bios_folder_open,
             widescreen_patches::widescreen_patches_download,
+            emulator_portable::emulator_update_cancel,
             emulator_bios::open_emulator_setup,
             emulator_bios::open_emulator_folder,
             emulator_maintenance::emulator_check_update,
@@ -3695,6 +4220,7 @@ pub fn run() {
             aster_backup::restore_aster_backup,
             aster_backup::find_aster_backup,
             diagnostics::export_aster_diagnostics,
+            playtime::game_playtime,
             scan_game_folder,
             import_game_folder,
             linked_folders::list_linked_game_folders,
@@ -3709,8 +4235,13 @@ pub fn run() {
             custom_game_location::set_custom_game_location,
             custom_game_location::get_game_executable,
             rename_game,
+            set_sort_name,
+            set_game_tag,
             rename_custom_game,
             list_dir,
+            image_preview,
+            setup_pad::setup_pad_permission_needed,
+            setup_pad::setup_pad_permission_grant,
             pick::create_folder,
             art_choices,
             prepare_review_artwork,
@@ -3739,6 +4270,17 @@ pub fn run() {
             managed_available_updates,
             start_managed_update,
             store_install_options,
+            install_program_folder,
+            game_language::game_languages,
+            game_language::set_game_language,
+            game_language::gog_dlcs,
+            game_language::gog_install_dlc,
+            steam_dlc::steam_dlcs,
+            steam_dlc::steam_install_dlc,
+            epic_dlc::epic_dlcs,
+            epic_dlc::epic_install_dlc,
+            xbox_dlc::xbox_dlcs,
+            xbox_dlc::xbox_install_dlc,
             xbox_install_volumes,
             xbox_available_updates,
             start_xbox_update,
@@ -3746,14 +4288,20 @@ pub fn run() {
             queue_steam_updates,
             resume_steam_transfer,
             install_location_space,
+            steam_install_cancelable,
+            steam_install_withdrawal,
+            cancel_steam_install,
             cancel_install,
             external_installs::open_install_client,
             external_installs::resume_external_install,
+            external_installs::battlenet_update,
+            external_installs::ea_update,
             installs,
             installs_under_way,
             install_access,
             uninstall_game,
             move_installed_game,
+            move_destinations,
             cancel_game_move,
             installed_drives,
             app_suggestions,
@@ -3761,15 +4309,21 @@ pub fn run() {
             launch_game,
             dismiss_launch_curtain,
             launch_curtain_soundbite,
+            steam_update_client::licenses::steam_license_reply,
+            steam_update_client::chat::steam_chat_history,
+            steam_update_client::chat::steam_chat_send,
+            steam_update_client::chat::steam_chat_voice,
+            steam_update_client::friend_notices::steam_friend_events,
             steam_dialog_frame::steam_launch_prompt,
             steam_dialog_frame::steam_launch_respond,
-            steam_dialog_frame::steam_launch_open_native,
+            steam_dialog_frame::steam_launch_show,
             xenia_prompt::xenia_launch_prompt,
             xenia_prompt::xenia_launch_respond,
             xenia_prompt::xenia_launch_cancel,
             close_game,
             launcher::focus_battlenet_launch_client,
             switch_to_game,
+            app_opened_in_aster,
             running_games,
             app_in_front,
             app_choices,
@@ -3785,7 +4339,10 @@ pub fn run() {
             open_game_folder,
             game_folder_available,
             launch_arguments::game_launch_options_available,
+        launch_arguments::game_shortcut_arguments,
             launch_arguments::game_dualsense_default,
+            dualsense_support::open_pcgamingwiki,
+            launch_arguments::game_dualsense_live,
             power_status,
             power_action,
             quick_status,
@@ -3796,6 +4353,7 @@ pub fn run() {
             system_monitor::system_monitor_sample,
             system_monitor::system_monitor_glance,
             power_settings::power_settings_status,
+            set_download_activity,
             power_settings::power_settings_set_plan,
             power_settings::power_settings_set_boost,
             power_settings::power_settings_set_profile,
@@ -3833,14 +4391,21 @@ pub fn run() {
             shell_ready::aster_shell_boot_progress,
             client_log,
             accounts_status,
+            steam_family_activity,
+            steam_friend_activity,
+            steam_friends,
             steam_sign_in,
+            steam_qr_sign_in,
+            aurelia_steam::steam_downloads_status,
+            aurelia_steam::steam_downloads_sign_in,
+            aurelia_steam::steam_downloads_cancel_sign_in,
+            aurelia_steam::steam_downloads_sign_out,
+            aurelia_library::steam_verify_game,
             xbox_sign_in,
             disconnect_account,
             open_url,
-            open_steam_downloads,
             library::steam::steam_available_updates,
             launcher_updates::launcher_available_updates,
-            open_steam_store,
             open_xbox_store,
             xbox_store_home,
             xbox_store_page,
@@ -3859,7 +4424,7 @@ pub fn run() {
             steam_store_page,
             official_steam_artwork,
             art::gog_portrait,
-        ])
+        ]))
         .on_window_event(|window, event| {
             #[cfg(windows)]
             guide::panel_window_event(window, event);
@@ -3894,7 +4459,10 @@ pub fn run() {
         .expect("error while building Aster")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                store::finish_cache(app);
                 display_modes::revert();
+                #[cfg(windows)]
+                display_modes::sync_main(app, true);
                 #[cfg(windows)]
                 steam_awake::stop(app);
                 #[cfg(windows)]
@@ -3902,6 +4470,7 @@ pub fn run() {
                 gaming_mode::restore();
                 #[cfg(windows)]
                 device_sounds::stop();
+                diagnostics::journal::close();
             }
         });
 }

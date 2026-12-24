@@ -482,7 +482,14 @@ pub struct Plan {
     pub install_bytes: u64,
 }
 
+#[cfg(test)]
 pub fn plan(m: &Manifest, done: &dyn Fn(&FileEntry) -> bool) -> R<Plan> {
+    plan_with(m, done, &|_, _| false)
+}
+
+/// The same plan for an update: parts for which `local` answers true are read from the build
+/// already on the disk, so their chunks are neither fetched nor counted.
+pub fn plan_with(m: &Manifest, done: &dyn Fn(&FileEntry) -> bool, local: &dyn Fn(&FileEntry, &ChunkPart) -> bool) -> R<Plan> {
     let index: HashMap<Guid, usize> = m.chunks.iter().enumerate().map(|(i, c)| (c.guid, i)).collect();
     let mut p = Plan { files: vec![], chunk_order: vec![], uses: HashMap::new(), download_bytes: 0, write_bytes: 0, install_bytes: 0 };
     for (i, f) in m.files.iter().enumerate() {
@@ -494,6 +501,7 @@ pub fn plan(m: &Manifest, done: &dyn Fn(&FileEntry) -> bool) -> R<Plan> {
             let c = *index.get(&part.guid).ok_or(Error::Format("unknown chunk"))?;
             let chunk = &m.chunks[c];
             if part.offset as u64 + part.size as u64 > chunk.window_size.max(1) as u64 && chunk.window_size != 0 { return Err(Error::Format("part range")); }
+            if local(f, part) { continue; }
             let uses = p.uses.entry(c).or_insert(0);
             if *uses == 0 { p.chunk_order.push(c); p.download_bytes += chunk.file_size; }
             *uses += 1;

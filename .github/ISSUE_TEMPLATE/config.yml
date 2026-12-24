@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Latest version
+    url: https://github.com/LoZazaMastro/Aster/releases/latest
+    about: Many problems are already fixed there. Update before you report.
+  - name: Support Aster on Ko-fi
+    url: https://ko-fi.com/lozazamastro
+    about: Aster is free. A tip helps keep it going.

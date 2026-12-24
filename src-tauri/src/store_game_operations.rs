@@ -1,10 +1,12 @@
-//! Epic Games, GOG and Amazon Games installs, launches and uninstalls inside Aster, natively
-//! (epic_install.rs, gog_install.rs, amazon_games.rs), for the accounts signed in under
+//! Epic Games, GOG, Amazon Games and Ubisoft installs, launches and uninstalls inside Aster, natively
+//! (epic_install.rs, gog_install.rs, amazon_games.rs, store_ubisoft.rs), for the accounts signed in under
 //! Settings → General → Accounts. Games go to a game folder (`<folder>\<store>\<id>`): Aster's own
 //! (`<data>\Games`) or one the player chose in the install dialog, marked as Aster's own;
 //! installs made by the stores' own apps are never adopted or removed here.
 use crate::{
     amazon_games, amazon_manifest,
+    diagnostics::transfers::{self, Step},
+    failure::{Code, Failure},
     install::{self, Progress},
     model::{Game, Launch},
     store::AppState,
@@ -21,39 +23,165 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
+#[path = "store_disk_space.rs"]
+pub(crate) mod disk_space;
 #[path = "store_managed_updates.rs"]
 mod managed_updates;
-pub(crate) use managed_updates::{available_updates, record_inventory, start_update, validate_inventory_paths, AvailableUpdate};
+pub(crate) use managed_updates::{available_updates, extend_inventory, fits_beside, record_inventory, start_change, start_update, validate_inventory_paths, AvailableUpdate, Change};
 #[path = "store_game_move.rs"]
 mod game_move;
-pub(crate) use game_move::{drives, move_install, Drive};
+pub(crate) use game_move::{destinations as move_destinations, drives, epic_destinations, move_install, Drive, MoveDestination};
+#[cfg(windows)]
+pub(crate) use game_move::{gog_destinations, move_epic_launcher, move_gog_galaxy};
+#[path = "store_amazon_updates.rs"]
+mod amazon_updates;
+#[path = "store_ubisoft.rs"]
+mod ubisoft;
+pub(crate) use ubisoft::{can_verify as ubisoft_can_verify, start_verify as ubisoft_verify};
+pub(crate) use managed_updates::{can_check_files, start_file_check};
 
 const BAD: &str = "Aster couldn't verify this installation";
-const BUSY: &str = "A store operation is already running";
+/// One game already has an install, update, move or removal of its own under way. Other games
+/// of the same store are free: only downloads wait for each other.
+const GAME_BUSY: &str = "This game is still being installed, updated or moved. Wait for it to finish, or cancel it first.";
+/// The download is whole, but the program the store names isn't in it. The files stay.
+pub(crate) const PROGRAM_MISSING: Failure = Failure::fixed(Code::StoreProgramMissing, "The download finished but the game's program wasn't found");
+const PROGRAM_OUTSIDE: &str = "Choose a program inside the game's folder";
+/// A folder being removed carries this ending until its last file is gone.
+const REMOVING: &str = ".aster-removing";
 const PREFIX: &str = ".aster-managed-install";
 static JOBS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = LazyLock::new(Default::default);
 static EPIC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static AMAZON_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static GOG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Also keeps every Ubisoft transfer on one Demux socket: Ubisoft allows one per account.
+static UBISOFT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Game folders the player chose in the install dialog, most recent first (beside Aster's own).
 const LOCATIONS: &str = "install-locations.json";
 /// Downloads under way or interrupted, with what each one created: a canceled or failed download
 /// (or one interrupted by a crash, then canceled) leaves nothing behind.
 const PENDING: &str = "install-pending.json";
 static PENDING_LOCK: Mutex<()> = Mutex::new(());
+/// The install registries are read, changed and written back as a whole: one writer at a time,
+/// whichever game or store it works for.
+static REGISTRY_LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Store {
     Epic,
     Gog,
     Amazon,
+    Ubisoft,
+}
+
+/// The first entry owns the store until it has verified and published the result or
+/// finished cleanup. Admission happens before spawning so task scheduling cannot reorder it.
+static QUEUES: LazyLock<Mutex<HashMap<Store, Vec<String>>>> = LazyLock::new(Default::default);
+static CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+struct StoreTicket {
+    app: AppHandle,
+    store: Store,
+    id: String,
+}
+
+impl StoreTicket {
+    fn enqueue(app: &AppHandle, store: Store, id: &str, source: Option<&'static str>) -> Self {
+        let mut queues = QUEUES.lock().unwrap();
+        let queue = queues.entry(store).or_default();
+        queue.push(id.to_owned());
+        install::queued(app, id, source, queue.len() - 1);
+        crate::log::info(&format!("install {id} accepted, {} ahead", queue.len() - 1));
+        Self { app: app.clone(), store, id: id.into() }
+    }
+
+    async fn wait(&self, cancel: &AtomicBool) -> Result<(), Failure> {
+        loop {
+            let changed = CHANGED.notified();
+            if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
+            if QUEUES.lock().unwrap().get(&self.store).and_then(|q| q.first()) == Some(&self.id) {
+                return Ok(());
+            }
+            changed.await;
+        }
+    }
+}
+
+impl Drop for StoreTicket {
+    fn drop(&mut self) {
+        let mut queues = QUEUES.lock().unwrap();
+        if let Some(queue) = queues.get_mut(&self.store) {
+            queue.retain(|id| id != &self.id);
+            for (position, id) in queue.iter().enumerate() {
+                install::set_position(&self.app, id, position);
+            }
+        }
+        CHANGED.notify_waiters();
+    }
+}
+
+/// Reserve one title while opening its executable or removing it. Other titles can keep downloading.
+struct GameOperation(Option<String>);
+impl GameOperation {
+    fn claim(id: &str) -> Result<Self, String> {
+        let mut jobs = JOBS.lock().unwrap();
+        if jobs.contains_key(id) {
+            crate::failure::log("INFO", Code::StoreGameBusy, &format!("{id}: another operation on this game is under way"));
+            return Err(GAME_BUSY.into());
+        }
+        jobs.insert(id.to_owned(), Arc::new(AtomicBool::new(false)));
+        Ok(Self(Some(id.to_owned())))
+    }
+
+    // Serialize the paused event with start/cancel. Once it is visible,
+    // a new request must claim its own job, never the finishing one.
+    fn pause(&mut self, cancel: &AtomicBool, publish: impl FnOnce()) -> bool {
+        let mut jobs = JOBS.lock().unwrap();
+        if cancel.load(Ordering::Acquire) { return false; }
+        let Some(id) = self.0.take() else { return false };
+        jobs.remove(&id);
+        publish();
+        true
+    }
+}
+impl Drop for GameOperation {
+    fn drop(&mut self) {
+        if let Some(id) = &self.0 { JOBS.lock().unwrap().remove(id); }
+    }
+}
+
+pub(crate) async fn wait_for_store<'a>(
+    lock: &'a tokio::sync::Mutex<()>, cancel: &AtomicBool, id: &str,
+) -> Result<tokio::sync::MutexGuard<'a, ()>, Failure> {
+    use std::time::{Duration, Instant};
+    // Keep the same waiter across timeouts so a canceled job can leave the queue promptly
+    // without changing the order of the remaining jobs.
+    let mut waiting = std::pin::pin!(lock.lock());
+    let mut log_at = Instant::now() + Duration::from_secs(30);
+    loop {
+        if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
+        if let Ok(guard) = tokio::time::timeout(Duration::from_millis(500), &mut waiting).await {
+            if cancel.load(Ordering::Acquire) { return Err(Failure::canceled()); }
+            return Ok(guard);
+        }
+        if Instant::now() >= log_at {
+            crate::log::info(&format!("install {id} queued behind another store operation"));
+            log_at = Instant::now() + Duration::from_secs(300);
+        }
+    }
 }
 
 impl Store {
+    async fn wait(self, cancel: &AtomicBool, id: &str) -> Result<tokio::sync::MutexGuard<'static, ()>, Failure> {
+        wait_for_store(self.lock(), cancel, id).await
+    }
+
     fn lock(self) -> &'static tokio::sync::Mutex<()> {
         match self {
             Self::Epic => &EPIC_LOCK,
             Self::Gog => &GOG_LOCK,
-            Self::Amazon => crate::connected_catalogs::Catalog::Amazon.lock(),
+            Self::Amazon => &AMAZON_LOCK,
+            Self::Ubisoft => &UBISOFT_LOCK,
         }
     }
 }
@@ -79,23 +207,45 @@ fn provider(game: &Game) -> Option<Store> {
         "gog" if id.bytes().all(|b| b.is_ascii_digit()) && id.len() <= 20 => Some(Store::Gog),
         // Claims for other launchers ("web.…") have nothing to download from Amazon.
         "amazon" if !id.starts_with("web.") => Some(Store::Amazon),
+        // Ubisoft Connect's numeric game id, the one `uplay://launch` takes.
+        "ubisoft" if id.bytes().all(|b| b.is_ascii_digit()) && id.len() <= 10 => Some(Store::Ubisoft),
         _ => None,
     }
 }
 
 /// Whether this store game is one Aster installs itself. Epic and Amazon games always are (signed
-/// in or not: the page then says to sign in); GOG games when the GOG account is signed in to Aster,
-/// otherwise GOG Galaxy installs them as before (external_installs.rs).
-pub(crate) fn installable_with(game: &Game, gog_signed_in: bool) -> bool {
+/// in or not: the page then says to sign in); GOG and Ubisoft games when that account is signed in
+/// to Aster (`signed_in`), otherwise GOG Galaxy and Ubisoft Connect install them as before
+/// (external_installs.rs).
+pub(crate) fn installable_with(game: &Game, signed_in: bool) -> bool {
     match provider(game) {
-        Some(Store::Gog) => gog_signed_in,
+        Some(Store::Gog | Store::Ubisoft) => signed_in,
         Some(_) => true,
         None => false,
     }
 }
+/// An interrupted Aster download still belongs to Aster after sign-out.
+/// The install command checks the session again before resuming.
+pub(crate) fn pending_signed_in(data: &Path) -> HashSet<String> {
+    let _guard = PENDING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    read_pending(data).into_keys().filter(|id| id.starts_with("gog:") || id.starts_with("ubisoft:")).collect()
+}
+
+pub(crate) fn handles_install(game: &Game, signed_in: bool, interrupted: &HashSet<String>) -> bool {
+    installable_with(game, signed_in || (!game.installed && interrupted.contains(&game.id)))
+}
+
 pub(crate) fn installable(state: &AppState, game: &Game) -> bool {
-    let gog = game.source == "gog" && gog_signed_in(state);
-    installable_with(game, gog)
+    let needs_session = matches!(game.source.as_str(), "gog" | "ubisoft");
+    let session = match game.source.as_str() {
+        "gog" => gog_signed_in(state),
+        "ubisoft" => crate::ubisoft_direct::signed_in(state),
+        _ => false,
+    };
+    if !needs_session || session || game.installed {
+        return installable_with(game, session);
+    }
+    handles_install(game, false, &pending_signed_in(state.dir()))
 }
 fn gog_signed_in(state: &AppState) -> bool {
     state.user.lock().unwrap().accounts.external_store_sessions.contains_key("gog")
@@ -108,10 +258,12 @@ fn chosen_roots(app: &AppHandle) -> Vec<PathBuf> {
         .into_iter().map(PathBuf::from).filter(|p| p.is_absolute()).collect()
 }
 fn remember_root(app: &AppHandle, root: &Path) -> Result<(), String> {
+    static ROOTS: Mutex<()> = Mutex::new(());
+    let _guard = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
     let mut roots = chosen_roots(app);
     roots.retain(|p| p != root);
     roots.insert(0, root.to_owned());
-    roots.truncate(16);
+    // This is also the list of roots used to locate installed games. Never evict an older drive.
     let list: Vec<String> = roots.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     let file = app.state::<AppState>().dir().join(LOCATIONS);
     let tmp = file.with_extension("json.new");
@@ -168,12 +320,21 @@ pub(crate) struct InstallChoice {
     pub location: Option<String>,
     pub language: Option<String>,
     pub xbox_volume_id: Option<String>,
+    /// The game's program, picked by the player after a download whose own program wasn't found.
+    pub program: Option<String>,
+    /// The store's own client installs it: the player chose it, or Aster's own install of this game didn't
+    /// work. Andrea, 23 Dec: when Aster's own way fails, the right screen of the other program opens, in
+    /// front and driven by mouse, keyboard or pad, so nobody is left stuck.
+    #[serde(default)]
+    pub client: bool,
 }
 
 /// What the install dialog offers for one game.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InstallOptions {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    steam_libraries: Vec<crate::steam_install::SteamLibrary>,
     /// The suggested game folder (Aster adds `<store>\<id>` inside it).
     location: String,
     /// Free space there, when Windows says.
@@ -194,9 +355,9 @@ pub(crate) struct InstallOptions {
 }
 
 /// Languages Epic's games read from the `-epiclocale` launch parameter.
-const EPIC_LANGUAGES: [&str; 16] = ["ar", "de", "en", "es-ES", "es-MX", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "th", "tr", "zh-Hans", "zh-Hant"];
+pub(crate) const EPIC_LANGUAGES: [&str; 16] = ["ar", "de", "en", "es-ES", "es-MX", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "th", "tr", "zh-Hans", "zh-Hant"];
 
-fn epic_language(app_language: &str) -> String {
+pub(crate) fn epic_language(app_language: &str) -> String {
     let lower = app_language.to_ascii_lowercase();
     let primary = lower.split(['-', '_']).next().unwrap_or_default().to_owned();
     EPIC_LANGUAGES.iter().find(|l| l.eq_ignore_ascii_case(&lower)).or_else(|| match primary.as_str() {
@@ -223,16 +384,31 @@ pub(crate) fn free_bytes(dir: &Path) -> Option<u64> {
 
 /// The install dialog's choices for a game Aster installs itself.
 pub(crate) async fn options(app: &AppHandle, g: &Game, app_language: &str) -> Result<InstallOptions, String> {
+    if g.source == "steam" {
+        let steam_libraries = crate::steam_install::libraries().await?;
+        let preferred = steam_libraries.iter().find(|item| item.is_default)
+            .or_else(|| steam_libraries.first()).ok_or("No Steam library available")?;
+        return Ok(InstallOptions {
+            location: preferred.location.clone(), free_bytes: preferred.free_bytes, steam_libraries,
+            languages: vec![], language: None, language_locked: false, size_by_language: Default::default(),
+            downloads_language: false, size_bytes: g.size_bytes, partial_bytes: None,
+        });
+    }
     let store = provider(g).ok_or(BAD)?;
-    if !signed_in(app, g) { return Err(sign_in_needed(g)); }
+    if !signed_in(app, g) { return Err(sign_in_needed(g).into()); }
     let roots = install_roots(app);
     let pending = pending_for(app, &g.id);
     let partial = pending.as_ref().map(|r| PathBuf::from(&r.root))
         .or_else(|| roots.iter().find(|base| desired(base, g).join(PREFIX).is_file()).cloned());
-    let partial_bytes = partial.as_ref().map(|base| dir_size(&desired(base, g))).filter(|b| *b > 0);
+    let partial_dir = partial.as_ref().map(|base| desired(base, g));
     let language_locked = store == Store::Gog && partial.is_some();
     let root = partial.unwrap_or_else(|| default_root(app));
-    let free = free_bytes(if root.is_dir() { &root } else { root.ancestors().find(|p| p.is_dir()).unwrap_or(&root) });
+    let target = root.clone();
+    let (partial_bytes, free) = tauri::async_runtime::spawn_blocking(move || {
+        let partial = partial_dir.as_deref().map(disk_space::estimate).filter(|n| *n > 0);
+        let free = target.ancestors().find(|p| p.is_dir()).and_then(|path| disk_space::available(path, None));
+        (partial, free)
+    }).await.map_err(|_| BAD)?;
     let (languages, language, size, size_by_language) = match store {
         // Epic's launch locale is separate from the publisher's selective-download tags.
         Store::Epic => (Vec::new(), Some(epic_language(app_language)), None, Default::default()),
@@ -242,9 +418,9 @@ pub(crate) async fn options(app: &AppHandle, g: &Game, app_language: &str) -> Re
             let choices = crate::gog_install::options(&app.state::<AppState>(), g, previous, preferred).await?;
             (choices.available, choices.selected, Some(choices.size).filter(|s| *s > 0), choices.sizes)
         }
-        Store::Amazon => (Vec::new(), None, None, Default::default()),
+        Store::Amazon | Store::Ubisoft => (Vec::new(), None, None, Default::default()),
     };
-    Ok(InstallOptions { location: root.to_string_lossy().into_owned(), free_bytes: free, languages, language,
+    Ok(InstallOptions { steam_libraries: vec![], location: root.to_string_lossy().into_owned(), free_bytes: free, languages, language,
         language_locked, size_by_language, downloads_language: store == Store::Gog,
         size_bytes: size.or(g.size_bytes), partial_bytes })
 }
@@ -264,11 +440,15 @@ fn epic_registry_paths(dir: &Path) -> Vec<PathBuf> {
 
 /// Aster's own registry for a store, then the one earlier versions kept through Legendary/Nile.
 fn registries(app: &AppHandle, store: Store) -> Vec<PathBuf> {
-    let dir = app.state::<AppState>().dir().to_owned();
+    registry_files(app.state::<AppState>().dir(), store)
+}
+
+fn registry_files(dir: &Path, store: Store) -> Vec<PathBuf> {
     match store {
-        Store::Epic => epic_registry_paths(&dir),
+        Store::Epic => epic_registry_paths(dir),
         Store::Gog => vec![dir.join("gog-games").join("installed.json")],
-        Store::Amazon => vec![amazon_games::root(app).join("installed.json"), amazon_games::legacy(app).join("installed.json")],
+        Store::Ubisoft => vec![dir.join("ubisoft-games").join("installed.json")],
+        Store::Amazon => vec![amazon_games::root_in(dir).join("installed.json"), amazon_games::legacy_in(dir).join("installed.json")],
     }
 }
 
@@ -276,7 +456,7 @@ fn parse_registry(data: &[u8], store: Store) -> Option<HashMap<String, Value>> {
     let data: Value = serde_json::from_slice(data).ok()?;
     match store {
         Store::Amazon => data.as_array()?.iter().map(|row| Some((row["id"].as_str()?.to_owned(), row.clone()))).collect(),
-        Store::Epic | Store::Gog => Some(data.as_object()?.iter().map(|(id, row)| (id.clone(), row.clone())).collect()),
+        Store::Epic | Store::Gog | Store::Ubisoft => Some(data.as_object()?.iter().map(|(id, row)| (id.clone(), row.clone())).collect()),
     }
 }
 
@@ -310,8 +490,36 @@ pub(crate) fn epic_cloud_catalog(state: &AppState, game: &Game, install: &Path) 
     Some((namespace, item))
 }
 
+/// An installed game Aster manages: its folder and its registry row.
+pub(crate) fn managed_row(app: &AppHandle, g: &Game) -> Option<(PathBuf, Value)> {
+    let store = provider(g)?;
+    if !g.installed || !g.managed_install || matches!(store, Store::Amazon | Store::Ubisoft) { return None; }
+    let row = read_registry(app, store).remove(&g.source_id)?;
+    let (dir, _) = install_info_any(&install_roots(app), g, &row)?;
+    Some((dir, row))
+}
+
+/// The language an installed Epic game is started in (`-epiclocale`): its files are all on the
+/// disk, so another language takes effect the next time it starts.
+pub(crate) fn set_epic_language(app: &AppHandle, g: &Game, language: &str) -> Result<(), String> {
+    if provider(g) != Some(Store::Epic) { return Err(BAD.into()); }
+    let (_, mut row) = managed_row(app, g).ok_or(BAD)?;
+    row["language"] = Value::String(language.to_owned());
+    write_registry(app, Store::Epic, &g.source_id, Some(row))
+}
+
+/// Keeps the selective-download tags read for an Epic game installed before Aster recorded them,
+/// so the manifest is read only once.
+pub(crate) fn set_epic_install_tags(app: &AppHandle, g: &Game, tags: &[String]) -> Result<(), String> {
+    if provider(g) != Some(Store::Epic) { return Err(BAD.into()); }
+    let (_, mut row) = managed_row(app, g).ok_or(BAD)?;
+    row["install_tags"] = Value::from(tags.to_vec());
+    write_registry(app, Store::Epic, &g.source_id, Some(row))
+}
+
 /// Rewrites one store's registries with `id` set to `row`, or removed when `row` is None.
 fn write_registry(app: &AppHandle, store: Store, id: &str, row: Option<Value>) -> Result<(), String> {
+    let _writer = REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for (i, path) in registries(app, store).iter().enumerate() {
         let exists = path.is_file();
         if i == 1 && !exists { continue; }
@@ -322,7 +530,7 @@ fn write_registry(app: &AppHandle, store: Store, id: &str, row: Option<Value>) -
         };
         if !changed { continue; }
         let data = match store {
-            Store::Epic | Store::Gog => serde_json::to_vec_pretty(&rows.into_iter().collect::<serde_json::Map<_, _>>()),
+            Store::Epic | Store::Gog | Store::Ubisoft => serde_json::to_vec_pretty(&rows.into_iter().collect::<serde_json::Map<_, _>>()),
             Store::Amazon => serde_json::to_vec_pretty(&rows.into_values().collect::<Vec<_>>()),
         }.map_err(|_| BAD)?;
         if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|_| BAD)?; }
@@ -415,7 +623,7 @@ fn persist_info(g: &mut Game, dir: PathBuf, exe: PathBuf, row: &Value) {
 }
 pub(crate) fn apply_installed(app: &AppHandle, games: &mut [Game]) {
     let base = install_roots(app);
-    for (store, name) in [(Store::Epic, "epic"), (Store::Gog, "gog"), (Store::Amazon, "amazon")] {
+    for (store, name) in [(Store::Epic, "epic"), (Store::Gog, "gog"), (Store::Amazon, "amazon"), (Store::Ubisoft, "ubisoft")] {
         let entries = read_registry(app, store);
         for g in games.iter_mut().filter(|g| g.source == name) {
             if let Some((row, (dir, exe))) = entries
@@ -429,10 +637,25 @@ pub(crate) fn apply_installed(app: &AppHandle, games: &mut [Game]) {
 }
 pub(crate) fn scan_installed(app: &AppHandle, games: &mut Vec<Game>, sources: &crate::store::Sources) {
     let base = install_roots(app);
+    // A Ubisoft game Aster installed is also listed by Ubisoft Connect, which Aster tells of it
+    // (store_ubisoft.rs): Connect's entry for that same folder is Aster's install, one game.
+    if sources.ubisoft {
+        let rows = read_registry(app, Store::Ubisoft);
+        for g in games.iter_mut().filter(|g| g.source == "ubisoft" && !g.managed_install) {
+            let Some(row) = rows.get(&g.source_id) else { continue };
+            let Some((dir, exe)) = install_info_any(&base, g, row) else { continue };
+            let same = g.install_dir.as_deref().and_then(|d| fs::canonicalize(d.trim_end_matches(['\\', '/'])).ok())
+                .is_some_and(|d| fs::canonicalize(&dir).ok().as_ref() == Some(&d));
+            if !same { continue; }
+            if g.name == g.source_id { if let Some(title) = row["title"].as_str().filter(|t| !t.is_empty()) { g.name = title.to_owned(); } }
+            persist_info(g, dir, exe, row);
+        }
+    }
     let state = app.state::<AppState>();
     let cache = state.cache.lock().unwrap();
     let mut present: HashSet<String> = games.iter().map(|game| game.id.clone()).collect();
-    for (store, name, enabled) in [(Store::Epic, "epic", sources.epic), (Store::Gog, "gog", sources.gog), (Store::Amazon, "amazon", sources.amazon)] {
+    for (store, name, enabled) in [(Store::Epic, "epic", sources.epic), (Store::Gog, "gog", sources.gog), (Store::Amazon, "amazon", sources.amazon),
+        (Store::Ubisoft, "ubisoft", sources.ubisoft)] {
         if !enabled {
             continue;
         }
@@ -477,14 +700,15 @@ pub(crate) fn signed_in(app: &AppHandle, g: &Game) -> bool {
         Some(Store::Epic) => crate::external_stores::epic_signed_in(&app.state::<AppState>()),
         Some(Store::Gog) => gog_signed_in(&app.state::<AppState>()),
         Some(Store::Amazon) => app.state::<AppState>().user.lock().unwrap().accounts.amazon_linked && amazon_games::signed_in(app),
+        Some(Store::Ubisoft) => crate::ubisoft_direct::signed_in(&app.state::<AppState>()),
         None => false,
     }
 }
 
-/// What to tell the player when an Epic, GOG or Amazon game can't install from Aster yet.
-pub(crate) fn sign_in_needed(g: &Game) -> String {
-    let store = match g.source.as_str() { "epic" => "Epic Games", "gog" => "GOG", _ => "Amazon Games" };
-    format!("Sign in to {store} in Settings → General → Accounts to install this game")
+/// What to tell the player when an Epic, GOG, Amazon or Ubisoft game can't install from Aster yet.
+pub(crate) fn sign_in_needed(g: &Game) -> Failure {
+    let store = match g.source.as_str() { "epic" => "Epic Games", "gog" => "GOG", "ubisoft" => "Ubisoft", _ => "Amazon Games" };
+    Failure::new(Code::StoreSignInNeeded, format!("Sign in to {store} in Settings → General → Accounts to install this game"))
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -493,27 +717,7 @@ const NO_ROOM: &str = "There isn't enough free space in the chosen folder for th
 /// dialog asks the same: StoreInstallDialog.tsx).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn fits(free: u64, needed: u64) -> bool {
-    free >= needed.saturating_add(needed / 50).saturating_add(256 << 20)
-}
-
-/// Refuses an install that won't fit, with room to spare for the file system.
-pub(crate) fn ensure_space(dir: &Path, needed: u64) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
-        let mut free = 0u64;
-        let ok = unsafe {
-            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
-        };
-        let existing = dir_size(dir);
-        if ok != 0 && !fits(free.saturating_add(existing), needed) {
-            return Err(NO_ROOM.into());
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = (dir, needed);
-    Ok(())
+    needed.checked_add(needed / 50).and_then(|n| n.checked_add(256 << 20)).is_some_and(|minimum| free >= minimum)
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -534,6 +738,7 @@ fn prepare_install(app: &AppHandle, g: &Game, chosen: Option<&Path>, language: O
     let base = install_root(app, g, chosen);
     let dir = desired(&base, g);
     let data = app.state::<AppState>().dir().to_owned();
+    if transfer_committed(&data, &g.id)? { return Err(BAD.into()); }
     // An interrupted download of this game elsewhere goes first: the new one starts clean.
     if let Some(old) = read_pending(&data).remove(&g.id).filter(|r| Path::new(&r.dir) != dir) {
         discard(&data, &g.id, &old)?;
@@ -542,6 +747,7 @@ fn prepare_install(app: &AppHandle, g: &Game, chosen: Option<&Path>, language: O
     note_pending(&data, &g.id, |record| {
         record.root = base.to_string_lossy().into_owned();
         record.dir = dir.to_string_lossy().into_owned();
+        record.program_missing = false;
         if language.is_some() { record.language = language.map(str::to_owned); }
         for path in &missing {
             let path = path.to_string_lossy().into_owned();
@@ -587,7 +793,20 @@ struct Pending {
     created: Vec<String>,
     /// Last progress, for an interrupted download's page.
     percent: f32,
+    downloaded: u64,
     total: u64,
+    /// The download finished without the program the store names: shown as such after a restart too.
+    program_missing: bool,
+    /// The program the player picked for it, relative to the game's folder.
+    program: Option<String>,
+}
+
+impl Pending {
+    fn checkpoint(&mut self, percent: f32, downloaded: u64, total: u64) {
+        self.percent = percent.clamp(0.0, 99.9);
+        self.downloaded = downloaded;
+        self.total = total.max(downloaded);
+    }
 }
 
 fn read_pending(data: &Path) -> HashMap<String, Pending> {
@@ -616,7 +835,9 @@ fn forget_pending(data: &Path, id: &str) -> Result<(), String> {
     write_pending(data, &rows)
 }
 fn pending_for(app: &AppHandle, id: &str) -> Option<Pending> {
-    read_pending(app.state::<AppState>().dir()).remove(id)
+    let data = app.state::<AppState>().dir().to_owned();
+    let record = read_pending(&data).remove(id)?;
+    (transfer_committed(&data, id) == Ok(false)).then_some(record)
 }
 
 /// The folders above and including `dir` that don't exist yet, outermost first.
@@ -627,11 +848,36 @@ fn missing_folders(dir: &Path) -> Vec<PathBuf> {
     missing
 }
 
+// An installation is committed before the pending journal is cleared. A
+// crash, failed journal rewrite or failed legacy migration can leave both.
+// A stale transfer must never turn into an uninstall, including on retry.
+fn transfer_committed(data: &Path, id: &str) -> Result<bool, String> {
+    let (source, sid) = id.split_once(':').ok_or(BAD)?;
+    let store = match source {
+        "epic" => Store::Epic,
+        "gog" => Store::Gog,
+        "amazon" => Store::Amazon,
+        "ubisoft" => Store::Ubisoft,
+        _ => return Err(BAD.into()),
+    };
+    for path in registry_files(data, store) {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(BAD.into()),
+        };
+        let rows = parse_registry(&bytes, store).ok_or(BAD)?;
+        if rows.keys().any(|key| key.eq_ignore_ascii_case(sid)) { return Ok(true); }
+    }
+    Ok(false)
+}
+
 /// Removes everything a download wrote: the game's folder (all of it when the download created
 /// it, only its contents when it was there already and empty), then the folders it created
 /// around it once they're empty, then its record. Never touches a folder holding anything else:
 /// one without Aster's mark for this game and not created by the download stays as it is.
 fn discard(data: &Path, id: &str, record: &Pending) -> Result<(), String> {
+    if transfer_committed(data, id)? { return Err(BAD.into()); }
     let dir = PathBuf::from(&record.dir);
     let ours = |p: &Path| record.created.iter().any(|c| Path::new(c) == p);
     let expected = id.split_once(':').is_some_and(|(store, sid)| Path::new(&record.root).join(store).join(sid) == dir);
@@ -673,6 +919,45 @@ fn retry(mut job: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
     last
 }
 
+/// Renames a game's folder to its removal name, beside it. None when Windows refuses (a file in
+/// it is open) or an older leftover under that name isn't this game's to clear.
+fn set_aside(dir: &Path, id: &str) -> Option<PathBuf> {
+    let name = dir.file_name()?.to_str()?;
+    let doomed = dir.with_file_name(format!("{name}{REMOVING}"));
+    if fs::symlink_metadata(&doomed).is_ok() && (!managed_updates::owns_tree(&doomed, id) || fs::remove_dir_all(&doomed).is_err()) {
+        return None;
+    }
+    retry(|| fs::rename(dir, &doomed)).ok()?;
+    Some(doomed)
+}
+
+/// Deletes what earlier removals of this store's games couldn't: folders with the removal
+/// ending, beside the games and among their update generations, that carry Aster's mark for
+/// the game their name says. Anything else is left alone.
+fn sweep_set_aside(store_dir: &Path, source: &str) -> usize {
+    let mut removed = 0;
+    let mut sweep = |parent: &Path, id: Option<&str>| {
+        let Ok(entries) = fs::read_dir(parent) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(REMOVING)) else { continue };
+            let owner = format!("{source}:{}", id.unwrap_or(stem));
+            if managed_updates::owns_tree(&entry.path(), &owner) && fs::remove_dir_all(entry.path()).is_ok() { removed += 1; }
+        }
+    };
+    if !ordinary(store_dir) { return 0; }
+    sweep(store_dir, None);
+    let versions = store_dir.join(".aster-versions");
+    if ordinary(&versions) {
+        for game in fs::read_dir(&versions).into_iter().flatten().flatten() {
+            let path = game.path();
+            if !ordinary(&path) { continue; }
+            if let Some(id) = game.file_name().to_str() { sweep(&path, Some(id)); }
+        }
+    }
+    removed
+}
+
 /// Removes what this game's download left, if any (a cancel, a failure, a crash then a cancel).
 async fn discard_download(app: &AppHandle, id: &str) -> Result<(), String> {
     let data = app.state::<AppState>().dir().to_owned();
@@ -685,9 +970,14 @@ async fn discard_download(app: &AppHandle, id: &str) -> Result<(), String> {
 /// they go on or are canceled (and removed).
 pub(crate) fn interrupted(app: &AppHandle) -> Vec<Progress> {
     let running: HashSet<String> = JOBS.lock().unwrap().keys().cloned().collect();
-    read_pending(app.state::<AppState>().dir()).into_iter().filter(|(id, _)| !running.contains(id)).map(|(id, record)| {
-        let downloaded = dir_size(Path::new(&record.dir));
-        Progress { id, state: "paused".into(), percent: record.percent, downloaded, total: record.total.max(downloaded), error: None }
+    let data = app.state::<AppState>().dir().to_owned();
+    read_pending(&data).into_iter().filter(|(id, _)| {
+        !running.contains(id) && transfer_committed(&data, id) == Ok(false)
+    }).map(|(id, record)| {
+        let downloaded = if record.downloaded > 0 { record.downloaded } else { dir_size(Path::new(&record.dir)) };
+        let missing = record.program_missing.then_some(PROGRAM_MISSING);
+        Progress { id, state: "paused".into(), percent: record.percent, downloaded, total: record.total.max(downloaded),
+            error: missing.as_ref().map(|failure| failure.to_string()), error_code: missing.and_then(|failure| failure.code.published()) }
     }).collect()
 }
 
@@ -716,15 +1006,50 @@ fn safe_tree(dir: &Path) -> bool {
 fn progress(app: &AppHandle, g: &Game, state: &str, p: f32, bytes: u64, total: u64, err: Option<String>) {
     install::publish(
         app,
-        Progress { id: g.id.clone(), state: state.into(), percent: p, downloaded: bytes, total, error: err },
+        Progress { id: g.id.clone(), state: state.into(), percent: p, downloaded: bytes, total, error: err, error_code: None },
     );
 }
 
-async fn install_one(app: &AppHandle, g: &Game, choice: &InstallChoice, cancel: &AtomicBool) -> Result<(), String> {
+/// The same event with the failure's code beside its message.
+fn progress_failure(app: &AppHandle, g: &Game, state: &str, p: f32, bytes: u64, total: u64, failure: &Failure) {
+    install::publish(app, Progress { id: g.id.clone(), state: state.into(), percent: p, downloaded: bytes, total,
+        error: Some(failure.to_string()), error_code: failure.code.published() });
+}
+
+// Epic weights download and disk work equally. The last network byte can
+// precede the last write, and a rounded f32 can reach 100 one chunk early.
+fn payload_report(store: Store, percent: f32, bytes: u64, total: u64, due: bool) -> Option<(&'static str, f32)> {
+    let measured = store == Store::Epic && total > 0;
+    let installing = if measured { bytes >= total } else { percent >= 100.0 };
+    if installing {
+        Some(("installing", percent.min(100.0)))
+    } else if due {
+        Some(("downloading", if measured && percent >= 100.0 { 99.9 } else { percent }))
+    } else {
+        None
+    }
+}
+
+#[test]
+fn epic_last_chunk_reports_installation_without_waiting_for_the_next_sample() {
+    assert_eq!(payload_report(Store::Epic, 99.0, 98, 100, true), Some(("downloading", 99.0)));
+    assert_eq!(payload_report(Store::Epic, 99.5, 100, 100, false), Some(("installing", 99.5)));
+    assert_eq!(payload_report(Store::Epic, 100.0, 100, 100, false), Some(("installing", 100.0)));
+    assert_eq!(payload_report(Store::Epic, 100.0, u32::MAX as u64 - 1, u32::MAX as u64, true), Some(("downloading", 99.9)));
+    assert_eq!(payload_report(Store::Epic, 100.0, 0, 0, false), Some(("installing", 100.0)));
+    for store in [Store::Gog, Store::Amazon] {
+        assert_eq!(payload_report(store, 99.0, 100, 100, false), None);
+        assert_eq!(payload_report(store, 99.0, 100, 100, true), Some(("downloading", 99.0)));
+        assert_eq!(payload_report(store, 100.0, 100, 100, false), Some(("installing", 100.0)));
+    }
+}
+
+async fn install_one(app: &AppHandle, g: &Game, choice: &InstallChoice, cancel: &Arc<AtomicBool>,
+    latest: &mut Option<(f32, u64, u64)>) -> Result<(), Failure> {
     let store = provider(g).ok_or(BAD)?;
-    let _guard = store.lock().lock().await;
+    let _guard = store.wait(cancel, &g.id).await?;
     if cancel.load(Ordering::Acquire) {
-        return Err("canceled".into());
+        return Err(Failure::canceled());
     }
     if !signed_in(app, g) {
         return Err(sign_in_needed(g));
@@ -732,7 +1057,13 @@ async fn install_one(app: &AppHandle, g: &Game, choice: &InstallChoice, cancel: 
     let chosen = choice.location.as_deref().map(checked_root).transpose()?;
     if let Some(row) = row_for(app, g) {
         if checked_path_any(&install_roots(app), g, &row).is_none() {
-            return Err("The registry names an installation outside Aster's game folder".into());
+            // A folder deleted by hand, or a removal that stopped halfway, leaves a row with nothing
+            // behind it. It goes, and the install starts over; any other mismatch is still refused.
+            if !orphan_row(g, &row) {
+                return Err("The registry names an installation outside Aster's game folder".into());
+            }
+            write_registry(app, store, &g.source_id, None)?;
+            crate::failure::warn(Code::StoreOrphanRecordRemoved, &format!("install {}: dropped a registry row whose folder or mark is gone", g.id));
         }
     }
     let pending_language = pending_for(app, &g.id).and_then(|r| r.language);
@@ -744,97 +1075,445 @@ async fn install_one(app: &AppHandle, g: &Game, choice: &InstallChoice, cancel: 
     if !safe_tree(&dir) {
         return Err(BAD.into());
     }
-    progress(app, g, "downloading", 0.0, 0, 0, None);
     let data = app.state::<AppState>().dir().to_owned();
+    if let Some(picked) = choice.program.as_deref() {
+        let program = picked_program(&dir, picked).ok_or(PROGRAM_OUTSIDE)?;
+        note_pending(&data, &g.id, |record| record.program = Some(program))?;
+    }
+    crate::log::info(&format!("install {} started", g.id));
+    progress(app, g, "downloading", 0.0, 0, 0, None);
+    transfers::step(&g.id, Step::Account);
+    // A download that goes on first checks the files it already wrote, before its first report.
+    let mut checking = match store {
+        Store::Epic => dir.join(crate::epic_download::JOURNAL).is_file(),
+        Store::Gog => dir.join(crate::gog_download::JOURNAL).is_file(),
+        Store::Amazon | Store::Ubisoft => false,
+    };
+    if checking { install::show_phase(app, &g.id, Some(install::Phase::Verifying)); }
     let mut last = std::time::Instant::now();
     let mut noted = std::time::Instant::now();
     let mut report = |percent: f32, done: u64, total: u64| {
-        if last.elapsed().as_millis() >= 250 || percent >= 100.0 {
+        if std::mem::take(&mut checking) { install::show_phase(app, &g.id, None); }
+        if done > 0 { *latest = Some((percent, done, total)); }
+        if let Some((phase, value)) = payload_report(store, percent, done, total, last.elapsed().as_millis() >= 250) {
             last = std::time::Instant::now();
-            progress(app, g, "downloading", percent.min(99.9), done, total, None);
+            progress(app, g, phase, value, done, total, None);
+            if store == Store::Epic && phase == "installing" { transfers::step(&g.id, Step::Payload); }
         }
         // Now and then, for the page of a download a crash interrupts.
-        if noted.elapsed().as_secs() >= 5 {
+        if done > 0 && noted.elapsed().as_secs() >= 5 {
             noted = std::time::Instant::now();
-            let _ = note_pending(&data, &g.id, |r| { r.percent = percent.min(99.9); r.total = total; });
+            let _ = note_pending(&data, &g.id, |r| r.checkpoint(percent, done, total));
         }
     };
-    let row = match store {
-        Store::Epic => crate::epic_install::install(app, g, &dir, language, cancel, &mut report).await?,
-        Store::Gog => crate::gog_install::install(app, g, &dir, language, cancel, &mut report).await?,
-        Store::Amazon => amazon_games::install(app, g, &dir, cancel, &mut report).await?,
-    };
+    let row = install::for_transfer(app, &g.id, async {
+        Ok::<_, Failure>(match store {
+            Store::Epic => crate::epic_install::install(app, g, &dir, language, cancel, &mut report).await?,
+            Store::Gog => crate::gog_install::install(app, g, &dir, language, cancel, &mut report).await?,
+            Store::Amazon => amazon_games::install(app, g, &dir, cancel, &mut report).await?,
+            Store::Ubisoft => ubisoft::install(app, g, &dir, cancel, &mut report).await?,
+        })
+    }).await?;
     if cancel.load(Ordering::Acquire) {
-        return Err("canceled".into());
+        return Err(Failure::canceled());
     }
+    transfers::step(&g.id, Step::Registry);
     progress(app, g, "installing", 100.0, 0, 0, None);
-    write_registry(app, store, &g.source_id, Some(row))?;
-    if !managed(app, g) {
-        let _ = write_registry(app, store, &g.source_id, None);
-        return Err("The download finished but the game's program wasn't found".into());
+    // The install dialog's last folder may already belong to a different queued game.
+    // Validate the actual target before publishing a registry entry or changing search roots.
+    let root = dir.parent().and_then(Path::parent).ok_or(BAD)?;
+    let mut row = row;
+    if !install_info(root, g, &row).is_some_and(|(path, _)| path == dir) {
+        if checked_path(root, g, &row).as_ref() != Some(&dir) { return Err(BAD.into()); }
+        // The files are all there and verified; only the program the store names is missing
+        // (a launcher that isn't an .exe, a path the build no longer has). The player's own
+        // pick, when there is one, takes its place.
+        let picked = chosen_program(&data, &g.id).filter(|program| checked_exe(&dir, program).is_some());
+        let Some(program) = picked else {
+            let named = row.get("executable").and_then(Value::as_str).unwrap_or_default();
+            crate::failure::warn(Code::StoreProgramMissing, &format!("install {}: the store names {named:?} as the program, and the download has no such program", g.id));
+            return Err(PROGRAM_MISSING);
+        };
+        crate::log::info(&format!("install {}: using the program the player picked", g.id));
+        row["executable"] = Value::String(program);
     }
-    // Installed: the folder joins the ones Aster looks in, and the download's record goes.
-    let base = dir.parent().and_then(Path::parent).map(Path::to_owned);
-    if let Some(root) = base.filter(|r| !crate::paths::get().game_roots().contains(r)) { remember_root(app, &root)?; }
-    let _ = forget_pending(&data, &g.id);
+    if !crate::paths::get().game_roots().iter().any(|r| r == root) { remember_root(app, root)?; }
+    // Ubisoft Connect learns of the game only as it's committed, and forgets it if that fails.
+    let row = if store == Store::Ubisoft { ubisoft::record_with_connect(app, g, row, &dir).await } else { row };
+    let committed = write_registry(app, store, &g.source_id, Some(row.clone()));
+    if committed.is_err() && store == Store::Ubisoft { ubisoft::forget_connect_record(&row, &dir).await; }
+    committed?;
+    if forget_pending(&data, &g.id).is_err() {
+        crate::failure::warn(Code::StoreCleanupFailed, &format!("install {} committed with stale journal", g.id));
+    }
+    #[cfg(windows)]
+    run_prerequisites(store, g, &dir, &row);
     Ok(())
+}
+
+/// What a store ships inside a game to be run once after the install (Visual C++, DirectX…). Epic's own
+/// launcher, Legendary and Heroic run it; without it a game can fail to start on a PC that never had them.
+/// It runs after the game is installed and never fails the install; Windows asks for an administrator if
+/// the program needs one.
+#[cfg(windows)]
+fn run_prerequisites(store: Store, g: &Game, dir: &Path, row: &Value) {
+    let quoted = |args: Vec<String>| args.into_iter()
+        .map(|arg| if arg.contains(' ') && !arg.contains('"') { format!("\"{arg}\"") } else { arg }).collect::<Vec<_>>().join(" ");
+    let listed: Vec<(String, String)> = match store {
+        Store::Epic => row.pointer("/prereq/path").and_then(Value::as_str).filter(|path| !path.trim().is_empty())
+            .map(|path| (path.to_owned(), row.pointer("/prereq/args").and_then(Value::as_str).unwrap_or_default().to_owned()))
+            .into_iter().collect(),
+        Store::Amazon => std::fs::read_to_string(dir.join("fuel.json")).ok()
+            .map(|text| crate::amazon_manifest::post_install(&text)).unwrap_or_default()
+            .into_iter().map(|(command, args)| (command, quoted(args))).collect(),
+        _ => Vec::new(),
+    };
+    let steps: Vec<(PathBuf, String)> = listed.into_iter().filter_map(|(program, args)| {
+        // Ubisoft Connect's own setup is another program: Aster never installs it by itself.
+        let lower = program.to_ascii_lowercase();
+        if lower.contains("uplay") || lower.contains("ubisoft") { return None; }
+        checked_exe(dir, &program).map(|exe| (exe, args))
+    }).collect();
+    if steps.is_empty() { return; }
+    let id = g.id.clone();
+    std::thread::spawn(move || for (exe, args) in steps {
+        let name = exe.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        match crate::uninstall::run_installer(&exe, &args, std::time::Duration::from_secs(900)) {
+            Ok(code) => crate::log::info(&format!("install {id}: {name}, shipped with the game, was run after the install (exit {code:?})")),
+            Err(error) => crate::log::warn(&format!("install {id}: {name}, shipped with the game, was not run: {error}")),
+        }
+    });
 }
 pub(crate) fn start(app: &AppHandle, g: &Game, choice: InstallChoice) -> Result<(), String> {
     if !installable(&app.state::<AppState>(), g) {
         return Err(BAD.into());
     }
     if !signed_in(app, g) {
-        return Err(sign_in_needed(g));
+        return Err(sign_in_needed(g).into());
     }
+    let store = provider(g).ok_or(BAD)?;
     let token = Arc::new(AtomicBool::new(false));
-    {
+    let ticket = {
         let mut jobs = JOBS.lock().unwrap();
         if jobs.contains_key(&g.id) {
-            return Ok(());
+            // A finishing or non-transfer operation cannot supply progress to a new request.
+            return if install::active().iter().any(|row| row.id == g.id && row.state != "paused") {
+                Ok(())
+            } else {
+                Err(install::TRANSFER_BUSY.into())
+            };
         }
         jobs.insert(g.id.clone(), token.clone());
-    }
-    progress(app, g, "pending", 0.0, 0, 0, None);
+        StoreTicket::enqueue(app, store, &g.id, None)
+    };
     let app = app.clone();
     let g = g.clone();
     tauri::async_runtime::spawn(async move {
-        let result = install_one(&app, &g, &choice, &token).await;
-        JOBS.lock().unwrap().remove(&g.id);
+        let mut job = GameOperation(Some(g.id.clone()));
+        let mut latest = None;
+        let result = match ticket.wait(&token).await {
+            Ok(()) => install_one(&app, &g, &choice, &token, &mut latest).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = &result {
+            if error.is(Code::StoreProgramMissing) { keep_finished_download(&app, &g, store); }
+            if let Some(mut record) = retryable_install(store, error).then(|| pending_for(&app, &g.id)).flatten() {
+                if let Some((percent, done, total)) = latest {
+                    record.checkpoint(percent, done, total);
+                    let _ = note_pending(app.state::<AppState>().dir(), &g.id, |r| r.checkpoint(percent, done, total));
+                }
+                // Publish the pause before waking the next game, while JOBS still
+                // prevents a resume of this id. If cancellation won, hold the
+                // store until cleanup and the terminal notification have finished.
+                let mut held = Some(ticket);
+                if !job.pause(&token, || {
+                    progress_failure(&app, &g, "paused", record.percent, record.downloaded, record.total, error);
+                    drop(held.take());
+                }) {
+                    cancel_download(&app, &g).await;
+                }
+                return;
+            }
+        }
         match result {
             Ok(()) => {
                 update(&app, &g, true);
+                crate::log::info(&format!("install {} done", g.id));
                 progress(&app, &g, "done", 100.0, 0, 0, None)
             }
-            // Nothing of a download that didn't finish stays on the PC.
-            Err(e) if e == "canceled" => match discard_download(&app, &g.id).await {
-                Ok(()) => progress(&app, &g, "canceled", 0.0, 0, 0, None),
-                Err(left) => {
-                    crate::log::warn(&format!("install {} canceled, cleanup failed: {left}", g.id));
-                    progress(&app, &g, "error", 0.0, 0, 0, Some(left))
-                }
-            },
+            Err(e) if e.is(Code::StoreCanceled) => cancel_download(&app, &g).await,
             Err(e) => {
-                crate::log::warn(&format!("install {} failed: {e}", g.id));
+                crate::failure::warn(e.code.or(Code::StoreInstallFailed), &format!("install {} failed: {e}", g.id));
                 if let Err(left) = discard_download(&app, &g.id).await {
-                    crate::log::warn(&format!("install {} cleanup failed: {left}", g.id));
+                    crate::failure::warn(Code::StoreCleanupFailed, &format!("install {} cleanup failed: {left}", g.id));
                 }
-                progress(&app, &g, "error", 0.0, 0, 0, Some(e))
+                progress_failure(&app, &g, "error", 0.0, 0, 0, &e)
             }
         }
+        drop(ticket);
     });
     Ok(())
 }
+async fn cancel_download(app: &AppHandle, g: &Game) {
+    match discard_download(app, &g.id).await {
+        Ok(()) => progress(app, g, "canceled", 0.0, 0, 0, None),
+        Err(left) => {
+            crate::failure::warn(Code::StoreCleanupFailed, &format!("install {} canceled, cleanup failed: {left}", g.id));
+            progress(app, g, "error", 0.0, 0, 0, Some(left))
+        }
+    }
+}
+
+/// A whole download without its program stays where it is, marked so its page says why after a
+/// restart too. Its journal lists the files again, so the next try checks them instead of
+/// fetching them (GOG writes its own before it gives up: gog_install.rs).
+fn keep_finished_download(app: &AppHandle, g: &Game, store: Store) {
+    let data = app.state::<AppState>().dir().to_owned();
+    let Some(record) = read_pending(&data).remove(&g.id) else { return };
+    if store == Store::Epic {
+        if let Err(error) = managed_updates::journal_from_inventory(Path::new(&record.dir)) {
+            crate::failure::warn(Code::StoreCleanupFailed, &format!("install {}: the finished files couldn't be listed for the next try: {error}", g.id));
+        }
+    }
+    let _ = note_pending(&data, &g.id, |record| { record.program_missing = true; record.percent = 99.9; });
+}
+
+/// Whether `dir` is the stage of an update (`<root>\<store>\.aster-versions\<id>\<generation>`)
+/// rather than the folder of a first download.
+pub(crate) fn is_update_stage(dir: &Path) -> bool {
+    dir.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|name| name == ".aster-versions")
+}
+
+/// The program the player picked for a download whose own wasn't found, relative to its folder.
+pub(crate) fn chosen_program(data: &Path, id: &str) -> Option<String> {
+    read_pending(data).remove(id)?.program
+}
+
+/// The folder of a finished download that waits for its program, where the picker opens.
+pub(crate) fn pending_folder(app: &AppHandle, id: &str) -> Option<String> {
+    let record = read_pending(app.state::<AppState>().dir()).remove(id)?;
+    (record.program_missing && Path::new(&record.dir).is_dir()).then_some(record.dir)
+}
+
+/// A program picked in the game's folder, as the path the registry keeps: relative, with
+/// forward slashes, an .exe that really is inside `dir`.
+fn picked_program(dir: &Path, picked: &str) -> Option<String> {
+    let inside = fs::canonicalize(picked.trim()).ok()?;
+    let relative = inside.strip_prefix(fs::canonicalize(dir).ok()?).ok()?;
+    let parts: Vec<&str> = relative.components().map(|part| match part {
+        Component::Normal(name) => name.to_str(),
+        _ => None,
+    }).collect::<Option<_>>()?;
+    let program = parts.join("/");
+    checked_exe(dir, &program).map(|_| program)
+}
+
+/// Whether a registry row no longer has an installation behind it: the drive it names is
+/// there, but the game's folder is gone or no longer carries Aster's mark for this game.
+/// A row on a drive that isn't connected is no orphan: its game comes back with the drive.
+fn orphan_row(g: &Game, row: &Value) -> bool {
+    let Some(path) = row.get(if g.source == "amazon" { "path" } else { "install_path" }).and_then(Value::as_str) else { return true };
+    let dir = Path::new(path);
+    if !dir.is_absolute() { return true; }
+    if !dir.ancestors().last().is_some_and(Path::is_dir) { return false; }
+    let gone = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    match fs::symlink_metadata(dir) {
+        Err(error) => gone(&error),
+        Ok(meta) if !meta.is_dir() || crate::replaced_media::reparse_point(&meta) => false,
+        Ok(_) => match fs::read_to_string(dir.join(PREFIX)) {
+            Ok(mark) => mark != g.id,
+            Err(error) => gone(&error),
+        },
+    }
+}
+
+fn retryable_install(store: Store, error: &Failure) -> bool {
+    if error.is(Code::StoreSignInNeeded) { return true; }
+    // Amazon too: its installer keeps the files already there with the right hash (amazon_download.rs), so the
+    // whole download is never thrown away for a program the store names wrongly.
+    if error.is(Code::StoreProgramMissing) { return true; }
+    match store {
+        Store::Epic => error.is(Code::EpicUnavailable) || error.is(Code::EpicSignInAgain) || download_interrupted(error, Code::EpicNetwork),
+        Store::Gog => error.is(Code::GogUnavailable) || error.is(Code::GogSignInAgain) || download_interrupted(error, Code::GogNetwork),
+        Store::Amazon => error.is(Code::AmazonUnavailable) || error.is(Code::AmazonSignIn),
+        // The part files stay: the download goes on from them once Connect is closed, the
+        // account signed in again or Ubisoft's servers answer.
+        Store::Ubisoft => error.is(Code::UbisoftNetwork) || error.is(Code::UbisoftSignInAgain) || error.is(Code::UbisoftClientRunning),
+    }
+}
+
+// Expired CDN links are refreshed by the store on an explicit resume. Only the store's own
+// "servers didn't answer" failure counts, with no status or one of these.
+fn download_interrupted(error: &Failure, network: Code) -> bool {
+    error.is(network) && error.http.is_none_or(|status| matches!(status, 401 | 403 | 408 | 410 | 425 | 429 | 500..=599))
+}
+#[test]
+fn a_finished_download_without_its_program_waits_for_the_player() {
+    // The files stay and the page offers the picker, for every store that can go on from them.
+    for store in [Store::Epic, Store::Gog, Store::Ubisoft, Store::Amazon] { assert!(retryable_install(store, &PROGRAM_MISSING)); }
+    assert_eq!(PROGRAM_MISSING.code.published(), Some("store.program_missing"));
+
+    let dir = std::env::temp_dir().join(format!("aster-picked-program-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let game = dir.join("game");
+    fs::create_dir_all(game.join("bin")).unwrap();
+    fs::write(game.join("bin").join("Game.exe"), b"MZ").unwrap();
+    fs::write(game.join("readme.txt"), b"text").unwrap();
+    fs::write(dir.join("Other.exe"), b"MZ").unwrap();
+    let pick = |path: PathBuf| picked_program(&game, &path.to_string_lossy());
+    assert_eq!(pick(game.join("bin").join("Game.exe")).as_deref(), Some("bin/Game.exe"));
+    // Through `..` it still is the same file; anything outside the folder, or no program, is refused.
+    assert_eq!(pick(game.join("bin").join("..").join("bin").join("Game.exe")).as_deref(), Some("bin/Game.exe"));
+    assert_eq!(pick(dir.join("Other.exe")), None);
+    assert_eq!(pick(game.join("..").join("Other.exe")), None);
+    assert_eq!(pick(game.join("readme.txt")), None);
+    assert_eq!(pick(game.join("bin").join("Missing.exe")), None);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_registry_row_without_its_folder_is_an_orphan_only_on_a_present_drive() {
+    let dir = std::env::temp_dir().join(format!("aster-orphan-row-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let folder = dir.join("gog").join("1");
+    fs::create_dir_all(&folder).unwrap();
+    let g = crate::external_stores::entry("gog", "1".into(), "Orphan test", None).unwrap();
+    assert_eq!(g.id, "gog:1");
+    let row = |path: &Path| serde_json::json!({ "install_path": path.to_string_lossy() });
+    // The folder with this game's mark is an installation.
+    fs::write(folder.join(PREFIX), "gog:1").unwrap();
+    assert!(!orphan_row(&g, &row(&folder)));
+    // Another game's mark, no mark, no folder: nothing of this game is there.
+    fs::write(folder.join(PREFIX), "gog:2").unwrap();
+    assert!(orphan_row(&g, &row(&folder)));
+    fs::remove_file(folder.join(PREFIX)).unwrap();
+    assert!(orphan_row(&g, &row(&folder)));
+    fs::remove_dir_all(&folder).unwrap();
+    assert!(orphan_row(&g, &row(&folder)));
+    // A file in the folder's place is not Aster's to judge, and a row without a usable path is no installation.
+    fs::write(&folder, b"file").unwrap();
+    assert!(!orphan_row(&g, &row(&folder)));
+    assert!(orphan_row(&g, &serde_json::json!({})));
+    assert!(orphan_row(&g, &serde_json::json!({ "install_path": "relative\\folder" })));
+    // A drive that isn't connected keeps its games.
+    #[cfg(windows)]
+    {
+        let absent = ('D'..='Z').rev().map(|letter| format!("{letter}:\\")).find(|drive| !Path::new(drive).exists());
+        if let Some(drive) = absent { assert!(!orphan_row(&g, &row(&Path::new(&drive).join("Games").join("gog").join("1")))); }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_removed_game_is_set_aside_first_and_leftovers_are_swept_by_their_mark() {
+    let dir = std::env::temp_dir().join(format!("aster-set-aside-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let store = dir.join("gog");
+    let marked = |path: &Path, id: &str| { fs::create_dir_all(path).unwrap(); fs::write(path.join(PREFIX), id).unwrap(); fs::write(path.join("data.bin"), b"data").unwrap(); };
+    let game = store.join("1");
+    marked(&game, "gog:1");
+    let doomed = set_aside(&game, "gog:1").unwrap();
+    assert_eq!(doomed, store.join(format!("1{REMOVING}")));
+    assert!(!game.exists() && doomed.join("data.bin").is_file());
+    // A reinstall can use the name at once; removing it again clears the older leftover of the same game.
+    marked(&game, "gog:1");
+    assert_eq!(set_aside(&game, "gog:1"), Some(doomed.clone()));
+    // A folder under the removal name that isn't this game's blocks nothing and is never deleted.
+    let other = store.join("2");
+    marked(&other, "gog:2");
+    let foreign = store.join(format!("2{REMOVING}"));
+    fs::create_dir_all(&foreign).unwrap();
+    fs::write(foreign.join("keep.txt"), b"mine").unwrap();
+    assert_eq!(set_aside(&other, "gog:2"), None);
+    assert!(other.join("data.bin").is_file());
+    // The sweep removes marked leftovers beside the games and among update generations only.
+    let generation = store.join(".aster-versions").join("3").join(format!("{}{REMOVING}", "a".repeat(40)));
+    marked(&generation, "gog:3");
+    let live = store.join(".aster-versions").join("3").join("b".repeat(40));
+    marked(&live, "gog:3");
+    assert_eq!(sweep_set_aside(&store, "gog"), 2);
+    assert!(!doomed.exists() && !generation.exists());
+    assert!(foreign.join("keep.txt").is_file() && live.join("data.bin").is_file() && other.join("data.bin").is_file());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_game_at_work_never_blocks_another_of_the_same_store() {
+    let first = GameOperation::claim("gog:busy-test-1").unwrap();
+    assert_eq!(GameOperation::claim("gog:busy-test-1").err().as_deref(), Some(GAME_BUSY));
+    let second = GameOperation::claim("gog:busy-test-2");
+    assert!(second.is_ok());
+    drop(first);
+    assert!(GameOperation::claim("gog:busy-test-1").is_ok());
+}
+
+#[test]
+fn managed_pause_releases_the_old_job_and_respects_cancel() {
+    let id = "epic:PauseOwnershipTest";
+    let mut old = GameOperation::claim(id).unwrap();
+    let canceled = AtomicBool::new(true);
+    assert!(!old.pause(&canceled, || panic!("canceled before pause")));
+    assert!(GameOperation::claim(id).is_err());
+    canceled.store(false, Ordering::Release);
+    assert!(old.pause(&canceled, || {}));
+    let resumed = GameOperation::claim(id).unwrap();
+    drop(old);
+    assert!(GameOperation::claim(id).is_err());
+    drop(resumed);
+    assert!(GameOperation::claim(id).is_ok());
+}
+
+#[test]
+fn managed_pause_accepts_only_recognized_retryable_responses() {
+    let stores = [(Store::Epic, Code::EpicNetwork, crate::epic_download::network_error as fn(Option<u16>) -> Failure),
+        (Store::Gog, Code::GogNetwork, crate::gog_download::network_error)];
+    for (store, network, error) in stores {
+        assert!(download_interrupted(&error(None), network) && retryable_install(store, &error(None)));
+        for code in [403, 408, 429, 503] {
+            assert!(download_interrupted(&error(Some(code)), network));
+            assert!(error(Some(code)).message().ends_with(&format!(" (HTTP {code})")));
+        }
+        for code in [400, 200, 404] {
+            assert!(!download_interrupted(&error(Some(code)), network) && !retryable_install(store, &error(Some(code))));
+        }
+        // The same words without the code are not the store's own failure.
+        assert!(!download_interrupted(&Failure::from(error(None).message()), network));
+        for other in [Failure::canceled(), "Couldn't write the game files".into(), "Epic download failed verification".into(), "Not enough space".into()] {
+            assert!(!download_interrupted(&other, network) && !retryable_install(store, &other));
+        }
+    }
+    assert!(retryable_install(Store::Epic, &crate::epic_install::UNAVAILABLE));
+    assert!(retryable_install(Store::Gog, &crate::gog_install::SIGN_IN_AGAIN));
+    assert!(retryable_install(Store::Amazon, &crate::amazon_download::SIGN_IN));
+    assert!(!retryable_install(Store::Amazon, &crate::amazon_games::UNAVAILABLE));
+    assert!(!retryable_install(Store::Epic, &crate::gog_install::UNAVAILABLE));
+    assert!(retryable_install(Store::Gog, &Failure::fixed(Code::StoreSignInNeeded, "Sign in to GOG")));
+}
+
+#[test]
+fn managed_pause_accepts_old_journals_and_keeps_real_transfer_counts() {
+    let mut pending: Pending = serde_json::from_str(r#"{"percent":33,"total":4096}"#).unwrap();
+    assert_eq!(pending.downloaded, 0);
+    pending.checkpoint(28.0, 3250000, 12000000);
+    assert_eq!((pending.percent, pending.downloaded, pending.total), (28.0, 3250000, 12000000));
+    pending.checkpoint(100.0, 9, 0);
+    assert_eq!((pending.percent, pending.downloaded, pending.total), (99.9, 9, 9));
+}
+
 /// Stops a download Aster is running, or removes what an interrupted one left; false when this
 /// game has neither.
 pub(crate) fn cancel(app: &AppHandle, id: &str) -> bool {
     if let Some(token) = JOBS.lock().unwrap().get(id) {
         token.store(true, Ordering::Release);
+        CHANGED.notify_waiters();
         return true;
     }
     if !read_pending(app.state::<AppState>().dir()).contains_key(id) { return false; }
+    let Ok(job) = GameOperation::claim(id) else { return false };
     let (app, id) = (app.clone(), id.to_owned());
     tauri::async_runtime::spawn(async move {
-        let p = |state: &str, error: Option<String>| Progress { id: id.clone(), state: state.into(), percent: 0.0, downloaded: 0, total: 0, error };
+        let _job = job;
+        let p = |state: &str, error: Option<String>| Progress { id: id.clone(), state: state.into(), percent: 0.0, downloaded: 0, total: 0, error, error_code: None };
         match discard_download(&app, &id).await {
             Ok(()) => install::publish(&app, p("canceled", None)),
             Err(left) => install::publish(&app, p("error", Some(left))),
@@ -880,7 +1559,8 @@ fn update(app: &AppHandle, g: &Game, installed: bool) {
 }
 pub(crate) async fn uninstall(app: &AppHandle, g: &Game) -> Result<(), String> {
     let store = provider(g).ok_or(BAD)?;
-    let _guard = store.lock().try_lock().map_err(|_| BUSY)?;
+    // Only this game is reserved: another game of the same store may be downloading meanwhile.
+    let _operation = GameOperation::claim(&g.id)?;
     let row = row_for(app, g).ok_or(BAD)?;
     let dir = checked_path_any(&install_roots(app), g, &row).ok_or(BAD)?;
     if !safe_tree(&dir) {
@@ -888,28 +1568,53 @@ pub(crate) async fn uninstall(app: &AppHandle, g: &Game) -> Result<(), String> {
     }
     let store_dir = install_roots(app).into_iter().find(|base| checked_path(base, g, &row).as_ref() == Some(&dir))
         .ok_or(BAD)?.join(&g.source);
+    // A stale journal must not reappear as a paused install after the
+    // registered copy is removed. Never discard data from another location.
+    {
+        let data = app.state::<AppState>().dir().to_owned();
+        if let Some(record) = read_pending(&data).get(&g.id) {
+            if Path::new(&record.dir) == dir { forget_pending(&data, &g.id)?; }
+        }
+    }
+    // Check processes outside Aster immediately before touching the files.
+    // The folder is set aside under another name first: Windows refuses that while any file in
+    // it is open, so a game still in use stays whole and registered. Only then does the row go,
+    // and the files last; whatever can't be deleted yet is swept later, never left registered.
+    let handle = app.clone();
     let target = dir.clone();
     let game = g.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        fs::remove_dir_all(&target)?;
-        if store != Store::Amazon { managed_updates::remove_retired(&game, &store_dir, &target); }
-        Ok::<(), std::io::Error>(())
+    let doomed = tauri::async_runtime::spawn_blocking(move || {
+        if managed_updates::game_running(&handle, &game, &target) { return Err("Close the game first"); }
+        set_aside(&target, &game.id).ok_or("Some game files are in use. Close the game and try again.")
     }).await
-        .map_err(|_| BAD)?.map_err(|_| "Some game files are in use. Close the game and try again.")?;
-    write_registry(app, store, &g.source_id, None)?;
+        .map_err(|_| BAD)??;
+    if let Err(error) = write_registry(app, store, &g.source_id, None) {
+        let _ = fs::rename(&doomed, &dir);
+        return Err(error);
+    }
+    let game = g.clone();
+    let active = dir.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if retry(|| fs::remove_dir_all(&doomed)).is_err() {
+            crate::failure::warn(Code::StoreRetiredCopyKept, &format!("uninstall {}: some files are still in use; they go at the next start", game.id));
+        }
+        if store != Store::Amazon { managed_updates::remove_retired(&game, &store_dir, &active); }
+        sweep_set_aside(&store_dir, &game.source);
+    }).await;
+    if store == Store::Ubisoft { ubisoft::forget_connect_record(&row, &dir).await; }
     update(app, g, false);
     let _ = app.emit("game-uninstalled", &g.id);
     Ok(())
 }
 pub(crate) fn launch(app: &AppHandle, g: &Game, extra: &[std::ffi::OsString]) -> Result<Option<u32>, String> {
     let store = provider(g).ok_or(BAD)?;
-    let _operation = store.lock().try_lock().map_err(|_| BUSY)?;
-    if JOBS.lock().unwrap().contains_key(&g.id) { return Err(BUSY.into()); }
+    let _operation = GameOperation::claim(&g.id)?;
     let row = row_for(app, g).ok_or(BAD)?;
     let (dir, exe) = install_info_any(&install_roots(app), g, &row).ok_or(BAD)?;
     match store {
         Store::Epic => crate::epic_install::launch(app, &row, &exe, extra),
         Store::Gog => crate::gog_install::launch(&dir, &exe, &row, extra),
+        Store::Ubisoft => ubisoft::launch(&g.source_id, &dir, &exe, &row, extra),
         Store::Amazon => {
             let (exe, args, cwd) = amazon_plan(&dir).ok_or(BAD)?;
             let child = std::process::Command::new(&exe)
@@ -926,8 +1631,43 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[tokio::test]
+    async fn amazon_download_does_not_reserve_catalog_and_cancel_wins_at_handoff() {
+        assert!(!std::ptr::eq(Store::Amazon.lock(), crate::connected_catalogs::Catalog::Amazon.lock()));
+        let catalog = tokio::sync::Mutex::new(());
+        let sync = catalog.lock().await;
+        let cancel = AtomicBool::new(false);
+        let mut queued = std::pin::pin!(wait_for_store(&catalog, &cancel, "amazon:test"));
+        assert!(futures::poll!(&mut queued).is_pending());
+        cancel.store(true, Ordering::Release);
+        drop(sync);
+        assert!(matches!(queued.await, Err(error) if error.is(Code::StoreCanceled)));
+        assert!(catalog.try_lock().is_ok());
+    }
+
+    #[test]
+    fn unrelated_games_can_launch_during_a_download() {
+        let first = GameOperation::claim("epic:TestA").unwrap();
+        assert!(GameOperation::claim("epic:TestA").is_err());
+        let _other = GameOperation::claim("epic:TestB").unwrap();
+        drop(first);
+        assert!(GameOperation::claim("epic:TestA").is_ok());
+    }
+
     fn game(provider: &str, id: &str) -> Game {
         crate::external_stores::entry(provider, id.into(), "Aster QA", None).unwrap()
+    }
+
+    #[test]
+    fn signed_out_gog_only_keeps_its_own_interrupted_install() {
+        let mut a = game("gog", "1234");
+        let b = game("gog", "1235");
+        let interrupted = HashSet::from([a.id.clone()]);
+        assert!(handles_install(&a, false, &interrupted));
+        assert!(!handles_install(&b, false, &interrupted));
+        assert!(handles_install(&b, true, &interrupted));
+        a.installed = true;
+        assert!(!handles_install(&a, false, &interrupted));
     }
 
     #[test]
@@ -1027,6 +1767,35 @@ mod tests {
         assert!(read_pending(&data).is_empty());
         fs::remove_dir_all(data).unwrap();
         fs::remove_dir_all(games).unwrap();
+    }
+
+    #[test]
+    fn stale_transfer_cannot_discard_a_committed_game() {
+        for (store, folder) in [("epic", "epic-games"), ("epic", "epic-legendary"), ("gog", "gog-games"),
+            ("amazon", "amazon-games"), ("amazon", "amazon-nile/nile")] {
+            let data = scratch("stale-journal");
+            let id = format!("{store}:123");
+            let dir = partial_download(&data, &data.join("games"), &id);
+            let record = read_pending(&data).remove(&id).unwrap();
+            let registry = data.join(folder).join("installed.json");
+            fs::create_dir_all(registry.parent().unwrap()).unwrap();
+            fs::write(dir.join("game.exe"), b"keep").unwrap();
+            let row = if store == "amazon" { serde_json::json!([{"id":"123", "install_path":dir}]) }
+                else { serde_json::json!({"123":{"install_path":dir}}) };
+            fs::write(&registry, row.to_string()).unwrap();
+            assert_eq!(transfer_committed(&data, &id), Ok(true));
+            assert!(discard(&data, &id, &record).is_err());
+            assert_eq!(fs::read(dir.join("game.exe")).unwrap(), b"keep");
+            fs::write(&registry, b"{").unwrap();
+            assert!(transfer_committed(&data, &id).is_err());
+            assert!(discard(&data, &id, &record).is_err());
+            assert!(read_pending(&data).contains_key(&id));
+            fs::write(&registry, if store == "amazon" { r#"[{"id":"456"}]"# } else { r#"{"456":{}}"# }).unwrap();
+            assert_eq!(transfer_committed(&data, &id), Ok(false));
+            discard(&data, &id, &record).unwrap();
+            assert!(!dir.exists());
+            fs::remove_dir_all(data).unwrap();
+        }
     }
 
     #[test]

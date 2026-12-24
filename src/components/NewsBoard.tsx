@@ -11,7 +11,7 @@ import { AsterLoader } from "./AsterLoader";
 import { Img } from "./Img";
 import { artEdge } from "../artLoader";
 import { SetupScroll } from "./SetupScroll";
-import { useArticlePicture, type Headline } from "./controlCenterNews";
+import { FailedArticlePicture, useArticlePicture, type Headline } from "./controlCenterNews";
 import { nextNewsCard } from "./newsSpatialFocus";
 import "./control-center-news.css";
 
@@ -48,7 +48,8 @@ function NewsTile({ item, index, active, scroller, date, onFocus, onOpen }: {
   const [columns, rows] = spans[index % spans.length];
   const tile = useRef<HTMLButtonElement>(null);
   const [visible, setVisible] = useState(index < 5);
-  const { image, settled } = useArticlePicture(visible ? item : undefined);
+  const [broken, setBroken] = useState<readonly string[]>([]);
+  const { image, settled } = useArticlePicture(visible ? item : undefined, broken);
 
   useEffect(() => {
     const node = tile.current;
@@ -70,7 +71,8 @@ function NewsTile({ item, index, active, scroller, date, onFocus, onOpen }: {
       {/* Andrea, 17 Dec: some publishers (NPR) serve pictures several thousand pixels wide, and
           decoding them made moving through the board crawl. Each picture comes as a copy scaled to
           what its tile shows (a lead tile: about the screen's height; the others: a cover's size). */}
-      {image && <Img className="cc-news-tile-image" srcs={[image]} cacheLocalCover edge={rows === 2 ? artEdge.large() : artEdge.cover()} />}
+      {image && <Img key={image} className="cc-news-tile-image" srcs={[image]} cacheLocalCover edge={rows === 2 ? artEdge.large() : artEdge.cover()}
+        fallback={<FailedArticlePicture src={image} record={setBroken} />} />}
       <span className="cc-news-story">
         <strong>{item.title}</strong>
         <span>{item.source}{item.date > 0 && <> · <time dateTime={new Date(item.date).toISOString()}>{formatCalendarDate(date, item.date)}</time></>}</span>
@@ -89,7 +91,7 @@ export function NewsBoard({
   const activeArticle = headlines.find((entry) => entry.key === selected) ?? headlines[0];
   const activeKey = activeArticle?.key;
   const date = new Intl.DateTimeFormat(locale(), { month: "short", day: "numeric" });
-  const shoulder = primary ? ["lb", "rb"] as const : ["lt", "rt"] as const;
+  const shoulder = ["lb", "rb"] as const;
 
   const chooseCategory = (id: string) => {
     if (id !== category) scroller.current?.scrollTo(0, 0);
@@ -132,7 +134,7 @@ export function NewsBoard({
       // Every category stays in the row and the row scrolls (Andrea, 17 Dec: moving right hid all but two).
       ? <SectionRibbon active preserveSpace={false} items={categories} value={category} label={t("Categories")} onSelect={chooseCategory} showAll />
       : <header className="cc-news-head">
-          <FilterRibbon items={categories} value={category} label={t("Categories")} onSelect={chooseCategory} showAll />
+          <FilterRibbon appearance="text" buttons={[...shoulder]} items={categories} value={category} label={t("Categories")} onSelect={chooseCategory} showAll />
         </header>}
     <SetupScroll className="cc-news-scroll" frameClassName="is-panel-list cc-news-scroll-frame" viewportRef={scroller} label={t("News")}>
       {headlines.length > 0 ? <div className="cc-news-wall" data-count={headlines.length} data-dir={direction} ref={wall}>

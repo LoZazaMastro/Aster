@@ -21,7 +21,9 @@ import { DisplayModeConfirmation, useDisplayControls } from "./DisplayModePanel"
 import { FilterRibbon } from "./FilterRibbon";
 import { useHints, type Hint } from "./Hints";
 import { SpeakerTestPanel } from "./SpeakerTestPanel";
-import { PowerSettingsPanel } from "./PowerSettingsPanel";
+import { isPowerControl, usePowerControls } from "../usePowerControls";
+import { ScrollingText } from "./ScrollingText";
+import { SettingsShortcutIcon } from "./SettingsShortcutIcon";
 import { PreferenceDropdown, type PreferenceOption, type PreferenceTrigger } from "./PreferenceDropdown";
 import { SystemMonitor } from "./SystemMonitor";
 import { VolumeSlider } from "./VolumeSlider";
@@ -32,10 +34,10 @@ type Base = { id: string; label: string; icon: string; detail?: string };
 type Level = Base & { kind: "level"; value: number; scale?: RadeonScale; set: (value: number) => void; adjust: (direction: -1 | 1) => void };
 type Toggle = Base & { kind: "toggle"; checked: boolean; run: () => void };
 type Action = Base & { kind: "action"; run: () => void };
-type Choice = Base & { kind: "choice"; value: string; options: readonly PreferenceOption[]; select: (id: string) => void };
+type Choice = Base & { kind: "choice"; onOpen?: () => void; value: string; options: readonly PreferenceOption[]; select: (id: string) => void };
 type Control = Level | Toggle | Action | Choice;
 type Group = "display" | "sound" | "performance" | "amd" | "nvidia" | "lossless";
-export type QuickPage = "speakers" | "system" | "power";
+export type QuickPage = "speakers" | "system";
 export type QuickDevice = {
   quick: Quick | null;
   audio: AudioEndpoints | null;
@@ -86,7 +88,7 @@ function endpointChoice(kind: AudioDeviceKind, options: AudioEndpoint[], selecte
 }
 
 type DisplayControls = ReturnType<typeof useDisplayControls>;
-const displayPins = new Set(["display-monitor", "resolution", "refresh", "hdr"]);
+const displayPins = new Set(["display-output", "display-monitor", "resolution", "refresh", "hdr"]);
 
 function displayChoice(id: string, label: string, icon: string, control: DisplayControls["resolution"]): Choice[] {
   return control ? [{ id, label, icon, kind: "choice", ...control,
@@ -101,10 +103,11 @@ function deviceLevel(channel: Channel, label: string, icon: string, value: numbe
 }
 
 function useOptions({ quick, audio, selectAudio, selectSpatialAudio, setLevel }: QuickDevice, openPage: (page: QuickPage) => void,
-  display: DisplayControls, details = false): Record<Group, Control[]> {
+  display: DisplayControls, details = false, host?: RefObject<HTMLElement | null>): Record<Group, Control[]> {
   const settings = useStore((state) => state.settings);
   const prefs = settings?.aster;
   const savedPins = usePins();
+  const power = usePowerControls(isTauri && (details || savedPins.some(isPowerControl)), host);
   const radeon = useRadeonControls(details || savedPins.some((id) => id.startsWith("amd:")));
   const nvidia = useNvidiaControls(details || savedPins.some((id) => id.startsWith("nvidia:")));
   const lossless = useLosslessScaling(details || savedPins.some((id) => id.startsWith("lossless:")));
@@ -113,7 +116,11 @@ function useOptions({ quick, audio, selectAudio, selectSpatialAudio, setLevel }:
   return {
     display: [
       ...deviceLevel("brightness", "Brightness", "displayBrightness", quick?.brightness, setLevel),
-      ...displayChoice("display-monitor", t("Display"), "startupScreen", display.monitor),
+      // With one screen there is nothing to choose from here; Settings › Video shows both all the same.
+      ...(display.monitor && display.monitor.options.length > 1 ? [
+        ...displayChoice("display-output", t("Show Aster and games on"), "startupScreen", display.output),
+        ...displayChoice("display-monitor", t("Display"), "startupScreen", display.monitor),
+      ] : []),
       ...displayChoice("resolution", t("Display resolution"), "layoutFull", display.resolution),
       ...displayChoice("refresh", t("Refresh rate"), "refreshRate", display.refresh),
       ...(hdr ? [{ id: "hdr", label: "HDR", icon: "hdr", kind: "toggle" as const,
@@ -138,8 +145,8 @@ function useOptions({ quick, audio, selectAudio, selectSpatialAudio, setLevel }:
       { id: "speakers", label: t("Test speakers"), icon: "audioWave", kind: "action", run: () => openPage("speakers") },
     ],
     performance: [
+      ...power,
       { id: "system", label: t("System monitor"), icon: "activity", kind: "action", run: () => openPage("system") },
-      ...(isTauri ? [{ id: "power", label: t("Power and processor"), icon: "emulator", kind: "action" as const, run: () => openPage("power") }] : []),
     ],
     nvidia: nvidia.map((control) => control.toggle
       ? { ...control, icon: "video", kind: "toggle", checked: control.value === "1", run: () => control.select(control.value === "1" ? "0" : "1") }
@@ -261,10 +268,20 @@ function useQuickChoice(controls: Control[], root: RefObject<HTMLDivElement | nu
   useHints([["a", "Select"], ["b", "Back"], ["home", "Close"]], priority + 1, active && !!selection);
   return { id, optionFocus, setOptionFocus, apply, dismiss, open: (control: Choice) => {
     if (id === control.id) return dismiss();
+    if (!control.options.length) return "silent" as const;
+    control.onOpen?.();
     setId(control.id);
     setOptionFocus(control.options.some((option) => option.id === control.value) ? control.value : control.options[0]?.id ?? "");
     return "silent" as const;
   } };
+}
+
+function QuickLabel({ id, label, icon }: Pick<Control, "id" | "label" | "icon">) {
+  const fallback = <AsterIcon name={icon} />;
+  return <>
+    {isPowerControl(id) ? <SettingsShortcutIcon id={id} fallback={fallback} /> : fallback}
+    <strong><ScrollingText text={label} /></strong>
+  </>;
 }
 
 function Tile({ control, focused, editing, pinned, dashboard, onFocus, activate, onSliderFocus, choices }: {
@@ -290,12 +307,11 @@ function Tile({ control, focused, editing, pinned, dashboard, onFocus, activate,
       aria-pressed={slider ? !!editing : undefined}
       aria-label={dashboard && slider ? `${control.label} ${valueLabel}` : undefined}
       onFocus={onFocus} onClick={activate} {...trigger}>
-      <AsterIcon name={control.icon} />
-      <strong>{control.label}</strong>
+      <QuickLabel {...control} />
       {slider ? !dashboard && <output>{valueLabel}</output> : control.kind === "toggle" ?
         <span aria-hidden="true" className={`switch${control.checked ? " on" : ""}`}><span /></span>
         : dashboard && control.id === "system" ? <SystemGlance />
-          : control.detail && <span className="cc-quick-detail" title={control.detail}>{control.detail}</span>}
+          : control.detail && <ScrollingText className="cc-quick-detail" text={control.detail} />}
       {pinned && <PinMark label={t("Pinned")} />}
       {control.kind === "choice" && <svg className="cc-quick-choice-caret" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="m5 7 5 5 5-5" /></svg>}
     </button>
@@ -361,9 +377,9 @@ function usePinFaces(ids: string[], controls: Control[]) {
 function PendingPin({ face }: { face?: PinFace }) {
   return <div inert aria-hidden="true" className={`cc-quick-tile cc-quick-pending${face?.kind === "level" ? " is-level" : ""}`}>
     <div className="cc-quick-control">
-      {face && <><AsterIcon name={face.icon} /><strong>{face.label}</strong>
+      {face && <><QuickLabel {...face} />
         {face.kind === "toggle" ? <span className={`switch${face.checked ? " on" : ""}`}><span /></span>
-          : face.detail && <span className="cc-quick-detail">{face.detail}</span>}</>}
+          : face.detail && <ScrollingText className="cc-quick-detail" text={face.detail} />}</>}
     </div>
     {face?.fill !== undefined && <span className="cc-pin-fill"><i style={{transform: `scaleX(${face.fill})`}} /></span>}
   </div>;
@@ -401,11 +417,11 @@ export function QuickSettingsPreview({ active, priority, device, openPage }: {
 }) {
   const saved = usePins();
   const display = useDisplayControls(isTauri && saved.some((id) => displayPins.has(id)));
-  const options = Object.values(useOptions(device, openPage, display)).flat();
+  const root = useRef<HTMLDivElement>(null);
+  const options = Object.values(useOptions(device, openPage, display, false, root)).flat();
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState<string[] | null>(null);
   const [moving, setMoving] = useState<string | null>(null);
-  const root = useRef<HTMLDivElement>(null);
   const choices = useQuickChoice(options, root, priority, active);
   const reduced = useReducedMotion();
   const pins = draft ?? saved;
@@ -509,7 +525,7 @@ export function QuickSettingsWidget({ back, priority, device, initialPage = null
   const [edit, setEdit] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const display = useDisplayControls(isTauri && !page);
-  const options = useOptions(device, setPage, display, !page);
+  const options = useOptions(device, setPage, display, !page, pageFrame);
   const pins = usePins();
   const visible = visiblePins(pins, Object.values(options).flat()).map(({ id }) => id);
   const board = useRef<HTMLDivElement>(null);
@@ -572,7 +588,6 @@ export function QuickSettingsWidget({ back, priority, device, initialPage = null
   const closePage = initialPage ? back : () => setPage(null);
   return <div ref={pageFrame} className="cc-quick-screen">{page === "speakers" ? <SpeakerTestPanel back={closePage} priority={priority} />
     : page === "system" ? <SystemMonitor back={closePage} priority={priority} />
-    : page === "power" ? <PowerSettingsPanel onClose={closePage} priority={priority} />
     : <section className="cc-quick-settings" aria-label={t("Quick settings")}>
     <FilterRibbon items={groups} value={group} label={t("Quick settings")} onSelect={choose} buttons={["lb", "rb"]} showAll />
     <div className="cc-quick-settings-grid" ref={board} data-quick-group={group}>

@@ -28,16 +28,27 @@ export function SetupScroll({ children, label, className = "", frameClassName = 
   useEffect(() => {
     const node = viewport.current;
     if (!node) return;
-    const refresh = () => update(node);
+    // Andrea, 22 Dec: rows that leave while the RS menu is open take the scroll bar with them. A row leaves
+    // with an animation, and its room is given back only at the end of it: the size is read again then, and
+    // once more a little later for the animations that report no end.
+    let settled = [0, 0];
+    const refresh = () => {
+      update(node);
+      settled.forEach((timer) => window.clearTimeout(timer));
+      settled = [350, 800].map((wait) => window.setTimeout(() => update(node), wait));
+    };
+    const ended = () => update(node);
+    node.addEventListener("transitionend", ended);
+    node.addEventListener("animationend", ended);
     const observer = new ResizeObserver(refresh);
     observer.observe(node);
-    // A reader article can grow when an image decodes or its font size changes.
-    let content: Element | null = null;
+    // A reader article can grow when an image decodes or its font size changes; a list can lose rows.
+    let content: Element[] = [];
     const refreshContent = () => {
-      const next = node.childElementCount === 1 ? node.firstElementChild : null;
-      if (next !== content) {
-        if (content) observer.unobserve(content);
-        if (next) observer.observe(next);
+      const next = Array.from(node.children).slice(0, 64);
+      if (next.length !== content.length || next.some((child, index) => child !== content[index])) {
+        content.forEach((child) => observer.unobserve(child));
+        next.forEach((child) => observer.observe(child));
         content = next;
       }
       refresh();
@@ -50,7 +61,12 @@ export function SetupScroll({ children, label, className = "", frameClassName = 
     });
     changes.observe(node, { childList: true, subtree: true });
     refreshContent();
-    return () => { observer.disconnect(); changes.disconnect(); cancelAnimationFrame(frame); };
+    return () => {
+      observer.disconnect(); changes.disconnect(); cancelAnimationFrame(frame);
+      settled.forEach((timer) => window.clearTimeout(timer));
+      node.removeEventListener("transitionend", ended);
+      node.removeEventListener("animationend", ended);
+    };
   }, [viewport]);
 
   const move = (event: PointerEvent<HTMLDivElement>) => {

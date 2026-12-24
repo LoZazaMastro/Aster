@@ -2,8 +2,28 @@ import { useId } from "react";
 import { siDiscord } from "simple-icons";
 import { AwaitedPicture } from "./SpotifyArtwork";
 import type { DiscordStatus } from "../discord";
-import { t } from "../i18n";
+import { locale, t } from "../i18n";
+import { discordElapsed, discordSpotlight } from "../discordContacts";
 import "./discord-parts.css";
+
+/** «25 min», «1 h 40 min»: how long a friend's game has been running. */
+export function discordElapsedText(since: number) {
+  const { hours, minutes } = discordElapsed(since);
+  return hours ? t("{h} h {m} min", { h: hours, m: minutes }) : t("{n} min", { n: minutes });
+}
+/** «3 hr. ago», «yesterday»: when Discord last saw a friend play. */
+export function discordAgoText(at: number) {
+  const ago = Math.max(0, Math.floor((Date.now() - at) / 60000));
+  return new Intl.RelativeTimeFormat(locale(), { numeric: "auto", style: "short" })
+    .format(ago < 60 ? -ago : ago < 1440 ? -Math.floor(ago / 60) : -Math.floor(ago / 1440), ago < 60 ? "minute" : ago < 1440 ? "hour" : "day");
+}
+/** The game line of a friend in a list: «Playing X · 25 min», else «Played recently: Y · 2 hr. ago». */
+export function discordGameLine(entry: Parameters<typeof discordSpotlight>[0]) {
+  const { playing, recent, since, platform, icon } = discordSpotlight(entry);
+  const console_ = platform === "xbox" ? "Xbox" : platform === "playstation" ? "PlayStation" : "";
+  if (playing) return { text: [t("Playing {name}", { name: playing }), console_, since && discordElapsedText(since)].filter(Boolean).join(" · "), icon, live: true };
+  if (recent) return { text: t("Played recently: {name}", { name: recent.name }) + " · " + discordAgoText(recent.at), icon, live: false };
+}
 
 /* Pieces shared by the Discord tab and the Control Center's Discord widget: filled icons drawn
    for Aster (Discord's own are not copied), avatars that wait with the loading waves, presence. */
@@ -41,7 +61,7 @@ const PATHS: Record<string, string> = {
   message: "M12 3c5 0 9 3.6 9 8.1s-4 8.1-9 8.1c-1 0-2-.1-3-.4l-4 1.6a.8.8 0 0 1-1.1-.9l.8-3.3A7.7 7.7 0 0 1 3 11.1C3 6.6 7 3 12 3Z",
   user: "M12 3a4.6 4.6 0 1 1 0 9.2A4.6 4.6 0 0 1 12 3ZM4.1 19.6c.7-3.8 4-6.1 7.9-6.1s7.2 2.3 7.9 6.1a1.2 1.2 0 0 1-1.2 1.4H5.3a1.2 1.2 0 0 1-1.2-1.4Z",
   signal: "M4 15.5A1.5 1.5 0 0 1 5.5 14h1A1.5 1.5 0 0 1 8 15.5v3A1.5 1.5 0 0 1 6.5 20h-1A1.5 1.5 0 0 1 4 18.5ZM10 10.5A1.5 1.5 0 0 1 11.5 9h1a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-1a1.5 1.5 0 0 1-1.5-1.5ZM16 5.5A1.5 1.5 0 0 1 17.5 4h1A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-1a1.5 1.5 0 0 1-1.5-1.5Z",
-  gamepad: "M7.5 6h9A5.5 5.5 0 0 1 22 11.5v3.2a3.3 3.3 0 0 1-6 1.9L14.8 15H9.2L8 16.6a3.3 3.3 0 0 1-6-1.9v-3.2A5.5 5.5 0 0 1 7.5 6ZM7 9a1 1 0 0 0-1 1v1H5a1 1 0 1 0 0 2h1v1a1 1 0 1 0 2 0v-1h1a1 1 0 1 0 0-2H8v-1a1 1 0 0 0-1-1Zm9.5 1a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Zm2 2.6a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Z",
+  gamepad: "M12 5h3.5a5 5 0 0 1 0 10h-5.5l-4.015 4.227a2.3 2.3 0 0 1 -3.923 -2.035l1.634 -8.173a5 5 0 0 1 4.904 -4.019h3.4 M14 15l4.07 4.284a2.3 2.3 0 0 0 3.925 -2.023l-1.6 -8.232 M8 9v2 M7 10h2 M14 10h2",
   calendar: "M7 2a1 1 0 0 1 1 1v1h8V3a1 1 0 1 1 2 0v1h1a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h1V3a1 1 0 0 1 1-1ZM4 10v9a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-9Zm3 2h3v3H7Z",
   eye: "M12 5c5 0 8.9 3.4 10.3 6.3a1.6 1.6 0 0 1 0 1.4C20.9 15.6 17 19 12 19S3.1 15.6 1.7 12.7a1.6 1.6 0 0 1 0-1.4C3.1 8.4 7 5 12 5Zm0 3.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z",
   globe: "M12 2.5a9.5 9.5 0 1 1 0 19 9.5 9.5 0 0 1 0-19ZM9.6 5a12.6 12.6 0 0 0-1.5 6H5a7.5 7.5 0 0 1 4.6-6Zm4.8 0A7.5 7.5 0 0 1 19 11h-3.1a12.6 12.6 0 0 0-1.5-6ZM12 4.8c.9 1.1 1.8 3.3 1.9 6.2h-3.8c.1-2.9 1-5.1 1.9-6.2ZM5 13h3.1c.1 2.3.6 4.4 1.5 6A7.5 7.5 0 0 1 5 13Zm5.1 0h3.8c-.1 2.9-1 5.1-1.9 6.2-.9-1.1-1.8-3.3-1.9-6.2Zm5.8 0H19a7.5 7.5 0 0 1-4.6 6c.9-1.6 1.4-3.7 1.5-6Z",
@@ -86,6 +106,9 @@ export function DiscordIcon({ name }: { name: DiscordIconName }) {
   const cut = "dc-cut-" + useId().replace(/:/g, "");
   const off = name.endsWith("-off");
   const shape = PATHS[off ? name.slice(0, -4) : name];
+  // Tabler «device-gamepad-2», drawn in outline as Tabler draws it.
+  if (name === "gamepad") return <svg className="dc-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
+    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={shape} /></svg>;
   return <svg className="dc-icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
     {off && <defs><mask id={cut}><rect width="24" height="24" fill="#fff" /><path d="M3 3 21 21" stroke="#000" strokeWidth="5" strokeLinecap="round" /></mask></defs>}
     <path d={shape} mask={off ? `url(#${cut})` : undefined} />

@@ -72,6 +72,8 @@ pub(crate) struct SavedCovers {
     square: Attempt,
     portrait: Attempt,
     #[serde(default)]
+    grid_check_after: i64,
+    #[serde(default)]
     logo: Attempt,
     #[serde(default)]
     hero: Attempt,
@@ -117,6 +119,11 @@ fn cache_name_parts(name: &str) -> Option<(&str, &str, &str)> {
     (matches!(digest.len(), 16 | 64) && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
         && matches!(variant, "square" | "portrait" | "logo" | "hero" | "curtain")
         && matches!(extension, "jpg" | "png" | "webp")).then_some((digest, variant, extension))
+}
+
+/// Whether this lowercase file name is one of the downloaded covers' (art_cleanup.rs).
+pub(crate) fn is_cache_name(name: &str) -> bool {
+    cache_name_parts(name).is_some()
 }
 
 fn stable_cache_name(id: &str, identity: &str, variant: &str, extension: &str, bytes: &[u8]) -> String {
@@ -243,7 +250,7 @@ fn curtain_identity(game: &Game) -> String {
 
 fn with_association(game: &Game, identity: String) -> String {
     if is_emulated(game) {
-        return format!("emulation-v2:{}:{:?}|{identity}", game.emulation_platform.as_deref().unwrap_or_default(), game.emulation_association_id);
+        return format!("emulation-v2:{}:{:?}|{identity}", game.artwork_console().unwrap_or_default(), game.emulation_association_id);
     }
     match &game.catalog_identity {
         Some(entry) => format!("association:{entry}|{identity}"),
@@ -315,6 +322,28 @@ fn portrait_extension(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+fn store_grid(bytes: &[u8]) -> Option<&'static str> {
+    let (600, 900, _) = image_size(bytes)? else { return None };
+    portrait_extension(bytes)
+}
+
+fn standard_poster(bytes: &[u8]) -> bool {
+    image_size(bytes).is_some_and(|(w, h, _)| w >= 600 && u64::from(w) * 3 == u64::from(h) * 2)
+}
+
+fn store_game(game: &Game) -> bool {
+    !game.is_app() && !is_emulated(game) && game.source != "custom"
+}
+
+async fn grid_poster(http: &Client, key: &str, game: &Game) -> Result<Option<Image>, crate::failure::Failure> {
+    if key.is_empty() || !store_game(game) { return Ok(None); }
+    let choices = crate::art::store_grid_choices(key, automatic_store_path(game),
+        matched_steam_id(game), game.catalog_title()).await?;
+    let urls = choices.into_iter().filter(|item| !item.animated && !item.sensitive_motion
+        && item.width == Some(600) && item.height == Some(900)).map(|item| item.url).collect::<Vec<_>>();
+    fetch_image(http, &urls, sgdb_image, store_grid, true).await.map_err(|_| crate::art::SGDB_UNREACHABLE)
+}
+
 fn steam_portrait_extension(bytes: &[u8]) -> Option<&'static str> {
     let extension = portrait_extension(bytes)?;
     let (width, height, _) = image_size(bytes)?;
@@ -368,8 +397,12 @@ async fn local_image(candidate: &Path, roots: &[PathBuf], format: impl Fn(&[u8])
 
 type Image = (Vec<u8>, &'static str);
 
-async fn portrait(http: &Client, candidates: &[String]) -> Result<Option<Image>, ()> {
-    fetch_image(http, candidates, trusted_portrait, portrait_extension, false).await
+async fn local_cover_roots(state: &AppState) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for root in std::iter::once(state.art_dir()).chain(crate::library::steam::art_cache_root()) {
+        if let Ok(path) = tokio::fs::canonicalize(root).await { roots.push(path); }
+    }
+    roots
 }
 
 async fn existing_portrait(http: &Client, candidates: &[String], roots: &[PathBuf], format: fn(&[u8]) -> Option<&'static str>) -> Result<Option<(Image, bool)>, ()> {
@@ -482,16 +515,26 @@ pub(crate) fn schedule(app: AppHandle) {
             }
             let games = crate::snapshot_inner(&state, false);
             let files = cache_files(&prepare_dir).ok();
-            let mut existing = state.cache.lock().unwrap().covers.clone();
+            let cache = state.cache.lock().unwrap();
+            let mut existing = cache.covers.clone();
             let time = now();
+            let user = state.user.lock().unwrap();
+            let connected = !user.settings.steamgriddb_key.trim().is_empty();
             let mut work = games.into_iter().filter(|game| !game.is_app() && !game.hidden).filter_map(|game| {
                 let saved = existing.remove(&game.id).unwrap_or_default();
                 let square = game.art.square_cover.is_empty() && saved.square.due(&square_identity(&game), &prepare_dir, time, files.as_ref());
                 let portrait = game.art.cover.first().is_some_and(|first| first.starts_with("https://"))
                     && saved.portrait.due(&portrait_identity(&game), &prepare_dir, time, files.as_ref())
                     && game.art.cover.iter().any(|candidate| trusted_portrait(candidate).is_some());
-                (square || portrait).then_some((game, saved, square, portrait))
+                let automatic = !game.custom_cover && crate::saved_artwork(&user, &crate::artwork_keys(&cache, &game.id, Some(&game)), "cover").is_none();
+                let check_grid = automatic && connected && store_game(&game)
+                    && (portrait || saved.grid_check_after <= time || saved.portrait.identity != portrait_identity(&game)
+                        || (saved.portrait.file.is_some() && saved.portrait.due(&portrait_identity(&game), &prepare_dir, time, files.as_ref())));
+                let portrait = automatic && portrait;
+                (square || portrait || check_grid).then_some((game, saved, square, portrait, check_grid))
             }).collect::<Vec<_>>();
+            drop(user);
+            drop(cache);
             work.sort_by_key(|(game, ..)| (!game.installed, !game.favorite, std::cmp::Reverse(game.last_played)));
             work
         }).await else { return; };
@@ -499,7 +542,11 @@ pub(crate) fn schedule(app: AppHandle) {
         let Ok(http) = Client::builder().user_agent("Aster Artwork")
             .timeout(Duration::from_secs(8)).redirect(reqwest::redirect::Policy::none()).build() else { return; };
         let sgdb_key = state.user.lock().unwrap().settings.steamgriddb_key.trim().to_owned();
-        let mut jobs = stream::iter(work).map(|(game, mut saved, square, portrait)| {
+        let roots = local_cover_roots(&state).await;
+        let grid_paused = AtomicBool::new(false);
+        let mut jobs = stream::iter(work).map(|(game, mut saved, square, portrait, check_grid)| {
+            let grid_paused = &grid_paused;
+            let roots = &roots;
             let http = &http;
             let dir = &dir;
             let key = &sgdb_key;
@@ -508,16 +555,85 @@ pub(crate) fn schedule(app: AppHandle) {
                 if MANUAL_REQUESTED.load(Ordering::Acquire) { return None; }
                 let get_square = async {
                     if !square { return None; }
+                    let key = if grid_paused.load(Ordering::Relaxed) { "" } else { key };
                     let result = fetched_square(http, state, key, &game).await.map_err(|_| ());
                     Some(record(dir, &game.id, "square", square_identity(&game), result).await)
                 };
                 let get_portrait = async {
-                    if !portrait { return None; }
+                    if !portrait && !check_grid { return (None, 0); }
                     let format: fn(&[u8]) -> Option<&'static str> = if game.source == "steam" { steam_portrait_extension } else { portrait_extension };
-                    let result = fetch_image(http, &game.art.cover, trusted_portrait, format, false).await;
-                    Some(record(dir, &game.id, "portrait", portrait_identity(&game), result).await)
+                    let identity = portrait_identity(&game);
+                    let cached = saved.portrait.path(&identity, dir);
+                    let mut cached_missing = false;
+                    let mut result = if portrait {
+                        fetch_image(http, &game.art.cover, trusted_portrait, format, false).await
+                    } else {
+                        let mut local = match cached {
+                            Some(path) => local_image(&path, roots, format).await,
+                            None => None,
+                        };
+                        cached_missing = saved.portrait.file.is_some() && local.is_none();
+                        if local.is_none() {
+                            if let Some(path) = game.art.cover.first().map(Path::new).filter(|path| path.is_absolute()) {
+                                local = local_image(path, roots, format).await;
+                            }
+                        }
+                        Ok(local)
+                    };
+                    let mut next = 0;
+                    let mut write = portrait;
+                    if check_grid {
+                        let mut standard = result.as_ref().ok().and_then(Option::as_ref).is_some_and(|(data, _)| standard_poster(data));
+                        // Steam's library cache can hold its own cover at 300×450 only. Fetch the same
+                        // cover from Steam's CDN at full size before reaching for a community grid:
+                        // the store cover stays unless the person picked another (Andrea, 21 Dec).
+                        if !standard && game.source == "steam" {
+                            if let Some(appid) = steam_id(&game) {
+                                let cdn = crate::library::steam_cdn_art(appid).cover;
+                                if let Ok(Some(image)) = fetch_image(http, &cdn, trusted_portrait, format, false).await {
+                                    if standard_poster(&image.0) {
+                                        result = Ok(Some(image));
+                                        write = true;
+                                        standard = true;
+                                    }
+                                }
+                            }
+                        }
+                        if standard {
+                            next = i64::MAX;
+                        } else {
+                            let grid = if grid_paused.load(Ordering::Relaxed) || key.is_empty() {
+                                Err(crate::failure::Failure::from(""))
+                            } else { grid_poster(http, key, &game).await };
+                            match grid {
+                                Ok(Some(grid)) => { result = Ok(Some(grid)); next = i64::MAX; write = true; }
+                                Ok(None) => next = now() + RETRY_MISSING,
+                                Err(error) => {
+                                    if crate::art::sgdb_stops_for_now(&error) {
+                                        grid_paused.store(true, Ordering::Relaxed);
+                                    }
+                                    next = now() + RETRY_ERROR;
+                                }
+                            }
+                        }
+                    }
+                    if !write {
+                        if saved.portrait.identity != identity || cached_missing {
+                            return (Some(Attempt { identity, file: None, retry_at: next }), next);
+                        }
+                        return (None, next);
+                    }
+                    let attempt = record(dir, &game.id, "portrait", identity, result).await;
+                    if next == i64::MAX && attempt.file.is_none() {
+                        next = now() + RETRY_ERROR;
+                        if !portrait && !cached_missing && saved.portrait.file.is_some() && saved.portrait.identity == attempt.identity {
+                            return (None, next);
+                        }
+                    }
+                    (Some(attempt), next)
                 };
-                let (new_square, new_portrait) = tokio::join!(get_square, get_portrait);
+                let (new_square, (new_portrait, next)) = tokio::join!(get_square, get_portrait);
+                if portrait || check_grid { saved.grid_check_after = next; }
                 let changed = new_square.as_ref().is_some_and(|entry| entry.file.is_some())
                     || new_portrait.as_ref().is_some_and(|entry| entry.file.is_some());
                 if let Some(entry) = new_square { saved.square = entry; }
@@ -809,7 +925,7 @@ fn is_emulated(game: &Game) -> bool {
 
 async fn fetched_square(http: &Client, state: &AppState, key: &str, game: &Game) -> Result<Option<Image>, String> {
     if is_emulated(game) {
-        let Some(console) = game.emulation_platform.as_deref() else { return Ok(None); };
+        let Some(console) = game.artwork_console() else { return Ok(None); };
         let ign = crate::artwork_providers::ign_square_cover_for_console(http, game.catalog_title(), console).await;
         if matches!(&ign, Ok(Some(_))) { return ign; }
         let steam = if key.is_empty() { Ok(None) } else { async {
@@ -851,10 +967,11 @@ fn matched_steam_id(game: &Game) -> Option<u32> {
 }
 
 async fn missing_art(http: &Client, key: &str, game: &Game, variant: Variant) -> Result<Option<Image>, String> {
+    if variant == Variant::Vertical && store_game(game) { return grid_poster(http, key, game).await.map_err(String::from); }
     let id = matched_steam_id(game);
     let kind = if variant == Variant::Vertical { "cover" } else { variant.name() };
     let choices = if key.is_empty() { vec![] } else if is_emulated(game) {
-        let Some(console) = game.emulation_platform.as_deref() else { return Ok(None); };
+        let Some(console) = game.artwork_console() else { return Ok(None); };
         crate::art::emulation_art_choices(key, kind, game.catalog_title(), console).await?
     } else { crate::art::exact_missing_art_choices(key, kind, automatic_store_path(game), id, game.catalog_title()).await? };
     let urls = choices.into_iter().map(|choice| choice.url).collect::<Vec<_>>();
@@ -887,7 +1004,7 @@ async fn launchbox_curtains<'a>(
     games: impl Iterator<Item = &'a Game>, stop: Option<Arc<BatchStop>>,
 ) -> LaunchBoxCurtains {
     let ids = games.filter(|game| is_emulated(game)).filter_map(|game| {
-        let console = crate::emulation_catalog::console_by_id(game.emulation_platform.as_deref()?)?;
+        let console = crate::emulation_catalog::console_by_id(game.artwork_console()?)?;
         Some((console.id, game.emulation_association_id?))
     }).collect::<HashSet<_>>();
     if ids.is_empty() { return LaunchBoxCurtains::default(); }
@@ -914,7 +1031,7 @@ async fn find_curtain_image(http: &Client, state: &AppState, key: &str, game: &G
     use curtain_batch_selection::{EMULATED_TIERS, TIERS};
 
     let emulated = is_emulated(game);
-    let console = game.emulation_platform.as_deref();
+    let console = game.artwork_console();
     if emulated && console.is_none() { return Ok(None); }
     let tiers = if emulated { EMULATED_TIERS.as_slice() } else { TIERS.as_slice() };
 
@@ -938,13 +1055,13 @@ async fn find_curtain_image(http: &Client, state: &AppState, key: &str, game: &G
                     "iidb" => crate::artwork_providers::iidb_console_backgrounds(http, state, game.catalog_title(), console).await,
                     "igdb" => crate::artwork_providers::igdb_console_curtains(http, state, game.catalog_title(), console).await,
                     "steamgriddb" => crate::art::emulation_art_choices(key, "hero", game.catalog_title(), console).await
-                        .map(|items| items.into_iter().map(|item| item.url).collect()),
+                        .map(|items| items.into_iter().map(|item| item.url).collect()).map_err(String::from),
                     _ => Ok(Vec::new()),
                 }
             } else if tier.provider == "steamgriddb" {
                 crate::art::exact_missing_art_choices(key, "hero", automatic_store_path(game),
                     matched_steam_id(game), game.catalog_title()).await
-                    .map(|items| items.into_iter().map(|item| item.url).collect())
+                    .map(|items| items.into_iter().map(|item| item.url).collect()).map_err(String::from)
             } else {
                 batch_urls(http, state, tier.provider, "curtain", game.catalog_title()).await
             };
@@ -1066,6 +1183,10 @@ async fn import_image(http: &Client, state: &AppState, key: &str, game: &Game, v
         candidates.retain(|url| !hero_fallback(game, url));
     }
     let first = fetch_image(http, &candidates, trusted_portrait, format, true).await;
+    if variant == Variant::Vertical && store_game(game) && !key.is_empty()
+        && matches!(&first, Ok(Some((data, _))) if !standard_poster(data)) {
+        if let Ok(Some(image)) = grid_poster(http, key, game).await { return Ok(Some(image)); }
+    }
     if matches!(&first, Ok(Some(_))) { return first; }
     let mut transient = first.is_err();
     let fallback = match variant {
@@ -1261,7 +1382,7 @@ pub(crate) async fn refresh_cover_batch(app: AppHandle, variant: String, request
     let states = state.cache.lock().unwrap().covers.clone();
     let manual = {
         let user = state.user.lock().unwrap();
-        games.iter().filter(|game| manual_art(&user, &game.id, variant))
+        games.iter().filter(|game| manual_art(&user, &game.id, variant) || (variant == Variant::Vertical && game.custom_cover))
             .map(|game| game.id.clone()).collect::<HashSet<_>>()
     };
     let names: BTreeMap<_,_> = games.iter().map(|game| (game.id.clone(),game.name.clone())).collect();
@@ -1299,10 +1420,7 @@ pub(crate) async fn refresh_cover_batch(app: AppHandle, variant: String, request
     let http = Client::builder().user_agent("Aster Artwork")
         .timeout(Duration::from_secs(8)).redirect(reqwest::redirect::Policy::none()).build()
         .map_err(|_| "Could not start the cover update")?;
-    let mut local_roots = Vec::new();
-    for root in std::iter::once(state.art_dir()).chain(crate::library::steam::art_cache_root()) {
-        if let Ok(path) = tokio::fs::canonicalize(root).await { local_roots.push(path); }
-    }
+    let local_roots = local_cover_roots(&state).await;
     {
         let user = state.user.lock().unwrap();
         let before = restored.len();
@@ -1346,7 +1464,8 @@ pub(crate) async fn refresh_cover_batch(app: AppHandle, variant: String, request
                 Some(path) => local_image(&path, local_roots, format).await,
                 None => None,
             };
-            if cached.is_some() {
+            if cached.is_some() && !(variant == Variant::Vertical && !key.is_empty() && store_game(&game)
+                && cached.as_ref().is_some_and(|(data, _)| !standard_poster(data))) {
                 return Some((game.id, game.catalog_identity, saved, false, true, false, None));
             }
             let mut reason = None;
@@ -1380,24 +1499,25 @@ pub(crate) async fn refresh_cover_batch(app: AppHandle, variant: String, request
                     return Some((game.id, game.catalog_identity, saved, false, true, false, None));
                 }
                 Variant::Vertical => {
-                    let existing = existing_portrait(http, &game.art.cover, local_roots, format).await;
+                    let existing = match cached {
+                        Some(image) => Ok(Some((image, true))),
+                        None => existing_portrait(http, &game.art.cover, local_roots, format).await,
+                    };
                     match existing {
-                        Ok(Some((_, true))) => return Some((game.id, game.catalog_identity, saved, false, true, false, None)),
-                        Ok(Some((already, false))) => Ok(Some(already)),
-                        _ if is_emulated(&game) => missing_art(http, key, &game, variant).await.map_err(|error| {
-                            reason = Some(error);
-                        }),
-                        _ => {
-                            let candidates = if key.is_empty() { Ok(vec![]) } else { crate::art::exact_missing_art_choices(key, "cover", automatic_store_path(&game), matched_steam_id(&game), game.catalog_title()).await };
-                            match candidates {
-                                Ok(choices) => {
-                                    let urls = choices.into_iter().map(|choice| choice.url).collect::<Vec<_>>();
-                                    let found = portrait(http, &urls).await;
-                                    if existing.is_err() && matches!(&found, Ok(None)) { Err(()) } else { found }
-                                }
-                                Err(error) => { reason=Some(error); Err(()) },
+                        Ok(Some(((ref bytes, _), _))) if store_game(&game) && !key.is_empty() && !standard_poster(bytes) => {
+                            match grid_poster(http, key, &game).await {
+                                Ok(Some(grid)) => Ok(Some(grid)),
+                                Ok(None) => return Some((game.id, game.catalog_identity, saved, false, true, false, None)),
+                                Err(error) => return Some((game.id, game.catalog_identity, saved, false, false, false, Some(error.into()))),
                             }
                         }
+                        Ok(Some((_, true))) => return Some((game.id, game.catalog_identity, saved, false, true, false, None)),
+                        Ok(Some((already, false))) => Ok(Some(already)),
+                        _ => match missing_art(http, key, &game, variant).await {
+                            Ok(None) if existing.is_err() => Err(()),
+                            Ok(found) => Ok(found),
+                            Err(error) => { reason = Some(error); Err(()) }
+                        },
                     }
                 }
             };
@@ -1422,7 +1542,7 @@ pub(crate) async fn refresh_cover_batch(app: AppHandle, variant: String, request
             let missing = matches!(&found, Ok(None));
             let attempt = record(dir, &game.id, variant.cache_name(), identity.clone(), found).await;
             let changed = attempt.file.is_some();
-            *slot = attempt;
+            if changed || slot.identity != identity || slot.file.is_none() { *slot = attempt; }
             Some((game.id, game.catalog_identity, saved, changed, false, missing, reason))
         }
     }).buffer_unordered(PARALLEL);
@@ -1874,6 +1994,13 @@ mod tests {
             bytes
         };
         assert_eq!(portrait_extension(&png(600, 900)), Some("png"));
+        assert_eq!(store_grid(&png(600, 900)), Some("png"));
+        assert!(standard_poster(&png(1200, 1800)));
+        for dimensions in [(675, 900), (342, 482), (660, 930), (300, 450), (900, 600)] {
+            let bytes = png(dimensions.0, dimensions.1);
+            assert!(!standard_poster(&bytes));
+            assert_eq!(store_grid(&bytes), None);
+        }
         for (width, height) in [(900, 600), (512, 512), (64, 900), (32, 40)] {
             assert_eq!(portrait_extension(&png(width, height)), None);
         }

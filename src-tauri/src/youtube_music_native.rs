@@ -105,6 +105,16 @@ impl Audio {
                 "https,tls,tcp",
                 "-rw_timeout",
                 "12000000",
+                // The server closes a connection left idle by a pause: the track goes on from where it was
+                // instead of ending there.
+                "-reconnect",
+                "1",
+                "-reconnect_streamed",
+                "1",
+                "-reconnect_on_network_error",
+                "1",
+                "-reconnect_delay_max",
+                "4",
                 "-format_whitelist",
                 "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm",
             ]);

@@ -41,9 +41,21 @@ const SIMPLE_PREFS: &[&str] = &[
     "timeFormat", "dateFormat", "showDate", "showClockWeather", "showSeconds", "artistImageSearch", "showCollectionCounts",
     "cinemaDownloadSort", "cinemaLibraryType", "cinemaLibrarySort", "cinemaTorrentProfile",
     "gameThemeAppMix", "gameThemeNormalize", "musicAppMix", "musicMixChannels", "speakerTestLayout", "speakerTestSound", "speakerTestVolume",
+    // Andrea, 22 Dec: «chi esegue il backup … ha tutto quello di cui avrebbe bisogno?». The choices added since.
+    "dimUninstalled", "emulationCoverShape", "outputMainInGaming", "setupPad", "homeShortcut", "interfaceSoundsVolume",
+    "ambientKids", "cinemaEngine", "cinemaSeekSeconds", "cinemaShoulderSeekSeconds", "cinemaVideoFullscreen", "compactTabs",
+    "gameThemeInHome", "gameThemeVolume", "launchSoundbiteVolume", "padHaptics", "youtubeDefaultArt",
+    "keyboardLayout", "readNoticesAloud", "musicAutoStage",
 ];
+/// Choices with a shape of their own (the person's tabs, the equalizer, the news feeds, what each artwork
+/// source is filtered by, launch options, chosen trailers): carried as they are, entry by entry, and an entry
+/// is left out whole when anything in it is a path of this PC or an address that is not https.
+const PLAIN_PREFS: &[&str] = &["tabs", "homeMedia", "musicEqualizer", "artworkFilters", "gameMetadata", "newsFeeds",
+    "newsCustomFeeds", "preferredGameTrailers", "gameLaunchOptions", "compactByTab", "cinemaSectionOrder", "steamLaunchWays"];
+/// What the person did with each game, kept among the preferences so that an older Aster still opens the file.
+const LIBRARY_STATE: &str = "libraryState";
 const ARRAY_PREFS: &[&str] = &["hiddenTabs", "widgets", "widgetOrder", "tabOrder", "newsTopics", "completedGuides", "quickPins", "homePinnedGames"];
-const MAP_PREFS: &[&str] = &["tabIcons", "heroByGame", "artworkSources", "gameDualSenseAsXbox", "gameCompositorOff", "homePinAddedAt"];
+const MAP_PREFS: &[&str] = &["tabIcons", "heroByGame", "artworkSources", "gameDualSenseAsXbox", "gameXboxPadType", "gameHdr", "gameCompositorOff", "appPadControlOff", "homePinAddedAt", "homeRemovedAt"];
 const CURTAIN_PREFS: &[&str] = &[
     "hidden", "showLogo", "brightness", "zoom", "position", "size", "backgroundX", "backgroundY",
     "logoX", "logoY", "logoShadowOpacity", "logoShadowBlur", "finishDelay",
@@ -128,6 +140,39 @@ fn simple(value: &Value) -> bool {
     value.is_boolean() || value.is_number() || value.as_str().is_some_and(safe_text)
 }
 
+fn plain_text(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.len() <= 4096 && !text.chars().any(char::is_control) && !text.contains('\\')
+        && (!text.contains("://") || text.starts_with("https://"))
+        && !text.get(..5).is_some_and(|start| start.eq_ignore_ascii_case("file:"))
+        && !(bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/')
+}
+
+/// The value as it is when all of it is plain: no path, no address other than https, nothing oversized.
+fn plain(value: &Value, depth: u8) -> Option<Value> {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => Some(value.clone()),
+        Value::String(text) => plain_text(text).then(|| value.clone()),
+        Value::Array(list) if depth > 0 && list.len() <= 4096 =>
+            list.iter().map(|item| plain(item, depth - 1)).collect::<Option<Vec<_>>>().map(Value::Array),
+        Value::Object(map) if depth > 0 && map.len() <= 4096 => map.iter()
+            .map(|(key, item)| (plain_text(key) && !key.is_empty()).then(|| plain(item, depth - 1)).flatten().map(|item| (key.clone(), item)))
+            .collect::<Option<Map<_, _>>>().map(Value::Object),
+        _ => None,
+    }
+}
+
+/// A list or a map entry by entry: the plain ones are kept, the others left out.
+fn plain_entries(value: &Value) -> Option<Value> {
+    match value {
+        Value::Array(list) => Some(Value::Array(list.iter().take(4096).filter_map(|item| plain(item, 6)).collect())),
+        Value::Object(map) => Some(Value::Object(map.iter().take(4096)
+            .filter(|(key, _)| plain_text(key) && !key.is_empty())
+            .filter_map(|(key, item)| plain(item, 6).map(|item| (key.clone(), item))).collect())),
+        _ => None,
+    }
+}
+
 fn fields(value: &Value, keys: &[&str]) -> Map<String, Value> {
     keys.iter().filter_map(|&key| value.get(key).filter(|value| simple(value))
         .map(|value| (key.into(), value.clone()))).collect()
@@ -179,6 +224,12 @@ fn drive_folder(text: &str) -> bool {
 
 fn preferences(value: &Value, path: &mut impl FnMut(&str, bool) -> Option<String>) -> Map<String, Value> {
     let mut result = fields(value, SIMPLE_PREFS);
+    // Both export and restore accept the older Steam switch. Only a boolean
+    // can change the power preference, and an explicit general choice wins.
+    if let Some(on) = value.get("keepAwakeForDownloads").filter(|choice| !choice.is_null())
+        .or_else(|| value.get("keepAwakeForSteamDownloads")).and_then(Value::as_bool) {
+        result.insert("keepAwakeForDownloads".into(), Value::Bool(on));
+    }
     if let Some(folder) = value.get("installFolder").and_then(Value::as_str).filter(|f| drive_folder(f)) {
         result.insert("installFolder".into(), folder.into());
     }
@@ -192,6 +243,9 @@ fn preferences(value: &Value, path: &mut impl FnMut(&str, bool) -> Option<String
             result.insert(key.into(), Value::Object(entries(map).filter(|(_, val)| simple(val))
                 .map(|(id, val)| (id.clone(), val.clone())).collect()));
         }
+    }
+    for &key in PLAIN_PREFS {
+        if let Some(kept) = value.get(key).and_then(plain_entries) { result.insert(key.into(), kept); }
     }
     if let Some(splash) = value.get("gamingSplash") {
         let mut converted = fields(splash, &["enabled", "logo", "animationEnabled", "dotsColor", "opacity"]);
@@ -308,6 +362,20 @@ fn snapshot(state: &AppState, timestamp: u64) -> Result<(Manifest, Media), Strin
         (!mapped.is_empty() && safe_text(id)).then(|| (id.clone(), mapped))
     }).collect();
     if assets.exceeded { return Err(TOO_LARGE.into()); }
+    // Favourites, hidden games, the time played, the last time, and the names and notes the person gave.
+    let library: Map<String, Value> = user.meta.iter().filter(|(id, _)| plain_text(id) && !id.is_empty()).filter_map(|(id, meta)| {
+        let mut game = Map::new();
+        if meta.favorite { game.insert("favorite".into(), true.into()); }
+        if meta.hidden { game.insert("hidden".into(), true.into()); }
+        if meta.tracked_minutes > 0 { game.insert("trackedMinutes".into(), meta.tracked_minutes.into()); }
+        if let Some(at) = meta.last_played { game.insert("lastPlayed".into(), at.into()); }
+        for (key, text) in [("displayName", &meta.display_name), ("sortAs", &meta.sort_as), ("userTag", &meta.user_tag)] {
+            if let Some(text) = text.as_deref().filter(|text| plain_text(text)) { game.insert(key.into(), text.into()); }
+        }
+        (!game.is_empty()).then(|| (id.clone(), Value::Object(game)))
+    }).collect();
+    let mut settings = settings;
+    if !library.is_empty() { settings.preferences.insert(LIBRARY_STATE.into(), Value::Object(library)); }
     let manifest = Manifest { format: FORMAT.into(), version: VERSION, timestamp, settings, artwork,
         assets: assets.files.iter().map(|(asset, _)| asset.clone()).collect() };
     Ok((manifest, assets))
@@ -341,6 +409,9 @@ fn create(state: &AppState, directory: &Path) -> Result<BackupInfo, String> {
     if result.is_err() { let _ = fs::remove_file(staging); }
     result?;
     remember(state, &output);
+    crate::log::info(&format!("backup: saved, {} choices, {} games with their own pictures, {} games with favourites, time or names, {} files",
+        manifest.settings.preferences.len(), manifest.artwork.len(),
+        manifest.settings.preferences.get(LIBRARY_STATE).and_then(Value::as_object).map_or(0, Map::len), manifest.assets.len()));
     Ok(manifest.info(output))
 }
 
@@ -481,11 +552,29 @@ fn restore(state: &AppState, path: &Path) -> Result<BackupInfo, String> {
     let old_settings = user.settings.clone();
     let mut prefs = old_settings.aster.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
     merge_map(&mut prefs, converted);
+    if prefs.get("keepAwakeForDownloads").is_some_and(Value::is_boolean) {
+        prefs.remove("keepAwakeForSteamDownloads");
+    }
     let language = if language_id(&portable.language) { portable.language.clone() } else { old_settings.language.clone() };
     user.settings = Settings { sources: portable.sources.clone(), sounds: portable.sounds,
         minimize_on_launch: portable.minimize_on_launch, trailers: portable.trailers,
         language, game_pass: portable.game_pass, aster: Some(Value::Object(prefs)),
         steamgriddb_key: old_settings.steamgriddb_key.clone() };
+    let old_meta = user.meta.clone();
+    // What was done with each game comes back too: a favourite or a hidden game is one again, the time played
+    // and the last time are never lowered, a name or a note of the backup replaces the one here.
+    for (id, game) in portable.preferences.get(LIBRARY_STATE).and_then(Value::as_object).into_iter().flatten().take(MAX_ASSETS * 4) {
+        if !plain_text(id) || id.is_empty() || !game.is_object() { continue; }
+        let meta = user.meta.entry(id.clone()).or_default();
+        if game["favorite"] == true { meta.favorite = true; }
+        if game["hidden"] == true { meta.hidden = true; }
+        if let Some(minutes) = game["trackedMinutes"].as_u64() { meta.tracked_minutes = meta.tracked_minutes.max(minutes.min(60 * 24 * 366 * 100)); }
+        if let Some(at) = game["lastPlayed"].as_i64().filter(|at| *at > 0) { meta.last_played = Some(meta.last_played.map_or(at, |now| now.max(at))); }
+        let text = |key: &str| game[key].as_str().filter(|text| !text.is_empty() && text.len() <= 300 && plain_text(text)).map(str::to_owned);
+        if let Some(name) = text("displayName") { meta.display_name = Some(name); }
+        if let Some(name) = text("sortAs") { meta.sort_as = Some(name); }
+        if let Some(note) = text("userTag") { meta.user_tag = Some(note); }
+    }
     let mut old_art = Vec::new();
     for (id, new_art) in converted_art.into_iter().filter(|(_, art)| !art.is_empty()) {
         old_art.push((id, user.meta.get(id).map(|meta| meta.art.clone())));
@@ -501,10 +590,14 @@ fn restore(state: &AppState, path: &Path) -> Result<BackupInfo, String> {
             if let Some(art) = art { user.meta.get_mut(id).unwrap().art = art; }
             else { user.meta.remove(id); }
         }
+        user.meta = old_meta;
         return Err(RESTORE_ERROR.into());
     }
     staged.committed = true;
     drop(user);
+    crate::log::info(&format!("backup: restored, {} choices, {} games with their own pictures, {} games with favourites, time or names, {} files",
+        portable.preferences.len(), manifest.artwork.len(),
+        portable.preferences.get(LIBRARY_STATE).and_then(Value::as_object).map_or(0, Map::len), manifest.assets.len()));
     remember(state, path);
     Ok(manifest.info(path.to_path_buf()))
 }
@@ -548,7 +641,12 @@ pub async fn inspect_aster_backup(path: PathBuf) -> Result<BackupInfo, String> {
 
 #[tauri::command]
 pub async fn restore_aster_backup(app: AppHandle, path: PathBuf) -> Result<BackupInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || restore(app.state::<AppState>().inner(), &path))
+    tauri::async_runtime::spawn_blocking(move || {
+        let info = restore(app.state::<AppState>().inner(), &path)?;
+        #[cfg(windows)]
+        crate::steam_awake::sync(&app);
+        Ok(info)
+    })
         .await.map_err(|_| RESTORE_ERROR)?
 }
 
@@ -565,6 +663,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn portable_download_switch_preserves_false_and_migrates_legacy_only_once() {
+        let portable = |value: Value| Value::Object(preferences(&value, &mut |_, _| None));
+        for enabled in [false, true] {
+            let current = json!({"keepAwakeForDownloads": enabled});
+            assert_eq!(portable(current.clone()), current);
+            assert_eq!(portable(json!({"keepAwakeForSteamDownloads": enabled})), current);
+            assert_eq!(portable(json!({"keepAwakeForDownloads": null, "keepAwakeForSteamDownloads": enabled})), current);
+            assert_eq!(portable(json!({"keepAwakeForDownloads": enabled, "keepAwakeForSteamDownloads": !enabled})), current);
+        }
+        assert_eq!(portable(json!({})), json!({}));
+        assert_eq!(portable(json!({"keepAwakeForDownloads": "true", "keepAwakeForSteamDownloads": true})), json!({}));
+        assert_eq!(portable(json!({"keepAwakeForSteamDownloads": 1})), json!({}));
+    }
+
+    #[test]
     fn legacy_control_center_exclusions_do_not_follow_the_game() {
         let saved = json!({
             "gameControlCenterDisabled": {"xbox:game": true, "steam:1": false},
@@ -573,6 +686,25 @@ mod tests {
         let prefs = preferences(&saved, &mut |_, _| None);
         assert!(!prefs.contains_key("gameControlCenterDisabled"));
         assert_eq!(prefs["gameDualSenseAsXbox"], saved["gameDualSenseAsXbox"]);
+    }
+
+    #[test]
+    fn shaped_choices_travel_whole_or_not_at_all() {
+        let saved = json!({
+            "musicEqualizer": {"enabled": true, "gains": [5, 4, 2]},
+            "newsFeeds": [{"name": "Feed", "url": "https://example.org/feed/"}, {"name": "Local", "url": "http://192.168.1.2/feed"},
+                {"name": "Disk", "url": "C:\\feeds\\a.xml"}],
+            "gameLaunchOptions": {"steam:1": "-fullscreen", "steam:2": "D:/tools/run.exe %command%"},
+            "tabs": [{"id": "t1", "name": "Co-op", "games": ["steam:1"]}],
+            "musicFolders": [{"id": "m", "path": "D:\\Music"}],
+        });
+        let prefs = preferences(&saved, &mut |_, _| None);
+        assert_eq!(prefs["musicEqualizer"], saved["musicEqualizer"]);
+        assert_eq!(prefs["newsFeeds"], json!([{"name": "Feed", "url": "https://example.org/feed/"}]));
+        assert_eq!(prefs["gameLaunchOptions"], json!({"steam:1": "-fullscreen"}));
+        assert_eq!(prefs["tabs"], saved["tabs"]);
+        assert!(!prefs.contains_key("musicFolders"));
+        assert!(!prefs.contains_key(LIBRARY_STATE));
     }
 
     #[test]
@@ -655,6 +787,7 @@ mod tests {
             user.settings.aster = Some(json!({
                 "theme":"light", "showDate":true, "musicFolder":"M:\\private",
                 "gameThemeAppMix":false, "gameThemeNormalize":false,
+                "keepAwakeForSteamDownloads":false,
                 "unknownSecrets":{"token":"source-secret"},
                 "gameMedia":{"steam:77":{"curtain":{"brightness":72,"background":cover,
                     "track":{"src":track,"title":"Track","folder":"M:\\private","volume":25}}}}
@@ -670,6 +803,8 @@ mod tests {
         let (mut zip, _) = open(&archived.path).unwrap();
         let mut manifest = String::new();
         zip.by_name(MANIFEST).unwrap().read_to_string(&mut manifest).unwrap();
+        assert!(manifest.contains("keepAwakeForDownloads"));
+        assert!(!manifest.contains("keepAwakeForSteamDownloads"));
         for private in ["source-key", "source-session", "source-secret", "personal.jpg", "M:\\\\private"] {
             assert!(!manifest.contains(private));
         }
@@ -680,6 +815,7 @@ mod tests {
             user.accounts.stremio_session = "destination-session".into();
             user.settings.aster = Some(json!({
                 "musicFolder":"G:\\Music",
+                "keepAwakeForSteamDownloads":true,
                 "gameMedia":{"steam:77":{"curtain":{"track":{"kind":"youtube","folder":"obsolete"}}}}
             }));
             let saved = user.meta.entry("steam:77".into()).or_default();
@@ -698,6 +834,8 @@ mod tests {
         assert_eq!(prefs["showDate"], true);
         assert_eq!(prefs["gameThemeAppMix"], false);
         assert_eq!(prefs["gameThemeNormalize"], false);
+        assert_eq!(prefs["keepAwakeForDownloads"], false);
+        assert!(prefs.get("keepAwakeForSteamDownloads").is_none());
         let restored = &prefs["gameMedia"]["steam:77"]["curtain"]["track"];
         let restored_audio = Path::new(restored["src"].as_str().unwrap());
         assert!(portable_media_file(reloaded.dir(), restored_audio, false).is_some());

@@ -98,6 +98,28 @@
 
 .setup-folder-entry > span { min-width: 0; overflow-wrap: anywhere; }
 
+/* A picture's own image next to its name (issue #11): the icon until it is decoded, then a fade. */
+.setup-folder-entry > .setup-folder-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: max(44px, 4.6rem);
+  block-size: max(32px, 3.3rem);
+}
+.setup-folder-thumb > img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  border-radius: max(4px, .4rem);
+  opacity: 0;
+  transition: opacity var(--ui-dur-base) var(--ui-ease-out);
+}
+.setup-folder-thumb[data-shown] > img { opacity: 1; }
+.setup-folder-thumb > svg { transition: opacity var(--ui-dur-base) var(--ui-ease-out); }
+.setup-folder-thumb[data-shown] > svg { opacity: 0; }
+
 html:not([data-pointer-navigation]) .setup-folder-picker :is(.setup-folder-entry, .setup-folder-up, .setup-folder-location, .setup-folder-create).is-focused,
 html[data-pointer-navigation] .setup-folder-picker :is(.setup-folder-entry, .setup-folder-up, .setup-folder-location, .setup-folder-create):hover {
   outline: 2px solid var(--accent);

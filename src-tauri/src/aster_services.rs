@@ -80,6 +80,36 @@ pub struct Track {
     artist_backgrounds: std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     artist_mbid: Option<String>,
+    /// Beats per minute from the tags (TBPM, BPM, tmpo), for the mascot listening in time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bpm: Option<f32>,
+    /// ReplayGain from the tags, in dB: what brings every song to the same loudness (issue #24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    track_gain: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    album_gain: Option<f32>,
+}
+
+/// A ReplayGain tag as taggers write it: "-7.52 dB", "+1.2", "-6,5 dB".
+fn parse_gain(value: &str) -> Option<f32> {
+    let number: String = value.trim().replace(',', ".").chars()
+        .take_while(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.')).collect();
+    number.parse::<f32>().ok().filter(|gain| gain.is_finite() && (-30.0..=20.0).contains(gain))
+}
+
+/// A BPM tag as written by taggers: "128", "127.96", "128 BPM"; only a plausible tempo.
+pub(crate) fn parse_bpm(value: &str) -> Option<f32> {
+    let number: String = value.trim().chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',').collect();
+    number.replace(',', ".").parse::<f32>().ok().filter(|bpm| (30.0..=300.0).contains(bpm))
+}
+
+#[test]
+fn bpm_tags_are_read_only_when_plausible() {
+    assert_eq!(parse_bpm("128"), Some(128.0));
+    assert_eq!(parse_bpm(" 127,5 BPM"), Some(127.5));
+    assert_eq!(parse_bpm("0"), None);
+    assert_eq!(parse_bpm("1200"), None);
+    assert_eq!(parse_bpm("fast"), None);
 }
 
 fn normalized_track_path(path: &Path) -> String {
@@ -186,11 +216,63 @@ fn normalise_artist_credit(track: &mut Track) {
     track.artist.clear();
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Reading {
+    /// The library as it was saved; the folder is read only when nothing was saved for it.
+    Saved,
+    /// The folder is read again, because someone asked.
+    Rescan,
+    /// The folder is listed behind a library already on screen; nothing comes back when it is as it was.
+    Check,
+}
+
+/// Folders read file by file since Aster started: the check behind the screen has nothing to add to them.
+static MUSIC_WALKED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// Music folders already opened to the interface in this session.
+static MUSIC_FOLDERS_OPEN: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+static MUSIC_FOLDERS_ASKED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+/// How long a library waits for its folder to answer before it is shown anyway.
+const FOLDER_ANSWER: Duration = Duration::from_millis(1500);
+
+/// Issue #24: every track was opened to the interface one by one, and each of those asks the drive
+/// where the file really is. With 15000 files on a network drive that was the three minutes behind
+/// a loader at every start. The folder is opened once instead, and only when it answers: a drive
+/// that is off would otherwise hold every picture of the interface until it gives up.
+async fn open_music_folder(app: &AppHandle, root: &Path) {
+    if root.as_os_str().is_empty() || MUSIC_FOLDERS_OPEN.lock().unwrap().as_ref().is_some_and(|open| open.contains(root)) { return; }
+    // A folder already being asked is not asked twice, nor waited for twice.
+    if !MUSIC_FOLDERS_ASKED.lock().unwrap().get_or_insert_with(HashSet::new).insert(root.to_path_buf()) { return; }
+    let (scope_app, folder) = (app.clone(), root.to_path_buf());
+    let opening = tauri::async_runtime::spawn_blocking(move || {
+        let asked = std::time::Instant::now();
+        let reachable = std::fs::metadata(&folder).is_ok_and(|info| info.is_dir());
+        let open = reachable && scope_app.asset_protocol_scope().allow_directory(&folder, true).is_ok();
+        if open { MUSIC_FOLDERS_OPEN.lock().unwrap().get_or_insert_with(HashSet::new).insert(folder.clone()); }
+        if let Some(asked) = MUSIC_FOLDERS_ASKED.lock().unwrap().as_mut() { asked.remove(&folder); }
+        let line = format!("music: folder answered={reachable}, opened to the interface={open}, {} ms", asked.elapsed().as_millis());
+        if open { crate::log::info(&line); } else { crate::log::warn(&line); }
+    });
+    if tokio::time::timeout(FOLDER_ANSWER, opening).await.is_err() {
+        crate::log::warn("music: the folder does not answer yet, the saved library is shown meanwhile");
+    }
+}
+
 #[tauri::command]
 pub async fn music_library(app: AppHandle, folder: String, enrich_artists: Option<bool>, scan_id: Option<String>, retry_missing: Option<bool>, rescan: Option<bool>, missing_only: Option<bool>) -> Result<Vec<Track>, String> {
     // The folders are walked only when asked (`rescan`: the refresh in Settings, a retry, the
     // setup) or when this folder has no saved library yet; otherwise the saved one is read.
-    let rescan = rescan.unwrap_or(false);
+    let reading = if rescan.unwrap_or(false) { Reading::Rescan } else { Reading::Saved };
+    Ok(read_music_library(app, folder, enrich_artists, scan_id, retry_missing, reading, missing_only).await?.unwrap_or_default())
+}
+
+/// What the Music tab asks once the saved library is on screen: the folder is listed again and only
+/// new or changed files are read. `None` when nothing changed; the saved library stays as it is.
+#[tauri::command]
+pub async fn music_library_check(app: AppHandle, folder: String, scan_id: Option<String>) -> Result<Option<Vec<Track>>, String> {
+    read_music_library(app, folder, None, scan_id, None, Reading::Check, None).await
+}
+
+async fn read_music_library(app: AppHandle, folder: String, enrich_artists: Option<bool>, scan_id: Option<String>, retry_missing: Option<bool>, reading: Reading, missing_only: Option<bool>) -> Result<Option<Vec<Track>>, String> {
     let scan_id = scan_id.filter(|id| valid_music_scan_id(id));
     let covers = app.state::<MusicCoverScope>();
     let registration = if let Some(id) = scan_id.as_deref() {
@@ -200,48 +282,98 @@ pub async fn music_library(app: AppHandle, folder: String, enrich_artists: Optio
         scans.insert(id.to_owned(), cancel.clone());
         Some(ScanRegistration { cover: covers.inner(), id, cancel })
     } else { None };
-    let _queue = if let Some(registration) = &registration {
-        tokio::select! {
-            _ = registration.cancel.wait() => return Err("Music scan cancelled".into()),
-            permit = MUSIC_SCAN.acquire() => permit,
-        }
-    } else { MUSIC_SCAN.acquire().await }.map_err(|_| "Music folder unavailable")?;
+    let directory = app.state::<crate::store::AppState>().dir().join("music-metadata");
+    let asked = std::time::Instant::now();
+    // The saved library is read before the turn for the folders is waited for: a folder being read
+    // for minutes (this one or another) must not keep what is already known off the screen.
+    let saved = if reading == Reading::Saved {
+        let (folder, directory) = (folder.clone(), directory.clone());
+        tauri::async_runtime::spawn_blocking(move || music_index::saved_library(Path::new(&folder), &directory))
+            .await.map_err(|e| e.to_string())?
+    } else { None };
+    let _queue = if saved.is_some() { None } else {
+        Some(if let Some(registration) = &registration {
+            tokio::select! {
+                _ = registration.cancel.wait() => return Err("Music scan cancelled".into()),
+                permit = MUSIC_SCAN.acquire() => permit,
+            }
+        } else { MUSIC_SCAN.acquire().await }.map_err(|_| "Music folder unavailable")?)
+    };
     let cancel = registration.as_ref().map(|registration| registration.cancel.clone());
     let scan_cancel = cancel.clone();
     let cancelled = || cancel.as_ref().is_some_and(|cancel| cancel.stopped());
-    let directory = app.state::<crate::store::AppState>().dir().join("music-metadata");
     let progress_app = app.clone();
     let progress_id = scan_id.clone();
-    let mut result = tauri::async_runtime::spawn_blocking(move || {
-        if !rescan {
-            if let Some(saved) = music_index::saved_library(Path::new(&folder), &directory) { return Ok(saved); }
+    let walked_folder = folder.clone();
+    let check_directory = directory.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(saved) = saved {
+            crate::log::info(&format!("music: library read from the kept copy, {} tracks, {} ms", saved.tracks.len(), asked.elapsed().as_millis()));
+            return Ok(Some((saved, false)));
         }
-        music_index::scan_tracks_until_cancelled(Path::new(&folder), Some(&directory),
-            |phase, checked, total, partial| music_scan_progress(&progress_app, progress_id.as_deref(), phase, checked, total, partial, 0),
-            || scan_cancel.as_ref().is_some_and(|cancel| cancel.stopped()))
+        let walked = MUSIC_WALKED.lock().unwrap().as_ref().is_some_and(|walked| walked.contains(&folder));
+        if reading == Reading::Check && walked { return Ok(None); }
+        if reading == Reading::Saved { crate::log::info("music: no kept library for this folder, its files are read"); }
+        // Andrea, 22 Dec: a library being read shows in the activity menu, whoever asked for it.
+        let activity = |phase: &str, checked: usize, total: Option<usize>| {
+            let _ = progress_app.emit_to("main", "aster:music-reading", serde_json::json!({ "phase": phase, "checked": checked, "total": total }));
+        };
+        let progress = |phase: &'static str, checked: usize, total: Option<usize>, partial: bool| {
+            music_scan_progress(&progress_app, progress_id.as_deref(), phase, checked, total, partial, 0);
+            activity(phase, checked, total);
+        };
+        let stopped = || scan_cancel.as_ref().is_some_and(|cancel| cancel.stopped());
+        let scan = if reading == Reading::Check {
+            music_index::check_tracks(Path::new(&folder), &directory, progress, stopped)
+        } else {
+            music_index::scan_tracks_until_cancelled(Path::new(&folder), Some(&directory), progress, stopped).map(Some)
+        };
+        activity("done", 0, None);
+        if scan.is_ok() { MUSIC_WALKED.lock().unwrap().get_or_insert_with(HashSet::new).insert(folder); }
+        scan.map(|scan| scan.map(|scan| (scan, true)))
     }).await.map_err(|e| e.to_string())??;
+    let Some((mut result, read_now)) = result else {
+        // Nothing changed, and the folder has just answered: its files can be played and shown.
+        let root = tauri::async_runtime::spawn_blocking(move || music_index::remembered_root(&check_directory, Path::new(&walked_folder)))
+            .await.ok().flatten();
+        if let Some(root) = root { open_music_folder(&app, &root).await; }
+        return Ok(None);
+    };
+    // Andrea, 22 Dec: the pictures of the artists come with the import itself, with no option to switch on
+    // and no button to press; a library only read back from its kept copy asks for nothing.
+    let enrich_artists = Some(read_now || enrich_artists.unwrap_or(false));
     if cancelled() { return Err("Music scan cancelled".into()); }
     let mut tracks = std::mem::take(&mut result.tracks);
     let mut partial = result.partial;
+    // The library is made ready for the screen: still work, still said (issue #22).
+    music_scan_progress(&app, scan_id.as_deref(), "library", 0, None, partial, 0);
+    let preparing = std::time::Instant::now();
+    let root = std::mem::take(&mut result.root);
+    open_music_folder(&app, &root).await;
     let scope = app.asset_protocol_scope();
+    // Whatever is in the music folder came with the folder; what is kept elsewhere (covers taken
+    // out of the tags, downloaded pictures) is opened file by file, each file once.
+    let mut opened: HashMap<String, bool> = HashMap::new();
+    let mut readable = |path: &str| (!root.as_os_str().is_empty() && Path::new(path).starts_with(&root))
+        || *opened.entry(path.to_owned()).or_insert_with(|| scope.allow_file(Path::new(path)).is_ok());
     tracks.retain(|track| {
-        let allowed = scope.allow_file(PathBuf::from(&track.path)).is_ok();
+        let allowed = readable(&track.path);
         partial |= !allowed;
         allowed
     });
     covers.paths.lock().unwrap().extend(tracks.iter().map(|track| track.path.clone()));
     // Local artwork (covers beside the music, extracted embedded art, artist folders).
     for track in &mut tracks {
-        if track.cover.as_ref().is_some_and(|cover| scope.allow_file(Path::new(cover)).is_err()) { track.cover = None; }
-        track.artist_portraits.retain(|_, image| scope.allow_file(Path::new(image)).is_ok());
-        track.artist_backgrounds.retain(|_, image| scope.allow_file(Path::new(image)).is_ok());
+        if track.cover.as_ref().is_some_and(|cover| !readable(cover)) { track.cover = None; }
+        track.artist_portraits.retain(|_, image| readable(image.as_str()));
+        track.artist_backgrounds.retain(|_, image| readable(image.as_str()));
     }
     // Album covers downloaded in an earlier session are ready for the first paint.
     let known = music_portraits::album_art::known(&app, &result.missing_covers);
     if !known.is_empty() {
         for track in &mut tracks {
             let Some(cover) = track.album_id.as_ref().and_then(|id| known.get(id)) else { continue; };
-            if track.cover.is_none() && scope.allow_file(Path::new(cover)).is_ok() { track.cover = Some(cover.clone()); }
+            if track.cover.is_none() && readable(cover) { track.cover = Some(cover.clone()); }
         }
         result.missing_covers.retain(|album| !known.contains_key(&album.id));
     }
@@ -270,7 +402,7 @@ pub async fn music_library(app: AppHandle, folder: String, enrich_artists: Optio
     let mut cached = std::collections::HashMap::new();
     for artist in artists.values().flatten() {
         if let Some(portrait) = covers.portraits.cached(&app, artist) {
-            cached.insert(artist.name.as_str(), portrait);
+            cached.insert(artist.name.as_str(), portrait.for_display(&app));
         }
     }
     for track in &mut tracks {
@@ -290,6 +422,7 @@ pub async fn music_library(app: AppHandle, folder: String, enrich_artists: Optio
             }
         }
     }
+    crate::log::info(&format!("music: library made ready for the screen in {} ms, {} artists", preparing.elapsed().as_millis(), artists.len()));
     if enrich_artists.unwrap_or(false) {
         let missing_only = missing_only.unwrap_or(false);
         let requests = if missing_only {
@@ -297,8 +430,8 @@ pub async fn music_library(app: AppHandle, folder: String, enrich_artists: Optio
             artists.values().flatten().filter(|artist| {
                 let (portrait, background) = local_artists.get(&artist.name).copied().unwrap_or_default();
                 let online = cached.get(artist.name.as_str());
-                !(portrait || online.is_some_and(|item| item.portrait.is_some()))
-                    || !(background || online.is_some_and(|item| item.background.is_some()))
+                !(portrait || online.is_some_and(|item| item.portrait.as_ref().is_some_and(|p| !p.url.starts_with("https://"))))
+                    || !(background || online.is_some_and(|item| item.background.as_ref().is_some_and(|url| !url.starts_with("https://"))))
             }).cloned().collect()
         } else {
             drop(cached);
@@ -311,7 +444,9 @@ pub async fn music_library(app: AppHandle, folder: String, enrich_artists: Optio
         music_scan_progress(&app, scan_id.as_deref(), if partial { "partial" } else { "ready" },
             tracks.len(), Some(tracks.len()), partial, 0);
     }
-    Ok(tracks)
+    crate::log::info(&format!("music: library ready, {} tracks, {} ms in all, artist pictures asked={}",
+        tracks.len(), asked.elapsed().as_millis(), enrich_artists.unwrap_or(false)));
+    Ok(Some(tracks))
 }
 
 const COVER_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -510,7 +645,40 @@ fn audio_extension(bytes: &[u8], mime: &str) -> Option<&'static str> {
     if bytes.starts_with(b"OggS") { return Some("ogg"); }
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") { return Some("wav"); }
     if bytes.get(4..8) == Some(b"ftyp") && matches!(mime, "audio/mp4" | "audio/x-m4a") { return Some("m4a"); }
+    // Only reachable for the embedded player's file, which theme_transfer admits on request.
+    if bytes.get(4..8) == Some(b"ftyp") && mime == "video/mp4" { return Some("mp4"); }
     None
+}
+
+/// Keep only the sound of the embedded player's MP4: its AAC track is copied as it is, without re-encoding.
+#[cfg(windows)]
+async fn keep_audio_only(app: &AppHandle, video: &Path) -> Result<PathBuf, String> {
+    const FAILED: &str = "Could not download the audio";
+    let ffmpeg = crate::cinema_transcode::ffmpeg(app).ok_or(FAILED)?;
+    let audio = video.with_extension("m4a");
+    let mut command = tokio::process::Command::new(ffmpeg);
+    command.creation_flags(0x08000000)
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .args(["-nostdin", "-v", "error", "-y", "-i"]).arg(video)
+        .args(["-map", "0:a:0", "-vn", "-c:a", "copy", "-movflags", "+faststart", "-f", "ipod"]).arg(&audio);
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(60), command.status()).await;
+    let _ = std::fs::remove_file(video);
+    let ok = matches!(finished, Ok(Ok(status)) if status.success())
+        && std::fs::metadata(&audio).is_ok_and(|file| file.len() > 0);
+    if !ok {
+        let _ = std::fs::remove_file(&audio);
+        return Err(FAILED.into());
+    }
+    Ok(audio)
+}
+
+#[cfg(not(windows))]
+async fn keep_audio_only(_app: &AppHandle, video: &Path) -> Result<PathBuf, String> {
+    let _ = std::fs::remove_file(video);
+    Err("Could not download the audio".into())
 }
 
 #[path = "theme_transfer.rs"]
@@ -518,7 +686,7 @@ mod theme_transfer;
 #[cfg(test)]
 use theme_transfer::read_theme_body;
 
-pub(crate) async fn save_downloaded_theme(app: AppHandle, url: Url, game_id: String, title: String, request_id: Option<&str>, user_agent: Option<&str>) -> Result<DownloadedTheme, String> {
+pub(crate) async fn save_downloaded_theme(app: AppHandle, url: Url, game_id: String, title: String, request_id: Option<&str>, user_agent: Option<&str>, with_video: bool) -> Result<DownloadedTheme, String> {
 
     let request = theme_transfer::youtube_theme_request(url, user_agent)?;
     let folder = crate::replaced_media::theme_downloads_dir(app.state::<crate::store::AppState>().dir(), &game_id)
@@ -528,7 +696,7 @@ pub(crate) async fn save_downloaded_theme(app: AppHandle, url: Url, game_id: Str
         title.chars().filter(|ch| !ch.is_control()).take(150).collect()
     };
     let started = std::time::Instant::now();
-    let path = theme_transfer::read_ranged_theme_body(request, &folder, |received, total, phase| {
+    let mut path = theme_transfer::read_ranged_theme_body(request, &folder, with_video, |received, total, phase| {
         if let Some(request_id) = request_id {
             let _ = app.emit_to("main", "aster:theme-download-progress", serde_json::json!({
                 "requestId": request_id, "received": received, "total": total, "phase": phase,
@@ -536,6 +704,9 @@ pub(crate) async fn save_downloaded_theme(app: AppHandle, url: Url, game_id: Str
             }));
         }
     }).await?;
+    if path.extension().is_some_and(|extension| extension == "mp4") {
+        path = keep_audio_only(&app, &path).await?;
+    }
     if app.asset_protocol_scope().allow_file(&path).is_err() {
         let _ = std::fs::remove_file(&path);
         return Err("Could not open the downloaded audio".into());
@@ -669,7 +840,9 @@ async fn media(action: Option<String>, include_cover: bool, provider: Option<Str
     let artist = props.Artist().map(|value| value.to_string()).unwrap_or_default();
     let source = app.to_ascii_lowercase();
     let executable = source.rsplit(['/', '\\']).next().unwrap_or(&source);
+    // Spotify played by its web player in Aster's hidden page is Aster's own music, shown by its own player.
     if executable == "aster.exe" || source.starts_with("aster.")
+        || (executable == "msedgewebview2.exe" && crate::spotify_web::player_active())
         || (artist.trim().is_empty() && title.trim().eq_ignore_ascii_case("aster")) {
         return Ok(MediaSession::default());
     }
@@ -707,15 +880,27 @@ pub async fn other_media_playing() -> bool {
         use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager as Manager, GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status};
         let Ok(request) = Manager::RequestAsync() else { return false };
         let Ok(manager) = request.await else { return false };
-        let Ok(sessions) = manager.GetSessions() else { return false };
-        let count = sessions.Size().unwrap_or(0);
-        (0..count).filter_map(|index| sessions.GetAt(index).ok()).any(|session| {
-            let source = session.SourceAppUserModelId().map(|value| value.to_string().to_ascii_lowercase()).unwrap_or_default();
-            let executable = source.rsplit(['/', '\\']).next().unwrap_or(&source);
-            // Aster's own sessions (its music, a trailer, the interface soundtrack), as aster_media_session tells them.
-            let aster = executable == "aster.exe" || source.starts_with("aster.") || executable == "msedgewebview2.exe";
-            !aster && session.GetPlaybackInfo().and_then(|info| info.PlaybackStatus()).ok() == Some(Status::Playing)
-        })
+        let (other, webview) = {
+            let Ok(sessions) = manager.GetSessions() else { return false };
+            let count = sessions.Size().unwrap_or(0);
+            let mut webview = false;
+            let other = (0..count).filter_map(|index| sessions.GetAt(index).ok()).any(|session| {
+                let source = session.SourceAppUserModelId().map(|value| value.to_string().to_ascii_lowercase()).unwrap_or_default();
+                let executable = source.rsplit(['/', '\\']).next().unwrap_or(&source);
+                let playing = session.GetPlaybackInfo().and_then(|info| info.PlaybackStatus()).ok() == Some(Status::Playing);
+                if playing && executable == "msedgewebview2.exe" { webview = true; }
+                // Aster's own sessions (its music, a trailer, the interface soundtrack), as aster_media_session tells them.
+                let aster = executable == "aster.exe" || source.starts_with("aster.") || executable == "msedgewebview2.exe";
+                !aster && playing
+            });
+            (other, webview)
+        };
+        if other { return true; }
+        // Every program built on WebView2 shows up here as msedgewebview2.exe, Aster included. Such a
+        // session belongs to somebody else only when another program's WebView2 is making sound and
+        // Aster's own is not.
+        webview && tauri::async_runtime::spawn_blocking(crate::audio_devices::foreign_webview_audio)
+            .await.ok().flatten() == Some(true)
     }
     #[cfg(not(windows))]
     { false }
@@ -881,6 +1066,20 @@ mod tests {
         for input in ["http://example.invalid", "file:///test", "https://name:pass@example.invalid", "/relative"] {
             assert!(https_url(input).is_err());
         }
+    }
+
+    #[test]
+    fn macedonian_rss_preserves_cyrillic_titles_and_image_links() {
+        let feed = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Екипа</title><item>
+<title>Ѓорѓи ќе игра во Скопје</title>
+<description><![CDATA[<img src="https://ekipa.mk/slika.jpg">]]></description>
+</item></channel></rss>"#;
+        for mime in ["application/rss+xml", "application/rss+xml; charset=UTF-8"] {
+            assert_eq!(decode_text(feed.as_bytes(), mime), feed);
+        }
+        let url = https_url("https://filmplus.mk/филм/").unwrap();
+        assert_eq!(url.path(), "/%D1%84%D0%B8%D0%BB%D0%BC/");
     }
 
     #[test]

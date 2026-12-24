@@ -31,6 +31,9 @@ pub(crate) fn configure(enabled: bool, gains: &[i64]) {
     *GAINS.lock().unwrap() = gains;
 }
 
+/// The curve in use, in dB for each band: all zero when the equalizer is off.
+pub(crate) fn gains() -> [i8; BANDS] { *GAINS.lock().unwrap() }
+
 #[derive(Clone, Copy)]
 struct PeakingFilter {
     b0: f64,

@@ -8,17 +8,21 @@ import {
   spotifyProfileDetails, spotifyProfilePage, spotifyProfileSearch, spotifyProfileStatus, spotifyWebCatalog,
   type SpotifyCollection, type SpotifyLibraryKind, type SpotifyRecentTrack,
 } from "../spotifyConnect";
+import { loadYouTubePage, playYouTubeSelection, rememberedYouTubePage } from "../youtubeMusicCatalog";
 
-export type MusicSource = "local" | "spotify";
+export type MusicSource = "local" | "spotify" | "youtubeMusic";
 export type BrowseTab = "home" | "search" | "library";
 export type Kind = "track" | "album" | "artist" | "playlist";
 export type MusicItem = {
   id: string; title: string; kind: Kind; subtitle?: string | null; art?: string | null;
   local?: Track; spotify?: SpotifyRecentTrack; collection?: SpotifyCollection;
   children?: MusicItem[]; shelf?: string;
+  /** The row comes from YouTube Music: drawn from the same fields as a Spotify row, played by its own player. */
+  youtube?: boolean;
 };
 export type MusicPage = { items: MusicItem[]; sections?: {id:string; title:string; items:MusicItem[]}[]; message?: string; more?: () => Promise<MusicPage>;
-  /** More of the list is still arriving. */ loading?: boolean };
+  /** More of the list is still arriving. */ loading?: boolean;
+  /** Keep the available rows, but read again on the next visit. */ incomplete?: boolean };
 export const kinds = { tracks: "track", albums: "album", artists: "artist", playlists: "playlist" } as const;
 export const kindLabels = { track: "Tracks", album: "Albums", artist: "Artists", playlist: "Playlists" } as const;
 export const searchKinds = ["artist", "track", "album"] as const;
@@ -49,7 +53,10 @@ function localItem(track: Track): MusicItem {
     subtitle: track.artist, art: track.cover, kind: "track", local: track };
 }
 
-export async function loadMusicFolders(paths: string[]) {
+// A scan belongs to a single visit to the widget. Its groups are built on the
+// first album or artist request and discarded with the scan.
+type LocalLibrary = { items: MusicItem[]; groups?: { language: string; rows: MusicItem[] } };
+export async function loadMusicFolders(paths: string[]): Promise<LocalLibrary> {
   const results = await Promise.allSettled(paths.map(path => musicLibrary(path)));
   if (results.length && results.every(result => result.status === "rejected")) throw new Error("music-library");
   const unique = new Map<string, Track>();
@@ -58,7 +65,7 @@ export async function loadMusicFolders(paths: string[]) {
   }
   const tracks = [...unique.values()];
   restoreLastPlayedTrack(tracks);
-  return tracks.map(localItem);
+  return { items: tracks.map(localItem) };
 }
 
 function groupTracks(items: MusicItem[]) {
@@ -88,12 +95,18 @@ function groupTracks(items: MusicItem[]) {
   });
   return [...albums.values(), ...artists.values()].sort((a,b) => a.title.localeCompare(b.title, locale()));
 }
-function fromTracks(items: MusicItem[], tab: BrowseTab, query: string, filter: SpotifyLibraryKind): MusicPage {
-  const groups = groupTracks(items);
-  const needle = query.trim().toLocaleLowerCase(locale());
-  if (tab === "search") return searchResults([...items, ...groups].filter(row =>
-    [row.title, row.subtitle, row.local?.album, row.spotify?.album].some(v => v?.toLocaleLowerCase(locale()).includes(needle))));
-  if (tab === "library") return { items: filter === "tracks" ? items : groups.filter(row => row.kind === kinds[filter]) };
+function fromTracks(library: LocalLibrary, tab: BrowseTab, query: string, filter: SpotifyLibraryKind): MusicPage {
+  const { items } = library;
+  if (tab === "library" && filter === "tracks") return { items };
+  const language = locale();
+  if (library.groups?.language !== language) library.groups = { language, rows: groupTracks(items) };
+  const groups = library.groups.rows;
+  if (tab === "library") return { items: groups.filter(row => row.kind === kinds[filter]) };
+  if (tab === "search") {
+    const needle = query.trim().toLocaleLowerCase(language);
+    return searchResults([...items, ...groups].filter(row =>
+      [row.title, row.subtitle, row.local?.album, row.spotify?.album].some(v => v?.toLocaleLowerCase(language).includes(needle))));
+  }
   return { items: [...items.slice(0, 12), ...groups.filter(r => r.kind === "album").slice(0, 8), ...groups.filter(r => r.kind === "artist").slice(0, 8)] };
 }
 async function spotifySaved(kind: SpotifyLibraryKind, offset = 0, after?: string): Promise<MusicPage> {
@@ -113,7 +126,7 @@ async function spotifyDetails(collection: SpotifyCollection, offset?: number): P
 }
 
 export async function musicCatalog(source: MusicSource, tab: BrowseTab, query: string,
-  filter: SpotifyLibraryKind, collection: MusicItem | undefined, local: () => Promise<MusicItem[]>): Promise<MusicPage> {
+  filter: SpotifyLibraryKind, collection: MusicItem | undefined, local: () => Promise<LocalLibrary>): Promise<MusicPage> {
   if (collection?.children) return { items: collection.children };
   if (tab === "search" && !query && !collection) return { items: [] };
   if (source === "local") return fromTracks(await local(), tab, query, filter);
@@ -148,6 +161,8 @@ export async function playMusicItem(item: MusicItem, siblings: MusicItem[]) {
   if (item.local) {
     const queue = tracks.flatMap(row => row.local ? [row.local] : []);
     startTrack(queue, queue.findIndex(track => track.path === item.local!.path));
+  } else if (item.spotify && item.youtube) {
+    await playYouTubeSelection(tracks.flatMap(row => row.spotify ? [row.spotify] : []), item.spotify);
   } else if (item.spotify) {
     await playSpotifySelection(tracks.flatMap(row => row.spotify ? [row.spotify] : []), item.spotify);
   }
@@ -160,15 +175,14 @@ export async function playMusicTracks(items: MusicItem[], shuffle: boolean) {
   if (tracks[0].local) {
     const queue = tracks.flatMap(row => row.local ? [row.local] : []);
     useMusic.setState({ shuffle });
-    startTrack(queue, shuffle ? Math.floor(Math.random() * queue.length) : 0);
+    startTrack(queue, shuffle ? Math.floor(Math.random() * queue.length) : 0, true, true);
     return;
   }
   const order = tracks.flatMap(row => row.spotify ? [row.spotify] : []);
-  if (shuffle) for (let i = order.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]];
-  }
-  await playSpotifySelection(order, order[0]);
+  if (tracks[0].youtube) return playYouTubeSelection(order, order[shuffle ? Math.floor(Math.random() * order.length) : 0], false, shuffle);
+  // The list goes in its own order and the player shuffles it: its shuffle button then shows the truth,
+  // and turning it off gives the album back in order.
+  await playSpotifySelection(order, order[shuffle ? Math.floor(Math.random() * order.length) : 0], false, shuffle);
 }
 
 // ---- An album, a playlist or an artist, opened ----
@@ -200,32 +214,65 @@ function groupPage(item: MusicItem, page: SpotifyPage): MusicPage {
   const albumCover = item.kind === "album" ? page.value.detail?.cover ?? item.art : undefined;
   const tracks = page.value.tracks.map((track) => trackItem(albumCover && !track.cover ? { ...track, cover: albumCover } : track));
   const albums = page.value.albums.map(collectionItem);
-  return { items: item.kind === "artist" ? [...tracks, ...albums] : tracks };
+  return { items: item.kind === "artist" ? [...tracks, ...albums] : tracks, incomplete: page.incomplete || page.partial };
 }
 
 /** The collection as it was last read (this session or the previous one), shown at once. */
 export function rememberedMusicCollection(source: MusicSource, item: MusicItem): MusicPage | undefined {
   const rows = collectionRows(source, item);
   if (rows) return { items: rows };
+  if (source === "youtubeMusic") {
+    const asked = youtubeRequest("tracks", item);
+    const kept = asked && rememberedYouTubePage(spotifyPageKey(asked));
+    return kept ? fromYouTube(groupPage(item, kept)) : undefined;
+  }
   const request = spotifyRequest("tracks", item);
   const page = request && rememberedSpotifyPage(spotifyPageKey(request));
   return page ? groupPage(item, page) : undefined;
 }
 
 /** Reads an opened collection (Spotify: the same pages the Music tab reads). */
-export async function openMusicCollection(source: MusicSource, item: MusicItem): Promise<MusicPage> {
+export async function openMusicCollection(source: MusicSource, item: MusicItem, live?: () => boolean, progress?: (page: MusicPage) => void): Promise<MusicPage> {
   const rows = collectionRows(source, item);
   if (rows) return { items: rows };
+  if (source === "youtubeMusic") {
+    const asked = youtubeRequest("tracks", item);
+    // A long playlist fills as it arrives.
+    return asked ? fromYouTube(groupPage(item, await loadYouTubePage(asked, live,
+      (part) => progress?.({ ...fromYouTube(groupPage(item, part)), loading: true })))) : { items: [] };
+  }
   const request = spotifyRequest("tracks", item);
   if (!request) return { items: [] };
   return groupPage(item, await loadSpotifyPage(request));
+}
+
+// ---- YouTube Music: the pages the Music tab reads, as rows ----
+
+function youtubeRequest(filter: SpotifyLibraryKind, item?: MusicItem): SpotifyRequest | undefined {
+  const remote = item?.collection;
+  if (item && (!remote || item.kind === "track")) return undefined;
+  return { tab: "library", group: item && remote ? { kind: item.kind as "album" | "artist" | "playlist", remote } : undefined, query: "", filter,
+    extraPage: 0, webCatalog: false, webLinked: false };
+}
+const fromYouTube = (page: MusicPage): MusicPage => ({ ...page, items: page.items.map(item => ({ ...item, youtube: true })) });
+
+/** A YouTube Music Library list as last read (this session or the previous one). */
+export function rememberedYouTubeLibrary(filter: SpotifyLibraryKind): MusicPage | undefined {
+  const page = rememberedYouTubePage(spotifyPageKey(youtubeRequest(filter)!));
+  return page ? fromYouTube(libraryPage(filter, page)) : undefined;
+}
+
+/** A YouTube Music Library list, whole: the service gives it in one answer. */
+export async function youtubeLibrary(filter: SpotifyLibraryKind, live: () => boolean, progress?: (page: MusicPage) => void): Promise<MusicPage> {
+  return fromYouTube(libraryPage(filter, await loadYouTubePage(youtubeRequest(filter)!, live, (part) => progress?.(fromYouTube(libraryPage(filter, part))))));
 }
 
 // ---- The Spotify Library lists, whole ----
 
 function libraryPage(filter: SpotifyLibraryKind, page: SpotifyPage): MusicPage {
   const rows = page.value[filter] as (SpotifyRecentTrack | SpotifyCollection)[];
-  return { items: rows.map(row => "uri" in row ? trackItem(row) : collectionItem(row)), loading: page.loading };
+  return { items: rows.map(row => "uri" in row ? trackItem(row) : collectionItem(row)),
+    loading: page.loading, incomplete: page.incomplete || page.partial };
 }
 
 /** A Spotify Library list as last read (this session or the previous one). */

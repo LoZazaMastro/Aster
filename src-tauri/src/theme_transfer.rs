@@ -50,14 +50,15 @@ pub(super) fn youtube_theme_request(url: Url, user_agent: Option<&str>) -> Resul
     Ok(request)
 }
 
-fn audio_mime(response: &Response) -> Result<String, String> {
+/// `with_video` admits the MP4 of YouTube's embedded player; its sound is taken out of it afterwards.
+fn audio_mime(response: &Response, with_video: bool) -> Result<String, String> {
     let mime = response.headers().get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    if !mime.starts_with("audio/") && mime != "application/octet-stream" {
+    if !mime.starts_with("audio/") && mime != "application/octet-stream" && !(with_video && mime == "video/mp4") {
         return Err("Choose a direct audio file".into());
     }
     Ok(mime)
@@ -108,21 +109,23 @@ async fn request_range(request: &RequestBuilder, start: u64) -> Result<Response,
 struct RangedBody {
     request: RequestBuilder,
     current: ContentRange,
+    with_video: bool,
 }
 
 pub(super) async fn read_ranged_theme_body(
     request: RequestBuilder,
     folder: &Path,
+    with_video: bool,
     report: impl FnMut(usize, Option<u64>, &'static str),
 ) -> Result<PathBuf, String> {
     let response = request_range(&request, 0).await?;
-    let mime = audio_mime(&response)?;
+    let mime = audio_mime(&response, with_video)?;
     if response.status() == StatusCode::OK {
         // The server can ignore Range. The first response can still be a complete file.
         return read_theme_body(response, folder, &mime, report).await;
     }
     let current = content_range(&response, 0)?;
-    write_theme_body(response, folder, &mime, Some(RangedBody { request, current }), report).await
+    write_theme_body(response, folder, &mime, Some(RangedBody { request, current, with_video }), report).await
 }
 
 pub(super) async fn read_theme_body(
@@ -201,7 +204,7 @@ async fn write_theme_body(
         };
         response = request_range(&body.request, received).await?;
         let next = content_range(&response, received)?;
-        if next.total != body.current.total || audio_mime(&response)? != mime {
+        if next.total != body.current.total || audio_mime(&response, body.with_video)? != mime {
             return Err(DOWNLOAD_ERROR.into());
         }
         body.current = next;

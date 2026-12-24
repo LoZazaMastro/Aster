@@ -32,6 +32,13 @@ pub struct Pending {
     language: String,
     theme: &'static str,
     accent: Option<String>,
+    /// «Read notices aloud to screen readers» in Settings; on unless turned off.
+    #[serde(rename="readAloud")]
+    read_aloud: bool,
+}
+
+fn read_aloud(aster: Option<&Value>) -> bool {
+    aster.and_then(|settings| settings.get("readNoticesAloud")).and_then(Value::as_bool) != Some(false)
 }
 
 fn accent(value: &str) -> bool {
@@ -50,13 +57,14 @@ pub fn notice_overlay_pending(app: AppHandle, webview: Webview) -> Result<Pendin
         call_revision: ring.revision,
         call: ring.visible.clone(),
         notices: std::mem::take(&mut *QUEUE.lock().unwrap()),
-        language: match user.settings.language.as_str() {
-            id @ ("en" | "de" | "es" | "fr" | "it" | "ru") => id.to_owned(),
-            _ => String::new(),
-        },
+        // Any of Aster's languages, not only the ones built in: the page loads the others and ignores what it doesn't know.
+        language: Some(user.settings.language.as_str())
+            .filter(|id| id.len() <= 16 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+            .unwrap_or_default().to_owned(),
         theme: if appearance.and_then(|settings| settings.get("theme")).and_then(|value| value.as_str()) == Some("light") { "light" } else { "dark" },
         accent: appearance.and_then(|settings| settings.get("accent")).and_then(|value| value.as_str())
             .filter(|value| accent(value)).map(str::to_owned),
+        read_aloud: read_aloud(appearance),
     })
 }
 
@@ -68,9 +76,34 @@ pub fn notice_overlay_show(app: AppHandle, webview: Webview, notice: Value, stay
     if webview.label() != "main" || !notice.is_object() { return false; }
     let Some(notice) = bounded_notice(notice) else { return false; };
     // The volume is shown above whatever is in front in Gaming Mode, a game or an app.
-    let volume = notice.pointer("/media/volume").is_some();
+    // So is the answer to the pad's mouse and keyboard shortcut, which works over any program.
+    let volume = notice.pointer("/media/volume").is_some() || notice.pointer("/media/padControl").is_some();
 
     present(&app, notice, stay.min(LONGEST), volume)
+}
+
+#[cfg(any(windows, test))]
+fn renew(deadline: &mut Option<std::time::Instant>, now: std::time::Instant, stay: u64) {
+    if let Some(until) = deadline.as_mut().filter(|until| **until > now) {
+        *until = (*until).max(now + Duration::from_millis(stay.min(LONGEST) + 2500));
+    }
+}
+
+/// Renew only an existing presentation while a measured banner is waiting for
+/// room. This cannot create, show, refocus or reopen a window.
+#[tauri::command]
+pub fn notice_overlay_extend(webview: Webview, stay: u64) {
+    if webview.label() != LABEL { return; }
+    #[cfg(windows)]
+    renew(&mut VISIBLE_UNTIL.lock().unwrap_or_else(|e| e.into_inner()), std::time::Instant::now(), stay);
+    #[cfg(not(windows))]
+    let _ = stay;
+}
+
+#[cfg(windows)]
+fn current_deadline(shown: u64) -> Option<std::time::Instant> {
+    let deadline = VISIBLE_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+    if SHOWN.load(Ordering::Relaxed) == shown { *deadline } else { None }
 }
 
 /// An isolated test profile can ask for the window without a game, to check how it looks.
@@ -95,16 +128,32 @@ fn present(app: &AppHandle, notice: Value, stay: u64, quiet: bool) -> bool {
     // Keep this diagnostic out of the rapid volume path.
     let mut screen = 0;
     if !quiet { unsafe { windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut screen) }; }
+    // Andrea, 21 Dec (Need for Speed Heat): an achievement unlocked while the game held the screen in
+    // exclusive fullscreen was placed above it and never seen. Such a game draws over every window, so the
+    // achievement waits and is shown as soon as something else can be seen: the game leaving exclusive
+    // fullscreen, the player switching to Aster, or the game ending. Windows reports state 3 only for a
+    // Direct3D game in exclusive mode (a game with fullscreen optimizations reports 2 and shows this window,
+    // as the earlier sessions in the log do); Windows' own toasts wait in the same state. In that session the
+    // Control Center showed only by taking the front, and the TV changed mode each time, the mark of a real
+    // exclusive screen. The unlock is still felt at once: its sound plays from the main window's banner
+    // (notifications.ts), with the notification sound settings.
+    if !quiet && wait_for_screen(screen, &notice) {
+        defer(app, notice, stay);
+        return true;
+    }
     let asked = std::time::Instant::now();
 
     // Do not let a short volume popup dismiss a longer achievement that is still visible.
-    let (shown, until) = {
+    let shown = {
         let mut deadline = VISIBLE_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
         let next = std::time::Instant::now() + Duration::from_millis(stay + 2500);
         let until = deadline.unwrap_or(next).max(next);
         *deadline = Some(until);
-        (SHOWN.fetch_add(1, Ordering::Relaxed) + 1, until)
+        SHOWN.fetch_add(1, Ordering::Relaxed) + 1
     };
+    // For the log: whether the page will also announce this notice to a screen reader.
+    let aloud = !quiet && app.state::<crate::store::AppState>().user.try_lock()
+        .is_ok_and(|user| read_aloud(user.settings.aster.as_ref()));
     let handle = app.clone();
     let queued = app.run_on_main_thread(move || {
         let Some(window) = overlay(&handle) else { return; };
@@ -115,7 +164,7 @@ fn present(app: &AppHandle, notice: Value, stay: u64, quiet: bool) -> bool {
         }
         QUEUE.lock().unwrap().push(notice);
         if !quiet {
-            crate::log::info(&format!("notice overlay: placement requested screen_state={screen} position_ms={}",
+            crate::log::info(&format!("notice overlay: placement requested screen_state={screen} position_ms={} read_aloud={aloud}",
                 asked.elapsed().as_millis()));
         }
         // A page still loading asks for the queue by itself when it is ready.
@@ -126,10 +175,10 @@ fn present(app: &AppHandle, notice: Value, stay: u64, quiet: bool) -> bool {
         tauri::async_runtime::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(250)).await;
-                if SHOWN.load(Ordering::Relaxed) != shown || std::time::Instant::now() >= until { break; }
+                if !current_deadline(shown).is_some_and(|until| std::time::Instant::now() < until) { break; }
                 let handle = app.clone();
                 if app.run_on_main_thread(move || {
-                    if SHOWN.load(Ordering::Relaxed) == shown && std::time::Instant::now() < until {
+                    if current_deadline(shown).is_some_and(|until| std::time::Instant::now() < until) {
                         check_surface(&handle, bounds, false);
                     }
                 }).is_err() { break; }
@@ -140,7 +189,10 @@ fn present(app: &AppHandle, notice: Value, stay: u64, quiet: bool) -> bool {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         // The page plays the notice's exit before the window leaves.
-        tokio::time::sleep_until(until.into()).await;
+        while let Some(until) = current_deadline(shown) {
+            if std::time::Instant::now() >= until { break; }
+            tokio::time::sleep_until(until.into()).await;
+        }
         if SHOWN.load(Ordering::Relaxed) != shown { return; }
         let app = handle.clone();
         let _ = handle.run_on_main_thread(move || {
@@ -148,6 +200,88 @@ fn present(app: &AppHandle, notice: Value, stay: u64, quiet: bool) -> bool {
         });
     });
     true
+}
+
+/// Windows' own answer when a Direct3D game owns the screen in exclusive fullscreen.
+const EXCLUSIVE_FULLSCREEN: i32 = 3;
+/// An achievement still unseen after this long is dropped: it stays in the history.
+#[cfg(windows)]
+const DEFERRED_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// Only an achievement waits for the screen; any other notice is passing news.
+fn wait_for_screen(screen: i32, notice: &Value) -> bool {
+    screen == EXCLUSIVE_FULLSCREEN && notice["category"] == "achievements"
+}
+
+#[derive(Debug, PartialEq)]
+enum Release { Wait, Overlay, Main }
+
+/// Where a waiting achievement can be seen now: above the game once it no longer holds the screen
+/// alone, or in Aster's own window once the player is back there (not under a panel).
+fn release_now(exclusive: bool, game_in_front: bool, aster_in_front: bool, panel: bool) -> Release {
+    if game_in_front && !exclusive { Release::Overlay }
+    else if aster_in_front && !panel { Release::Main }
+    else { Release::Wait }
+}
+
+#[test]
+fn an_achievement_waits_while_the_game_owns_the_screen() {
+    let achievement = serde_json::json!({ "category": "achievements" });
+    assert!(wait_for_screen(EXCLUSIVE_FULLSCREEN, &achievement));
+    assert!(!wait_for_screen(2, &achievement));
+    assert!(!wait_for_screen(EXCLUSIVE_FULLSCREEN, &serde_json::json!({ "category": "system" })));
+    assert_eq!(release_now(true, true, false, false), Release::Wait);
+    assert_eq!(release_now(false, true, false, false), Release::Overlay);
+    assert_eq!(release_now(true, false, true, false), Release::Main);
+    assert_eq!(release_now(false, false, true, true), Release::Wait);
+    assert_eq!(release_now(false, false, false, false), Release::Wait);
+}
+
+#[cfg(windows)]
+static DEFERRED: Mutex<Vec<(Value, u64, std::time::Instant)>> = Mutex::new(Vec::new());
+#[cfg(windows)]
+static DEFERRING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+fn defer(app: &AppHandle, notice: Value, stay: u64) {
+    {
+        let mut waiting = DEFERRED.lock().unwrap_or_else(|e| e.into_inner());
+        if waiting.len() >= 20 { waiting.remove(0); }
+        waiting.push((notice, stay, std::time::Instant::now()));
+    }
+    crate::log::info("notice overlay: the game holds the screen in exclusive fullscreen, the achievement waits until it can be seen");
+    if DEFERRING.swap(true, Ordering::AcqRel) { return; }
+    let app = app.clone();
+    let _ = std::thread::Builder::new().name("Aster waiting notices".into()).spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let mut screen = 0;
+        unsafe { windows_sys::Win32::UI::Shell::SHQueryUserNotificationState(&mut screen) };
+        let aster_in_front = foreground_target().is_some_and(|target| target.pid == std::process::id());
+        let decision = release_now(screen == EXCLUSIVE_FULLSCREEN, destination(false).is_some(), aster_in_front,
+            crate::guide::presented());
+        let ready = {
+            let mut waiting = DEFERRED.lock().unwrap_or_else(|e| e.into_inner());
+            waiting.retain(|(_, _, since)| since.elapsed() < DEFERRED_LIMIT);
+            if waiting.is_empty() {
+                DEFERRING.store(false, Ordering::Release);
+                return;
+            }
+            if decision == Release::Wait { continue; }
+            std::mem::take(&mut *waiting)
+        };
+        crate::log::info(&format!("notice overlay: {} waiting achievement(s) shown {}", ready.len(),
+            if decision == Release::Overlay { "above the game" } else { "in Aster" }));
+        for (notice, stay, _) in ready {
+            if decision == Release::Overlay {
+                present(&app, notice, stay, false);
+            } else {
+                use tauri::Emitter;
+                let _ = app.emit_to("main", "notice-overlay-deferred", notice);
+            }
+            // One after the other, as the unlock queue does.
+            std::thread::sleep(Duration::from_millis(stay.min(LONGEST) + 600));
+        }
+    });
 }
 
 fn bounded_notice(mut notice: Value) -> Option<Value> {
@@ -212,7 +346,23 @@ struct Ring {
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
-struct Target { front: isize, left: i32, top: i32, right: i32, bottom: i32 }
+struct Target { front: isize, pid: u32, left: i32, top: i32, right: i32, bottom: i32 }
+
+impl Target {
+    // A monitor can move or change resolution while the same game stays in front.
+    fn follow(self, current: Option<Self>) -> Option<Self> {
+        current.filter(|now| now.front == self.front && now.pid == self.pid)
+    }
+
+    fn check_placement(self, rect: (i32, i32, i32, i32), foreground: impl FnOnce() -> Option<Self>,
+        resize: impl FnOnce(Self)) -> bool {
+        let fits = |screen: Self| (screen.left, screen.top, screen.right, screen.bottom) == rect;
+        if fits(self) { return true; }
+        let Some(current) = self.follow(foreground()) else { return false; };
+        if !fits(current) { resize(current); }
+        true
+    }
+}
 
 impl Ring {
     fn request(&mut self, version: u64) -> bool {
@@ -323,7 +473,7 @@ fn sync_ring(app: &AppHandle, version: u64, mut call: Option<Call>, target: Opti
     let mut choosing = false;
     let destination = target;
     if let Some(old) = choice {
-        if !expired && old.focused() && target.is_some_and(|t| t.front == old.game.front)
+        if !expired && old.focused() && old.game.follow(target).is_some()
             && call.as_ref().is_some_and(|c| c.id == old.id) && old.valid() {
             choosing = true;
             if target != Some(old.game) {
@@ -377,7 +527,7 @@ impl Choice {
     fn valid(self) -> bool {
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(self.game.front as HWND, &mut pid); }
-        pid != 0 && pid == self.owner && crate::launch_curtain::live_process_creation(pid) == self.created
+        pid != 0 && pid == self.owner && pid == self.game.pid && crate::launch_curtain::live_process_creation(pid) == self.created
     }
 }
 
@@ -543,29 +693,46 @@ fn hide_idle(app: &AppHandle) {
 
 #[cfg(windows)]
 fn destination(volume: bool) -> Option<Target> {
+    let target = foreground_target()?;
+    let front = target.front as HWND;
+    if !rehearsal() && (target.pid == std::process::id() || (!volume && !crate::launcher::foreground_is_tracked_game(front)
+        && crate::launch_curtain::launching_renderer(front, std::time::Instant::now()).is_none())) { return None; }
+    Some(target)
+}
+
+#[cfg(windows)]
+fn foreground_target() -> Option<Target> {
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     unsafe {
         let front = GetForegroundWindow();
         if front.is_null() { return None; }
-        let mut process = 0;
-        GetWindowThreadProcessId(front, &mut process);
-        if !rehearsal() && (process == std::process::id() || (!volume && !crate::launcher::foreground_is_tracked_game(front)
-            && crate::launch_curtain::launching_renderer(front, std::time::Instant::now()).is_none())) { return None; }
+        let mut pid = 0;
+        if GetWindowThreadProcessId(front, &mut pid) == 0 || pid == 0 { return None; }
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..MONITORINFO::default() };
         if GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &mut info) == 0 { return None; }
         let b = info.rcMonitor;
-        Some(Target { front: front as isize, left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+        if b.right <= b.left || b.bottom <= b.top { return None; }
+        Some(Target { front: front as isize, pid, left: b.left, top: b.top, right: b.right, bottom: b.bottom })
     }
 }
 
 #[cfg(windows)]
 fn position(window: &tauri::WebviewWindow, bounds: Target) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE,
+        SWP_NOZORDER, SWP_SHOWWINDOW};
     window.hwnd().is_ok_and(|hwnd| unsafe {
-        if GetForegroundWindow() as isize != bounds.front || !configure(hwnd.0, false) { return false; }
-        SetWindowPos(hwnd.0, HWND_TOPMOST, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW) != 0
+        let Some(bounds) = bounds.follow(foreground_target()) else { return false; };
+        if !configure(hwnd.0, false) { return false; }
+        if SetWindowPos(hwnd.0, HWND_TOPMOST, bounds.left, bounds.top, bounds.right - bounds.left,
+            bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_SHOWWINDOW) == 0 { return false; }
+        // A DPI change during the move can leave the overlay at a different logical size.
+        // Correct its bounds without raising it again. The periodic surface check can retry.
+        let mut now = windows_sys::Win32::Foundation::RECT::default();
+        if GetWindowRect(hwnd.0, &mut now) == 0 { return true; }
+        bounds.check_placement((now.left, now.top, now.right, now.bottom), foreground_target, |screen| {
+            SetWindowPos(hwnd.0, std::ptr::null_mut(), screen.left, screen.top, screen.right - screen.left,
+                screen.bottom - screen.top, SWP_NOACTIVATE | SWP_NOZORDER);
+        })
     })
 }
 
@@ -604,7 +771,8 @@ fn surface_issue(hwnd: HWND, bounds: Target) -> Option<&'static str> {
 fn check_surface(app: &AppHandle, bounds: Target, report: bool) {
     // This runs on the window thread. Never re-show on a different foreground
     // or change the interaction flags during explicit answer selection.
-    if RING.lock().unwrap().choice.is_some() || unsafe { GetForegroundWindow() as isize } != bounds.front { return; }
+    if RING.lock().unwrap().choice.is_some() { return; }
+    let Some(bounds) = bounds.follow(foreground_target()) else { return; };
     let Some(window) = app.get_webview_window(LABEL) else { return; };
     let Ok(hwnd) = window.hwnd() else { return; };
     let issue = surface_issue(hwnd.0, bounds);
@@ -628,7 +796,41 @@ mod tests {
     fn call(id: u64) -> Call {
         serde_json::from_value(serde_json::json!({"id":id,"position":"top-right","theme":"glass","options":true})).unwrap()
     }
-    const GAME: Target = Target { front: 5, left: -1920, top: 0, right: 0, bottom: 1080 };
+    const GAME: Target = Target { front: 5, pid: 82, left: -1920, top: 0, right: 0, bottom: 1080 };
+
+    #[test]
+    fn overlay_corrects_only_the_current_game_monitor_after_a_dpi_change() {
+        let stream = Target { left: 0, right: 3840, bottom: 2160, ..GAME };
+        let twin = Target { left: 0, right: 1920, ..GAME };
+        let smaller = (0, 0, 1536, 864);
+        assert!(stream.check_placement((0, 0, 3840, 2160), || panic!(), |_| panic!()));
+        for (requested, actual, current) in [
+            (stream, smaller, stream),
+            (stream, smaller, GAME),
+            (GAME, (0, 0, 1920, 1080), GAME),
+            (GAME, (0, 0, 3840, 2160), twin),
+        ] {
+            let mut placed = None;
+            assert!(requested.check_placement(actual, || Some(current), |target| placed = Some(target)));
+            assert_eq!(placed, Some(current));
+        }
+        assert!(stream.check_placement((0, 0, 1920, 1080), || Some(twin), |_| panic!()));
+        for other in [None, Some(Target { pid: 90, ..GAME }), Some(Target { front: 6, ..GAME })] {
+            assert!(!stream.check_placement(smaller, || other, |_| panic!()));
+        }
+    }
+
+    #[test]
+    fn passive_notice_follows_display_changes_only_for_the_original_window_and_process() {
+        let moved = Target { left: 0, right: 3840, bottom: 2160, ..GAME };
+        let resized = Target { right: 1280, bottom: 720, ..moved };
+        for current in [GAME, moved, resized] {
+            assert_eq!(GAME.follow(Some(current)), Some(current));
+        }
+        assert_eq!(GAME.follow(None), None);
+        assert_eq!(GAME.follow(Some(Target { front: 8, ..moved })), None);
+        assert_eq!(GAME.follow(Some(Target { pid: 83, ..moved })), None);
+    }
 
     #[cfg(windows)]
     #[test]
@@ -699,6 +901,22 @@ mod tests {
         assert!(ring.display(33, Some(call(4)), Some(GAME)));
         assert!(!ring.rendered(2));
         assert!(ring.rendered(4));
+    }
+
+    #[test]
+    fn delayed_notices_can_extend_only_a_live_deadline() {
+        let now = std::time::Instant::now();
+        let mut deadline = None;
+        renew(&mut deadline, now, 3000);
+        assert_eq!(deadline, None);
+        deadline = Some(now);
+        renew(&mut deadline, now, 3000);
+        assert_eq!(deadline, Some(now));
+        deadline = Some(now + Duration::from_secs(8));
+        renew(&mut deadline, now, 1000);
+        assert_eq!(deadline, Some(now + Duration::from_secs(8)));
+        renew(&mut deadline, now, u64::MAX);
+        assert_eq!(deadline, Some(now + Duration::from_millis(14500)));
     }
 
     #[test]

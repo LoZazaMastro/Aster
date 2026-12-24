@@ -46,9 +46,10 @@ export function EmulationEnhancements({ game, onClose, texturesOnly, initialText
   // Andrea, 14 Dec: «se… non ci sono altre opzioni oltre a patch e trucchi, fammi andare direttamente sulla pagina
   // con le patch e i trucchi… Nel caso in cui ci fossero più opzioni disponibili, allora sì che ha senso come menu
   // intermedio». With one thing to open, the list of one row is skipped and B leaves from that page.
+  const preview = improvements?.patchPreview ?? [];
   const sections = [
     improvements && (improvements.gecko.length || improvements.addGecko) ? "gecko" : undefined,
-    improvements?.patches.length ? "patches" : undefined,
+    (improvements?.patches.length || preview.length) ? "patches" : undefined,
     improvements?.edenStatus ? "main" : undefined,
     gameHasTexturePack(textures) || job ? "textures" : undefined,
   ].filter((entry): entry is Page => !!entry);
@@ -171,9 +172,9 @@ export function EmulationEnhancements({ game, onClose, texturesOnly, initialText
       detail: t("Choose which Dolphin codes to apply the next time you start this game."),
       hint: "Open", run: () => go("gecko"),
     }] : []),
-    ...(improvements?.patches.length ? [{
+    ...(improvements?.patches.length || preview.length ? [{
       id: "patches", label: t("Patches and cheats"), leading: <AsterIcon name="layoutWide" />,
-      detail: t("Choose which patches to apply the next time you start this game."),
+      detail: preview.length ? t("Preview") : t("Choose which patches to apply the next time you start this game."),
       hint: "Open", run: () => go("patches"),
     }] : []),
     ...(improvements?.edenStatus ? [{
@@ -202,6 +203,15 @@ export function EmulationEnhancements({ game, onClose, texturesOnly, initialText
       : undefined,
     value: <Switch on={row.enabled} />, hint: "Change", run: () => void toggleImprovement(row),
   })) ?? [];
+  if (page === "patches" && preview.length) {
+    codeRows.push({
+      id: "preview", label: t("Preview"), leading: <AsterIcon name="layoutWide" />, readOnly: true,
+      detail: t("Launch the game from Aster and close it once so Aster can identify its version."),
+    });
+    preview.forEach((name, index) => codeRows.push({
+      id: "preview-" + index, label: name, readOnly: true,
+    }));
+  }
   if (page === "gecko" && improvements?.addGecko) codeRows.push({
     id: "add-gecko", label: t("Add a Gecko code"), leading: <AsterIcon name="addGame" />,
     detail: t("Enter a name and a code. Aster saves it switched off."),

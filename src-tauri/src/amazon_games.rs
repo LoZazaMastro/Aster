@@ -18,22 +18,30 @@ use tauri::{AppHandle, Manager};
 
 use crate::{
     amazon_download::{self as protocol, Counters, Session},
+    diagnostics::transfers::{self, Step},
+    failure::{Code, Failure},
     model::Game,
     store::{secret, AppState},
 };
 
-pub(crate) const UNAVAILABLE: &str = "Amazon Games collection is temporarily unavailable";
-const SIGN_IN: &str = "Sign in to Amazon Games in Settings to install and play this game";
+pub(crate) const UNAVAILABLE: Failure = Failure::fixed(Code::AmazonCollectionUnavailable, "Amazon Games collection is temporarily unavailable");
+const SIGN_IN: Failure = Failure::fixed(Code::AmazonSignInRequired, "Sign in to Amazon Games in Settings to install and play this game");
 const PROFILE_ERROR: &str = "Amazon profile unavailable";
+/// The manifest of the build in a game's folder, as Amazon served it (nile keeps the same,
+/// under its own settings): an update compares the next build with it.
+pub(crate) const BUILD_MANIFEST: &str = ".aster-amazon-manifest";
 
 /// Aster's own Amazon data: session (sealed), entitlement list, install registry.
-pub(crate) fn root(app: &AppHandle) -> PathBuf { app.state::<AppState>().dir().join("amazon-games") }
+pub(crate) fn root(app: &AppHandle) -> PathBuf { root_in(app.state::<AppState>().dir()) }
+pub(crate) fn root_in(data: &Path) -> PathBuf { data.join("amazon-games") }
 /// Where earlier Aster versions kept the same account through Nile.
-pub(crate) fn legacy(app: &AppHandle) -> PathBuf { app.state::<AppState>().dir().join("amazon-nile").join("nile") }
+pub(crate) fn legacy(app: &AppHandle) -> PathBuf { legacy_in(app.state::<AppState>().dir()) }
+pub(crate) fn legacy_in(data: &Path) -> PathBuf { data.join("amazon-nile").join("nile") }
 
-pub(crate) fn http() -> Result<Client, String> {
-    Client::builder().user_agent(protocol::USER_AGENT).connect_timeout(Duration::from_secs(20))
-        .https_only(true).build().map_err(|_| UNAVAILABLE.into())
+pub(crate) fn http() -> Result<Client, Failure> {
+    // A connection that goes silent no longer holds a download, or Amazon's lock, until Aster is restarted.
+    Client::builder().user_agent(protocol::USER_AGENT).connect_timeout(Duration::from_secs(20)).read_timeout(Duration::from_secs(60))
+        .https_only(true).build().map_err(|_| UNAVAILABLE)
 }
 
 fn save_session(app: &AppHandle, s: &Session) -> Result<(), String> {
@@ -80,10 +88,10 @@ pub(crate) fn signed_in(app: &AppHandle) -> bool {
 }
 
 /// The account session with a valid access token.
-pub(crate) async fn session(app: &AppHandle, http: &Client) -> Result<Session, String> {
+pub(crate) async fn session(app: &AppHandle, http: &Client) -> Result<Session, Failure> {
     let mut s = stored(app).ok_or(SIGN_IN)?;
     if s.expired() {
-        protocol::refresh(http, &mut s).await.map_err(|e| if e == protocol::SIGN_IN { SIGN_IN.to_owned() } else { e })?;
+        protocol::refresh(http, &mut s).await.map_err(|e| if e.is(Code::AmazonSignIn) { SIGN_IN } else { e })?;
         save_session(app, &s)?;
     }
     Ok(s)
@@ -166,14 +174,27 @@ pub(crate) async fn disconnect(app: &AppHandle) -> Result<(), String> {
 
 /// Downloads the game into `dir`; returns its row for the install registry.
 pub(crate) async fn install(app: &AppHandle, g: &Game, dir: &Path, cancel: &AtomicBool,
-    report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, String> {
+    report: &mut (dyn FnMut(f32, u64, u64) + Send)) -> Result<Value, Failure> {
     let client = http()?;
+    // Only session and entitlement lookups share state with library sync.
+    let account = crate::store_game_operations::wait_for_store(
+        crate::connected_catalogs::Catalog::Amazon.lock(), cancel, &g.id,
+    ).await?;
+    let check = || if cancel.load(std::sync::atomic::Ordering::Acquire) { Err(Failure::canceled()) } else { Ok(()) };
     let s = session(app, &client).await?;
+    check()?;
+    transfers::step(&g.id, Step::Catalog);
     if entitlement(app, &g.source_id).is_none() { save_library(app, &protocol::entitlements(&client, &s).await?)?; }
+    check()?;
     let (entitlement_id, sku) = entitlement(app, &g.source_id).ok_or("This game isn't in your Amazon Games library")?;
+    transfers::step(&g.id, Step::Manifest);
     let (base, version) = protocol::game_download(&client, &s, &entitlement_id).await?;
-    let (manifest, _) = protocol::manifest(&client, &base).await?;
-    crate::store_game_operations::ensure_space(dir, manifest.size())?;
+    drop(account);
+    check()?;
+    let (manifest, listing) = protocol::manifest(&client, &base).await?;
+    transfers::step(&g.id, Step::Space);
+    let _space = crate::store_game_operations::disk_space::ensure_space(dir, manifest.size()).await?;
+    transfers::step(&g.id, Step::Payload);
     let counters = Arc::new(Counters::default());
     let job = protocol::install(&client, &base, &manifest, dir, cancel, counters.clone());
     futures::pin_mut!(job);
@@ -187,6 +208,9 @@ pub(crate) async fn install(app: &AppHandle, g: &Game, dir: &Path, cancel: &Atom
         }
     }
     report(100.0, manifest.size(), manifest.size());
+    // Kept for the first update, which removes the files a newer build no longer has. An
+    // install without it is whole all the same.
+    let _ = fs::write(dir.join(BUILD_MANIFEST), &listing);
     Ok(json!({ "id": g.source_id, "entitlement_id": entitlement_id, "sku": sku, "version": version,
         "path": dir.to_string_lossy(), "size": manifest.size() }))
 }

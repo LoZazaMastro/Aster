@@ -44,6 +44,11 @@ pub fn spotify_connect_media(state: State<'_, SpotifyConnect>, action: Option<St
 }
 
 #[tauri::command]
+pub async fn spotify_connect_beats(state: State<'_, SpotifyConnect>, known: Option<String>) -> Result<Option<crate::spotify_connect::TrackBeats>, ()> {
+    Ok(state.beats(known).await)
+}
+
+#[tauri::command]
 pub fn spotify_connect_levels(state: State<'_, SpotifyConnect>) -> PlaybackLevels {
     state.playback_levels()
 }
@@ -60,8 +65,8 @@ pub async fn spotify_connect_replay(state: State<'_, SpotifyConnect>, uri: Strin
 }
 
 #[tauri::command]
-pub async fn spotify_connect_play_catalog(state: State<'_, SpotifyConnect>, uris: Vec<String>, start_index: Option<usize>) -> Result<(), &'static str> {
-    state.play_catalog(uris, start_index.unwrap_or(0)).await?;
+pub async fn spotify_connect_play_catalog(state: State<'_, SpotifyConnect>, uris: Vec<String>, start_index: Option<usize>, shuffle: Option<bool>) -> Result<(), &'static str> {
+    state.play_catalog(uris, start_index.unwrap_or(0), shuffle).await?;
     Ok(())
 }
 

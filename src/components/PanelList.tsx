@@ -229,7 +229,7 @@ export function PanelList({ title, titleContent, rows: items, search, onClose, o
     </div>
     : row.readOnly ? <div data-panel-info={row.id} tabIndex={active ? 0 : -1}
       className={`aster-row aster-panel-info${settingsRows ? " setting" : ""}${active && n === i && !openRow ? " is-focused" : ""}`} onFocus={() => setSelected(row.id)}>
-      <PanelRowContents row={settingsRows ? row : { label: row.label, detail: row.detail, leading: row.leading, meter: row.meter }} settings={canonical} />
+      <PanelRowContents row={settingsRows ? row : { label: row.label, detail: row.detail, leading: row.leading, meter: row.meter, value: row.value }} settings={canonical} />
     </div>
     : <PanelRowButton key={row.id} row={row} settings={canonical} className={settingsRows ? "setting" : undefined} focused={active && n === i && !openRow}
       aria-pressed={row.pressed} role={row.checked === undefined ? undefined : "switch"} aria-checked={row.checked}

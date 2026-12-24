@@ -64,12 +64,50 @@ function Get-AsterWebView2Command {
     $pin = Get-AsterBinaryPin 'webview2'
     $scriptText = @'
 $ErrorActionPreference = 'Stop'
+# The progress bar nobody sees makes Windows PowerShell download many times slower.
+$ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+function Test-Runtime {
+    # Counts only when the runtime is present, recent enough and signed.
+    $appId = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    $keys = @(
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$appId",
+        "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$appId",
+        "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$appId"
+    )
+    $roots = @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA) | Where-Object { $_ }
+    foreach ($key in $keys) {
+        $version = (Get-ItemProperty -LiteralPath $key -Name pv -ErrorAction SilentlyContinue).pv
+        if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$' -or [version]$version -lt [version]'{version}') { continue }
+        foreach ($root in $roots) {
+            $runtime = Join-Path $root "Microsoft\EdgeWebView\Application\$version\msedgewebview2.exe"
+            if ((Test-Path -LiteralPath $runtime -PathType Leaf) -and
+                (Get-AuthenticodeSignature -LiteralPath $runtime).Status -eq 'Valid') { return $true }
+        }
+    }
+    return $false
+}
 $directory = Join-Path ([IO.Path]::GetTempPath()) ('aster-webview2-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $directory
 $program = Join-Path $directory 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
 try {
-    Invoke-WebRequest -UseBasicParsing -Uri '{url}' -OutFile $program -TimeoutSec 600
+    $packageError = $null
+    try { Invoke-WebRequest -UseBasicParsing -Uri '{url}' -OutFile $program -TimeoutSec 600 } catch { $packageError = $_ }
+    if ($packageError) {
+        # Microsoft retires old packages. Its small installer always fetches the current runtime.
+        $small = Join-Path $directory 'MicrosoftEdgeWebview2Setup.exe'
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $small -TimeoutSec 120
+            $signature = Get-AuthenticodeSignature -LiteralPath $small
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+                throw 'WebView2 bootstrapper failed signature verification.'
+            }
+            $setup = Start-Process -FilePath $small -ArgumentList @('/silent', '/install') -PassThru
+            $null = $setup.WaitForExit(1200000)
+        } finally { Remove-Item -LiteralPath $small -ErrorAction SilentlyContinue }
+        if (!(Test-Runtime)) { throw $packageError }
+        return
+    }
     if ((Get-Item -LiteralPath $program).Length -ne {size} -or
         (Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash -ine '{sha256}') {
         throw 'WebView2 {version} failed package verification.'
@@ -77,29 +115,8 @@ try {
     $result = Start-Process -FilePath $program -ArgumentList @('/silent', '/install') -Wait -PassThru
     if ($result.ExitCode -ne 0) {
         $usable = $false
-        if ($result.ExitCode -in @(-2147219416, -2147219187)) {
-            # An "already installed" error is useful only when the runtime is present and valid.
-            $appId = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-            $keys = @(
-                "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$appId",
-                "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$appId",
-                "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$appId"
-            )
-            $roots = @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA) | Where-Object { $_ }
-            foreach ($key in $keys) {
-                $version = (Get-ItemProperty -LiteralPath $key -Name pv -ErrorAction SilentlyContinue).pv
-                if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$' -or [version]$version -lt [version]'{version}') { continue }
-                foreach ($root in $roots) {
-                    $runtime = Join-Path $root "Microsoft\EdgeWebView\Application\$version\msedgewebview2.exe"
-                    if ((Test-Path -LiteralPath $runtime -PathType Leaf) -and
-                        (Get-AuthenticodeSignature -LiteralPath $runtime).Status -eq 'Valid') {
-                        $usable = $true
-                        break
-                    }
-                }
-                if ($usable) { break }
-            }
-        }
+        # An "already installed" error is useful only when the runtime is present and valid.
+        if ($result.ExitCode -in @(-2147219416, -2147219187)) { $usable = Test-Runtime }
         if (!$usable) { throw ('WebView2 {version} installer failed (0x{0:X8}).' -f $result.ExitCode) }
     }
 } finally {

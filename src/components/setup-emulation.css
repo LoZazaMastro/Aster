@@ -68,6 +68,9 @@
   line-height: 1.25;
 }
 .setup-emulation-settings { --accent: inherit; --glow: inherit; }
+/* The per-console dialog is portalled to the app, outside the setup layer (50).
+   Keep it above setup and below text entry (58) and the keyboard (61). */
+.app:is([data-shows~="setup-emulation"], [data-shows~="emulation-first-rom-guide"]) > .folder-picker-dialog { z-index: 54; }
 .setup-emulation-scan .batch-dialog-bar {
   inline-size: min(100%, 32rem);
   background: color-mix(in srgb, var(--ink) 48%, transparent);
@@ -489,7 +492,7 @@
   .setup-emulation-row .setup-emulation-row-control { column-gap: var(--ui-space-3); }
   .setup-emulation-graphics { gap: var(--ui-space-6); }
 }
-body:has([data-review-artwork-picker]) .folder-picker-dialog {
+body[data-shows~="data-review-artwork-picker"] .folder-picker-dialog {
   z-index: 53;
 }
 

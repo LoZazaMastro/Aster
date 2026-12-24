@@ -42,7 +42,7 @@ async function persist(update: Partial<AsterSettings>) {
 /** The news country as a single choice (Settings → General): the countries in the interface language,
  *  in alphabetical order, and what picking one does (the same as the country page below). */
 export function newsCountryChoice(prefs: AsterSettings | undefined) {
-  const current = prefs?.newsCountry && sources.has(prefs.newsCountry) ? prefs.newsCountry : newsCountryFor(language());
+  const current = newsCountryFor(language(), prefs?.newsCountry);
   const names = new Intl.DisplayNames([locale()], { type: "region" });
   const sort = new Intl.Collator(locale());
   const options = NEWS_COUNTRIES.map((id) => [id, names.of(id) ?? id] as const).sort((a, b) => sort.compare(a[1], b[1]));
@@ -57,8 +57,7 @@ export function newsCountryChoice(prefs: AsterSettings | undefined) {
 export function NewsPreferences({ page, fixedSection = false, onClose }: { page: "country" | "topics" | "feeds"; fixedSection?: boolean; onClose: () => void }) {
   const priority = Layer.modal + 1;
   const prefs = useStore((state) => state.settings?.aster);
-  const configuredCountry = prefs?.newsCountry;
-  const country = configuredCountry && sources.has(configuredCountry) ? configuredCountry : newsCountryFor(language());
+  const country = newsCountryFor(language(), prefs?.newsCountry);
   const feeds = migrateNewsFeeds(prefs?.newsFeeds ?? defaultNewsFeedsForCountry(country));
   const topics = prefs?.newsTopics ?? NEWS_TOPICS;
   const [section, setSection] = useState<Section>(page === "feeds" ? "sources" : page);

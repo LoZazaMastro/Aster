@@ -16,6 +16,42 @@ pub(crate) fn quiet_flags(flags: u32) -> u32 {
     if flags & STARTF_FORCEONFEEDBACK != 0 { flags } else { flags | STARTF_FORCEOFFFEEDBACK }
 }
 
+/// The first window of an app Aster opens should come up maximized, not at its saved size and then
+/// maximized a moment later. Windows applies `wShowWindow` to a process's first ShowWindow when
+/// STARTF_USESHOWWINDOW is set. A caller that chose its own show state keeps it, and a process
+/// started without a console window or detached (a hidden helper) is never given one.
+pub(crate) fn maximized_start(flags: u32, show: u16, creation: u32) -> (u32, u16) {
+    const STARTF_USESHOWWINDOW: u32 = 0x1;
+    const SW_SHOWMAXIMIZED: u16 = 3;
+    const DETACHED_PROCESS: u32 = 0x8;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if flags & STARTF_USESHOWWINDOW != 0 || creation & (DETACHED_PROCESS | CREATE_NO_WINDOW) != 0 {
+        (flags, show)
+    } else {
+        (flags | STARTF_USESHOWWINDOW, SW_SHOWMAXIMIZED)
+    }
+}
+
+thread_local! {
+    static MAXIMIZE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `spawn` so the processes it starts on this thread open their first window maximized.
+/// `Command::spawn` calls CreateProcessW on the calling thread, so the flag can't reach anything else.
+pub(crate) fn spawn_maximized<T>(spawn: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) { MAXIMIZE.with(|flag| flag.set(self.0)); }
+    }
+    let _reset = Reset(MAXIMIZE.with(|flag| flag.replace(true)));
+    spawn()
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn maximize_requested() -> bool {
+    MAXIMIZE.with(|flag| flag.get())
+}
+
 /// One imported function in a loaded PE32+ image: its DLL, its name and the RVA of its IAT slot.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Import { pub dll: String, pub name: String, pub slot: usize }
@@ -117,6 +153,10 @@ mod hook {
         let size = size.min(std::mem::size_of::<STARTUPINFOEXW>());
         std::ptr::copy_nonoverlapping(startup.cast::<u8>(), (&mut copy as *mut STARTUPINFOEXW).cast::<u8>(), size);
         copy.StartupInfo.dwFlags = super::quiet_flags(copy.StartupInfo.dwFlags);
+        if super::maximize_requested() {
+            (copy.StartupInfo.dwFlags, copy.StartupInfo.wShowWindow) =
+                super::maximized_start(copy.StartupInfo.dwFlags, copy.StartupInfo.wShowWindow, creation);
+        }
         real(application, command_line, process, thread, inherit, creation, environment, directory,
             &copy.StartupInfo, information)
     }
@@ -185,6 +225,29 @@ mod tests {
         assert_eq!(quiet_flags(0x100 | 0x1), 0x181); // STARTF_USESTDHANDLES | USESHOWWINDOW kept
         assert_eq!(quiet_flags(0x80), 0x80);
         assert_eq!(quiet_flags(0x40), 0x40);
+    }
+
+    #[test]
+    fn apps_start_maximized_but_helpers_and_explicit_choices_do_not() {
+        assert_eq!(maximized_start(0x80, 0, 0), (0x81, 3));
+        // A show state chosen by the caller (a minimized pipe host, say) stays.
+        assert_eq!(maximized_start(0x81, 7, 0), (0x81, 7));
+        assert_eq!(maximized_start(0x80, 0, 0x0800_0000), (0x80, 0));
+        assert_eq!(maximized_start(0x80, 0, 0x8), (0x80, 0));
+    }
+
+    #[test]
+    fn the_maximize_scope_ends_with_the_spawn_and_nests() {
+        assert!(!maximize_requested());
+        let inside = spawn_maximized(|| {
+            let nested = spawn_maximized(maximize_requested);
+            (nested, maximize_requested())
+        });
+        assert_eq!(inside, (true, true));
+        assert!(!maximize_requested());
+        let _ = std::panic::catch_unwind(|| spawn_maximized(|| panic!("spawn failed")));
+        assert!(!maximize_requested());
+        assert!(!std::thread::spawn(|| spawn_maximized(|| std::thread::spawn(maximize_requested).join().unwrap())).join().unwrap());
     }
 
     /// A minimal loaded PE32+ image: two DLLs, a named, an ordinal and a by-IAT import.

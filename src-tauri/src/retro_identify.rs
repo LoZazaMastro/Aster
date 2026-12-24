@@ -68,6 +68,34 @@ pub(crate) fn rom_hash(path: &Path, platform: &str) -> Option<String> {
     Some(hex(&md5(&bytes)))
 }
 
+/// No-Intro includes both headered and headerless NES records. Keep the
+/// original digest first, and try only well-defined cartridge transformations.
+pub(crate) fn cartridge_sha1(path: &Path, platform: &str) -> Option<Vec<String>> {
+    use sha1::{Digest,Sha1};
+    if platform == "nds" {
+        let file=File::open(path).ok()?;
+        let size=file.metadata().ok()?.len();
+        if !(512..=536_870_912).contains(&size) { return None; }
+        let mut digest=Sha1::new();
+        if std::io::copy(&mut file.take(size+1),&mut digest).ok()? != size { return None; }
+        return Some(vec![format!("{:X}",digest.finalize())]);
+    }
+    let data=read_rom(path)?;
+    if data.is_empty() { return None; }
+    let mut ids=vec![format!("{:X}",Sha1::digest(&data))];
+    let stripped=match platform {
+        "nes" if data.starts_with(b"NES\x1a") => data.get(if data.get(6)? & 4 != 0 {528} else {16}..),
+        "fds" if data.starts_with(b"FDS\x1a") => data.get(16..),
+        "snes" | "master-system" if data.len()%8192==512 => data.get(512..),
+        _=>None,
+    };
+    if let Some(bytes)=stripped.filter(|b|!b.is_empty()) { ids.push(format!("{:X}",Sha1::digest(bytes))); }
+    if platform=="n64" && !data.starts_with(&[0x80,0x37,0x12,0x40]) {
+        ids.push(format!("{:X}",Sha1::digest(n64_big_endian(&data)?)));
+    }
+    Some(ids)
+}
+
 fn read_rom(path: &Path) -> Option<Vec<u8>> {
     let is_zip = path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
     if is_zip {
@@ -80,6 +108,19 @@ fn read_rom(path: &Path) -> Option<Vec<u8>> {
         let mut data = Vec::with_capacity(entry.size() as usize);
         entry.take(MAX_ROM).read_to_end(&mut data).ok()?;
         return Some(data);
+    }
+    let is_7z = path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("7z"));
+    if is_7z {
+        // The same rule for 7z: one file inside, decoded in memory, nothing written to disk.
+        let file = File::open(path).ok()?;
+        if file.metadata().ok()?.len() > MAX_ROM { return None; }
+        let mut reader = sevenz_rust2::ArchiveReader::new_with_memory_limit(
+            std::io::BufReader::new(file), sevenz_rust2::Password::empty(), 64 * 1024).ok()?;
+        let files: Vec<_> = reader.archive().files.iter().filter(|entry| !entry.is_directory()).collect();
+        let [only] = files.as_slice() else { return None };
+        if !only.has_stream() || only.size() > MAX_ROM { return None; }
+        let name = only.name().to_owned();
+        return reader.read_file(&name).ok();
     }
     let file = File::open(path).ok()?;
     if file.metadata().ok()?.len() > MAX_ROM { return None; }

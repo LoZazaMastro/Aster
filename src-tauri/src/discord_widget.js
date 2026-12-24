@@ -10,7 +10,17 @@
     sound: /^(deafen|undeafen|assorda|disattiva (?:l['’])?audio|(?:ri)?attiva l['’]audio|riattiva suoni|désactiver le son|réactiver le son|taub stellen|taubschaltung aufheben|ensordecer|desensordecer|отключить звук|включить звук)$/i
   };
   const buttons = [...document.querySelectorAll("button[aria-label],[role=button][aria-label]")].filter(el => !el.matches(":disabled,[aria-disabled=true]") && el.getClientRects().length);
-  const button = key => buttons.find(el => labels[key].test((el.getAttribute("aria-label") || "").replace(/\s*\((?:Ctrl|Alt|Shift|⌘)[^)]*\)\s*$/i, "").trim()));
+  // Discord speaks more languages than these labels. Where none matches, the control is found by its place:
+  // the account panel holds two switches, the microphone first and the sound second, and the call panel
+  // ends its row of buttons with the one that leaves.
+  const panelSwitches = buttons.filter(el => el.getAttribute("role") === "switch" && el.closest('[class*="panels_"],[class*="accountPanel"]')
+    && !el.closest('[class*="connection_"]'));
+  const placed = {
+    mic: () => panelSwitches.length === 2 ? panelSwitches[0] : undefined,
+    sound: () => panelSwitches.length === 2 ? panelSwitches[1] : undefined,
+    leave: () => buttons.filter(el => el.closest('[class*="voiceButtonsContainer"]')).pop(),
+  };
+  const button = key => buttons.find(el => labels[key].test((el.getAttribute("aria-label") || "").replace(/\s*\((?:Ctrl|Alt|Shift|⌘)[^)]*\)\s*$/i, "").trim())) || placed[key]();
   // The account panel can be hidden behind Discord settings while the RTC session stays connected.
   let inCall = Boolean(button("leave"));
   if (!inCall) {
@@ -43,8 +53,42 @@
     } catch { /* Older clients only expose the current connection panel. */ }
     return !!(inCall && voiceLink?.getAttribute("href")?.replace(/\/$/, "") === "/channels/" + target);
   }
+  // The friends page of Discord lists one tab at a time: Online, All, Pending, Blocked.
+  const friendTabs = {
+    online: /^(online|in linea|en ligne|en línea|в сети)$/i,
+    all: /^(all|tutti|tous|alle|todos|все)$/i,
+    pending: /^(pending|in attesa|en attente|ausstehend|pendiente|ожидание|в ожидании|ожидают)$/i,
+    blocked: /^(blocked|bloccati|bloqué(?:s|e|es)?|blockiert|bloqueados?|заблокированные|заблокированы)$/i
+  };
+  const tabText = tab => (tab.textContent || "").replace(/\d+/g, "").trim();
+  const allTabs = () => [...document.querySelectorAll('[class*="tabBar"] [role="tab"], [role="tablist"] [role="tab"]')];
+  const friendTabElements = () => {
+    const named = allTabs().filter(tab => Object.values(friendTabs).some(pattern => pattern.test(tabText(tab))));
+    return named.length ? named : location.pathname.replace(/\/$/, "") === "/channels/@me" ? allTabs() : [];
+  };
+  // In a language without a pattern the order tells them: Online, All, Pending when there are requests, Add Friend.
+  const friendTabKey = tab => {
+    const named = Object.keys(friendTabs).find(key => friendTabs[key].test(tabText(tab)));
+    if (named) return named;
+    const list = allTabs();
+    if (list.some(other => Object.values(friendTabs).some(pattern => pattern.test(tabText(other))))) return undefined;
+    const at = list.indexOf(tab);
+    return at === 0 ? "online" : at === 1 ? "all" : at === 2 && list.length >= 4 ? "pending" : undefined;
+  };
+  function currentFriendTab() {
+    const selected = friendTabElements().find(tab => tab.getAttribute("aria-selected") === "true");
+    return selected ? friendTabKey(selected) : undefined;
+  }
   const messageButton = row => [...row.querySelectorAll('button[aria-label],[role="button"][aria-label]')]
-    .find(el => !el.matches(':disabled,[aria-disabled="true"]') && /^(message|send message|invia (?:un )?messaggio|messaggio|envoyer un message|nachricht senden|enviar mensaje|отправить сообщение)$/i.test(el.getAttribute("aria-label").trim()));
+    .find(el => !el.matches(':disabled,[aria-disabled="true"]') && /^(message|send message|invia (?:un )?messaggio|messaggio|envoyer un message|nachricht senden|enviar mensaje|отправить сообщение)$/i.test(el.getAttribute("aria-label").trim()))
+    || friendButton(row);
+  // A friend's row ends with two buttons, the message and the menu, in every language. A request's row is
+  // told apart by its own classes or, without them, by the selected tab.
+  const friendButton = row => {
+    if (row.querySelector('[class*="actionAccept"],[class*="actionDeny"]') || !["online", "all"].includes(currentFriendTab())) return undefined;
+    const found = [...row.querySelectorAll('[class*="actions"] button,[class*="actions"] [role="button"]')].filter(el => !el.matches(':disabled,[aria-disabled="true"]'));
+    return found.length === 2 ? found[0] : undefined;
+  };
   const personId = row => {
     const avatar = row.querySelector('img[src*="/avatars/"]')?.getAttribute("src") || "";
     return /\/avatars\/(\d{16,20})\//.exec(avatar)?.[1]
@@ -135,40 +179,35 @@
   const statusMatch = [[/(do not disturb|non disturbare|ne pas déranger|bitte nicht stören|no molestar|не беспокоить)$/i, "dnd"],
     [/(idle|inattivo|assente|inactif|abwesend|ausente|неактивен|отошёл)$/i, "idle"], [/(offline|invisible|invisibile|unsichtbar|hors ligne|desconectado|не в сети)$/i, "offline"],
     [/(online|in linea|en ligne|en línea|в сети|streaming)$/i, "online"]];
-  // The friends page of Discord lists one tab at a time: Online, All, Pending, Blocked.
-  const friendTabs = {
-    online: /^(online|in linea|en ligne|en línea|в сети)$/i,
-    all: /^(all|tutti|tous|alle|todos|все)$/i,
-    pending: /^(pending|in attesa|en attente|ausstehend|pendiente|ожидание|в ожидании|ожидают)$/i,
-    blocked: /^(blocked|bloccati|bloqué(?:s|e|es)?|blockiert|bloqueados?|заблокированные|заблокированы)$/i
-  };
-  const tabText = tab => (tab.textContent || "").replace(/\d+/g, "").trim();
-  const friendTabElements = () => [...document.querySelectorAll('[class*="tabBar"] [role="tab"], [role="tablist"] [role="tab"]')]
-    .filter(tab => Object.values(friendTabs).some(pattern => pattern.test(tabText(tab))));
   const rowOf = id => [...document.querySelectorAll('[class*="peopleListItem"]')].find(row =>
     (row.getAttribute("data-list-item-id") || "").endsWith(id) || row.querySelector('img[src*="/avatars/' + id + '/"]'));
   const labelled = (scope, pattern) => [...scope.querySelectorAll('button[aria-label],[role="button"][aria-label]')]
     .find(el => pattern.test((el.getAttribute("aria-label") || "").trim()));
   const press = element => { for (const type of ["pointerover", "mouseover", "mouseenter", "mousemove", "focus"]) element.dispatchEvent(new MouseEvent(type, { bubbles: true })); };
   if (action.startsWith("friends:")) {
-    const want = friendTabs[action.slice(8)];
+    const key = action.slice(8), want = friendTabs[key];
     if (location.pathname.replace(/\/$/, "") !== "/channels/@me" || !want) return false;
-    const tab = friendTabElements().find(el => want.test(tabText(el)));
+    const tab = friendTabElements().find(el => friendTabKey(el) === key);
     if (!tab) return false;
     if (tab.getAttribute("aria-selected") !== "true") tab.click();
     return true;
   }
   if (action.startsWith("friend-accept:") || action.startsWith("friend-ignore:")) {
     const row = rowOf(action.slice(action.indexOf(":") + 1));
-    const control = row && labelled(row, action.startsWith("friend-accept:")
+    const accepting = action.startsWith("friend-accept:");
+    const control = row && (labelled(row, accepting
       ? /^(accept|accetta|accepter|annehmen|aceptar|принять)$/i
-      : /^(ignore|ignora|ignorer|ignorieren|ignorar|игнорировать|cancel|annulla|annuler|abbrechen|cancelar|отмена|отменить)$/i);
+      : /^(ignore|ignora|ignorer|ignorieren|ignorar|игнорировать|cancel|annulla|annuler|abbrechen|cancelar|отмена|отменить)$/i)
+      || row.querySelector(accepting ? '[class*="actionAccept"]' : '[class*="actionDeny"]'));
     if (!control) return false;
     control.click();
     return true;
   }
   if (action === "members:toggle") {
-    const toggle = labelled(document, /^(show member list|hide member list|member list|mostra elenco membri|nascondi elenco membri|elenco membri|lista membri|afficher la liste des membres|masquer la liste des membres|liste des membres|mitgliederliste anzeigen|mitgliederliste ausblenden|mitgliederliste|mostrar lista de miembros|ocultar lista de miembros|lista de miembros|показать список участников|скрыть список участников|список участников)$/i);
+    const toggle = labelled(document, /^(show member list|hide member list|member list|mostra elenco membri|nascondi elenco membri|elenco membri|lista membri|afficher la liste des membres|masquer la liste des membres|liste des membres|mitgliederliste anzeigen|mitgliederliste ausblenden|mitgliederliste|mostrar lista de miembros|ocultar lista de miembros|lista de miembros|показать список участников|скрыть список участников|список участников)$/i)
+      // The last button of a server channel's toolbar, before the search.
+      || (/^\/channels\/\d/.test(location.pathname) ? [...document.querySelectorAll('[class*="toolbar_"] > [role="button"][aria-label], [class*="toolbar_"] > button[aria-label]')]
+        .filter(el => el.getClientRects().length).pop() : undefined);
     if (!toggle) return false;
     toggle.click();
     return true;
@@ -392,6 +431,7 @@
   try { readPresence = window.__asterDiscordCalls?.friendPresence?.(accountId); } catch { /* Discord is starting. */ }
   const active = window.__asterPlaying;
   const playing = state.friendActivity = {};
+  let domGames = 0;
   function activity(id, row, contact) {
     let live;
     try { live = readPresence?.(id, !!contact); } catch { /* The row can disappear during a refresh. */ }
@@ -399,13 +439,21 @@
     const recentGame = live?.recentGame;
     if (contact && live?.id) contact.recipientId = live.id;
     const gameName = status === "offline" ? undefined : live?.gameName;
+    const game = gameName ? { gameSince: live.gameSince, gamePlatform: live.gamePlatform, gameIcon: live.gameIcon } : {};
     // A verified one-to-one DM can update the last friend's presence even when
     // the online list is empty. A missing row or a matching name proves nothing.
-    if (live && (gameName || recentGame || (contact && live.status))) playing[live.id] = { gameName, recentGame, status };
-    if (status === "offline" || gameName || !row) return { status, gameName, recentGame };
+    if (live && (gameName || recentGame || live.status)) playing[live.id] = { gameName, ...game, recentGame, status };
+    if (status === "offline" || gameName || !row) return { status, gameName, ...game, recentGame };
     const detail = activityLine(row);
-    // A previous game can linger in the DOM after the presence has ended.
-    return { status, recentGame, detail: live && /^(?:playing|sta giocando|gioca a|joue|spielt|jugando|играет)\s/i.test(detail ?? "") ? undefined : detail };
+    const shown = /^(?:playing|sta giocando a|sta giocando|gioca a|joue à|joue|spielt|jugando a|jugando|играет в|играет)\s+(.+)$/i.exec(detail ?? "");
+    if (!shown) return { status, recentGame, detail };
+    // A previous game can linger in the DOM after the presence has ended: what Discord's own presence says wins.
+    // When that presence could not be read at all, the line Discord itself shows under the name is the game.
+    if (live?.status) return { status, recentGame };
+    const title = shown[1].trim().slice(0, 120);
+    if (live?.id) playing[live.id] = { gameName: title, status };
+    domGames++;
+    return { status, gameName: title };
   }
   for (const friend of friends) {
     const link = rows.get(friend.id);
@@ -416,10 +464,28 @@
     friend.bot = Boolean(row.querySelector('[class*="botTag"], [class*="appTag"]')) || undefined;
     friend.unread = Number(/\d+/.exec(row.querySelector('[class*="numberBadge"]')?.textContent || "")?.[0] || 0) || undefined;
   }
-  // Recheck only previously active players outside Discord's virtualised rows.
+  // Recheck known friends outside virtualised rows, including a friend who
+  // starts a game after their last visible row. No profile requests here.
   if (accountId && active?.account === accountId) for (const id of active.ids) if (!playing[id]) activity(id);
-  const finishPlaying = () => { window.__asterPlaying = { account: accountId,
-    ids: Object.keys(playing).filter(id => playing[id].gameName || playing[id].recentGame).slice(0, 400) }; };
+  try { state.presenceReport = (readPresence?.report?.() ?? "no presence reader") + ", games read from the list " + domGames; } catch { /* Numbers only, optional. */ }
+  // Conversation → friend from the client's loaded DMs, drawn or not, so a pinned
+  // conversation and the same friend's presence are one person.
+  let owners;
+  try { owners = window.__asterDiscordCalls?.dmOwners?.(accountId); } catch { /* Discord is starting. */ }
+  const dmByUser = new Map();
+  if (owners) {
+    state.dmOwners = owners;
+    for (const [channel, user] of Object.entries(owners)) dmByUser.set(user, dmByUser.has(user) ? null : channel);
+    for (const friend of friends) friend.recipientId ??= owners[friend.id];
+  }
+  const dmFor = id => dmByUser.get(id) || undefined;
+  const finishPlaying = () => {
+    const players = [], others = [];
+    for (const id of Object.keys(playing)) {
+      (playing[id].gameName || playing[id].recentGame ? players : others).push(id);
+    }
+    window.__asterPlaying = { account: accountId, ids: players.concat(others).slice(0, 400) };
+  };
   if (action !== "directory") { finishPlaying(); return state; }
   const title = element => (element.querySelector('[class*="nameAndDecorators"] [class*="name"],[class*="overflow"],[class*="name_"]')?.textContent?.trim()
     || element.getAttribute("aria-label")?.trim() || element.textContent?.trim() || "").slice(0,100);
@@ -574,11 +640,10 @@
     if (members.length >= 120) break;
   }
   const friendsPage = location.pathname.replace(/\/$/, "") === "/channels/@me";
-  const selectedTab = friendTabElements().find(tab => tab.getAttribute("aria-selected") === "true");
-  const friendsTab = selectedTab ? Object.keys(friendTabs).find(key => friendTabs[key].test(tabText(selectedTab))) : undefined;
+  const friendsTab = currentFriendTab();
   const people = unique([...document.querySelectorAll('[class*="peopleListItem"]')].map(el => {
     const id = personId(el);
-    const incoming = labelled(el, /^(accept|accetta|accepter|annehmen|aceptar|принять)$/i);
+    const incoming = labelled(el, /^(accept|accetta|accepter|annehmen|aceptar|принять)$/i) || el.querySelector('[class*="actionAccept"]');
     const name = displayName(el) || title(el);
     const summary = friendsTab === "blocked" || friendsTab === "pending" ? { status: statusOf(el) } : activity(id, el);
     // Unidentified rows are display-only and can never be used to address a DM.
@@ -593,8 +658,8 @@
   })));
   for (const person of people) {
     if (person.id.startsWith("row:")) continue;
-    const existing = friends.find(friend => friend.avatar?.includes("/avatars/" + person.id + "/"));
-    if (existing) person.dm = existing.id;
+    const existing = friends.find(friend => friend.recipientId === person.id) ?? friends.find(friend => friend.avatar?.includes("/avatars/" + person.id + "/"));
+    person.dm = existing?.id ?? dmFor(person.id);
   }
   // ---- Every friend, from the «All» tab ----
   // Discord draws only the rows on screen. As for the servers, each read keeps what is drawn, scrolls the
@@ -631,8 +696,14 @@
       fmemo.complete = true;
     } else if (first || total === 0) {
       if (total === 0) fmemo.seen.clear();
-      friendsAll = [...fmemo.seen.values()].map(({ pass, ...person }) => person);
+      friendsAll = [...fmemo.seen.values()].map(({ pass, ...person }) => {
+        if (person.id.startsWith("row:")) return person;
+        const fresh = playing[person.id] ?? activity(person.id);
+        return { ...person, status: fresh.status ?? person.status,
+          gameName: fresh.gameName, gameSince: fresh.gameSince, gamePlatform: fresh.gamePlatform, gameIcon: fresh.gameIcon, recentGame: fresh.recentGame };
+      });
     }
+    if (friendsAll) friendsAll = friendsAll.map(person => person.dm || person.id.startsWith("row:") || !dmFor(person.id) ? person : { ...person, dm: dmFor(person.id) });
     friendsAll?.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
   }
   finishPlaying();

@@ -32,14 +32,26 @@ pub(crate) struct ReviewMetadata {
     publisher: Option<String>,
     developer: Option<String>,
     pub(crate) covers: Vec<String>,
+    /// Classification of the single prepared arcade image, not of the first search result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arcade_cover_kind: Option<&'static str>,
     pub(crate) square_covers: Vec<String>,
     /// The region the catalog gives for each of `covers`, empty where it gives none.
     #[serde(skip)]
     cover_regions: Vec<String>,
+    #[serde(skip)]
+    cover_priorities: Vec<u8>,
     pub(crate) backgrounds: Vec<String>,
     pub(crate) logos: Vec<String>,
     #[serde(skip)]
     logo_priorities: Vec<u8>,
+    /// The catalog's titles for single markets, with the market: `(region, title)`.
+    #[serde(skip)]
+    regional_titles: Vec<(String, String)>,
+    /// The catalog's main name, kept when `title` became the dump's regional title: artwork is
+    /// still looked up by it.
+    #[serde(skip)]
+    catalog_name: Option<String>,
 }
 
 /// The catalog's region names in the order a dump from `rom_region` would want its box: its own
@@ -77,14 +89,89 @@ fn english_logo_priority(region: &str, language: &str) -> Option<u8> {
 }
 
 impl ReviewMetadata {
+    /// The catalog's region of `covers[index]`, when the catalog gave one for every cover.
+    pub(crate) fn cover_region(&self, index: usize) -> Option<&str> {
+        (self.cover_regions.len() == self.covers.len()).then(|| self.cover_regions.get(index).map(String::as_str)).flatten()
+    }
+
+    /// Drops covers together with their regions and kinds, so each still describes its own picture.
+    pub(crate) fn retain_covers(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        fn marked<T>(values: &mut Vec<T>, kept: &[bool]) {
+            if values.len() != kept.len() { values.clear(); return; }
+            let mut index = 0;
+            values.retain(|_| { index += 1; kept[index - 1] });
+        }
+        let kept: Vec<bool> = self.covers.iter().map(|source| keep(source)).collect();
+        marked(&mut self.cover_regions, &kept);
+        marked(&mut self.cover_priorities, &kept);
+        marked(&mut self.covers, &kept);
+        if self.covers.is_empty() { self.arcade_cover_kind = None; }
+    }
+
+    pub(crate) fn set_prepared_cover(&mut self, console: &str, selected: Option<(usize, String)>) {
+        let Some((index, path)) = selected.filter(|(index, _)| *index < self.covers.len()) else {
+            self.retain_covers(|_| false);
+            return;
+        };
+        let region = self.cover_region(index).map(str::to_owned);
+        let priority = (self.cover_priorities.len() == self.covers.len()).then(|| self.cover_priorities[index]);
+        self.covers = vec![path];
+        self.cover_regions = region.into_iter().collect();
+        self.cover_priorities = priority.into_iter().collect();
+        self.arcade_cover_kind = match (console, self.cover_priorities.as_slice()) {
+            ("arcade" | "fbneo", [0]) => Some("box"),
+            ("arcade" | "fbneo", [1]) => Some("flyer"),
+            ("arcade" | "fbneo", [2]) => Some("reconstruction"),
+            ("arcade" | "fbneo", [3]) => Some("fanart"),
+            _ => None,
+        };
+    }
+
     /// Puts first the boxes of the market the dump is from: a European disc gets the European
     /// box where the catalog has one. The others keep their order after it.
     pub(crate) fn prefer_region(&mut self, rom_region: &str) {
         let Some(order) = region_order(rom_region) else { return; };
         if self.cover_regions.len() != self.covers.len() { return; }
-        let mut ranked: Vec<_> = std::mem::take(&mut self.covers).into_iter().zip(std::mem::take(&mut self.cover_regions)).collect();
-        ranked.sort_by_key(|(_, region)| order.iter().position(|name| name.eq_ignore_ascii_case(region.trim())).unwrap_or(order.len()));
+        if self.cover_priorities.len() != self.covers.len() { self.cover_priorities = vec![u8::MAX; self.covers.len()]; }
+        let mut ranked: Vec<_> = std::mem::take(&mut self.covers).into_iter()
+            .zip(std::mem::take(&mut self.cover_regions)).collect();
+        // A regional preference must not promote a flyer above an actual box.
+        let mut start = 0;
+        while start < ranked.len() {
+            let end = start + self.cover_priorities[start..].iter().take_while(|rank| **rank == self.cover_priorities[start]).count();
+            ranked[start..end].sort_by_key(|(_, region)| order.iter().position(|name| name.eq_ignore_ascii_case(region.trim())).unwrap_or(order.len()));
+            start = end;
+        }
         (self.covers, self.cover_regions) = ranked.into_iter().unzip();
+    }
+
+    /// The name to look artwork up by: the catalog's main one, even when a regional title shows.
+    pub(crate) fn lookup_title(&self) -> &str {
+        self.catalog_name.as_deref().unwrap_or(&self.title)
+    }
+
+    /// Shows the title the game has in the dump's own market, as RomMeta keeps a regional title
+    /// with its release: a European «Star Fox 64» dump reads «Lylat Wars». The catalog names the
+    /// market of each alternate title; the dump's region picks it (`region_order`, world-wide
+    /// names aside). With several names for that market, the one the dump itself carries wins,
+    /// and without it none is guessed. Only Latin-script names are taken: the catalog's other
+    /// names are native spellings the player's interface may not read.
+    pub(crate) fn prefer_regional_title(&mut self, rom_region: &str, dump_titles: &[&str]) {
+        let Some(order) = region_order(rom_region) else { return; };
+        let market = |region: &str| order.iter().position(|name| !name.eq_ignore_ascii_case("World") && name.eq_ignore_ascii_case(region.trim()));
+        let Some(best) = self.regional_titles.iter().filter_map(|(region, _)| market(region)).min() else { return; };
+        let mut names: Vec<&str> = Vec::new();
+        for (region, title) in &self.regional_titles {
+            if market(region) == Some(best) && latin(title) && !names.iter().any(|name| name_key(name) == name_key(title)) {
+                names.push(title);
+            }
+        }
+        let dump_keys: Vec<String> = dump_titles.iter().map(|title| name_key(title)).filter(|key| !key.is_empty()).collect();
+        let chosen = names.iter().find(|name| dump_keys.contains(&name_key(name))).copied()
+            .or_else(|| (names.len() == 1).then(|| names[0]));
+        let Some(chosen) = chosen.map(str::to_owned) else { return; };
+        if name_key(&chosen) == name_key(&self.title) { return; }
+        self.catalog_name = Some(std::mem::replace(&mut self.title, chosen));
     }
 
     pub(crate) fn artwork_only(title: &str) -> Option<Self> {
@@ -102,7 +189,8 @@ impl ReviewMetadata {
             return None;
         }
         Some(Self { title: title.to_owned(), database_id: 0, year: None, publisher: None, developer: None,
-            covers: Vec::new(), square_covers: Vec::new(), cover_regions: Vec::new(), backgrounds: Vec::new(), logos: Vec::new(), logo_priorities: Vec::new() })
+            covers: Vec::new(), arcade_cover_kind: None, square_covers: Vec::new(), cover_regions: Vec::new(), cover_priorities: Vec::new(),
+            backgrounds: Vec::new(), logos: Vec::new(), logo_priorities: Vec::new(), regional_titles: Vec::new(), catalog_name: None })
     }
 }
 
@@ -194,6 +282,29 @@ pub(crate) async fn catalog_archive(dir: &Path, cancelled: &AtomicBool, offline:
     old.map(|_| path)
 }
 
+/// Whether a refresh behind the scenes may start: never two at a time, and not again within a
+/// minute of the last one (each search asks).
+fn refresh_due(running: bool, since_last: Option<Duration>) -> bool {
+    !running && since_last.is_none_or(|elapsed| elapsed >= Duration::from_secs(60))
+}
+
+/// Looks for a newer catalogue without making anybody wait. `catalog_archive` decides by itself
+/// whether the one on disk is old enough to ask, and swaps the new file in with a rename.
+fn refresh_catalog_later(dir: PathBuf) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let Ok(mut last) = LAST.lock() else { return };
+        if !refresh_due(RUNNING.load(Ordering::Acquire), last.map(|at| at.elapsed())) { return; }
+        *last = Some(std::time::Instant::now());
+        RUNNING.store(true, Ordering::Release);
+    }
+    tauri::async_runtime::spawn(async move {
+        catalog_archive(&dir, &AtomicBool::new(false), false).await;
+        RUNNING.store(false, Ordering::Release);
+    });
+}
+
 fn valid_archive(file: &std::fs::Metadata) -> bool { file.is_file() && (4..=MAX_ARCHIVE).contains(&file.len()) }
 
 pub(crate) async fn wait_for_cancellation(cancelled: &AtomicBool) {
@@ -240,7 +351,7 @@ async fn download_archive(path: &Path, cancelled: &AtomicBool, etag: Option<&str
     Some(ArchiveDownload::Replaced(etag))
 }
 
-fn title_article_first(title: &str) -> Cow<'_, str> {
+pub(crate) fn title_article_first(title: &str) -> Cow<'_, str> {
     let Some((main, tail)) = title.split_once(',') else { return title.into() };
     let tail = tail.trim_start();
     let article_end = tail.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(tail.len());
@@ -271,6 +382,14 @@ fn plain_letter(character: char) -> char {
     }
 }
 
+/// Written in the Latin alphabet, accents included, with at least one letter.
+fn latin(title: &str) -> bool {
+    let title = title.trim();
+    !title.is_empty() && title.chars().count() <= 180 && !title.chars().any(char::is_control)
+        && title.chars().any(char::is_alphabetic)
+        && title.chars().filter(|c| c.is_alphabetic()).all(|c| c <= '\u{024F}' || ('\u{1E00}'..='\u{1EFF}').contains(&c))
+}
+
 fn name_key(title: &str) -> String {
     let title = title_article_first(title);
     title.chars().flat_map(char::to_lowercase)
@@ -281,6 +400,19 @@ fn name_key(title: &str) -> String {
             c if c.is_alphanumeric() => c,
             _ => ' ',
         }).collect::<String>().replace('&', " and ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// A trailing + can be the only edition marker (Pokémon Red vs Red++).
+// Keep its count for console matching, but leave punctuation between
+// words and the broader, interactive search unchanged.
+fn edition_key(platform: &str, title: &str) -> String {
+    let mut key = name_key(title);
+    if !key.is_empty() && !matches!(platform, "arcade" | "fbneo" | "scummvm") {
+        for mark in title.chars().rev().take_while(|c| !c.is_alphanumeric()) {
+            if matches!(mark, '+' | '＋') { key.push('+'); }
+        }
+    }
+    key
 }
 
 fn release_tag(tag: &str, xiso: bool) -> bool {
@@ -295,8 +427,19 @@ fn release_tag(tag: &str, xiso: bool) -> bool {
         && parts.next().is_none_or(|region| matches!(region, "EU" | "US" | "USA" | "JP" | "JPN" | "ASIA"))
         && parts.next().is_none();
     let xiso_market = xiso && (region_order(tag).is_some() || tag.split(',').count() > 1
-        && tag.split(',').all(|lang| matches!(lang.trim(), "En" | "Fr" | "De" | "Es" | "It" | "Ja" | "Nl" | "Pt" | "Ru")));
-    version || serial || xiso_market || ["Arcade Mode", "Simulation Mode"].iter().any(|mode| tag.eq_ignore_ascii_case(mode))
+        && tag.split(',').all(|lang| matches!(lang.trim(), "En" | "Fr" | "De" | "Es" | "It" | "Ja" | "Nl" | "Pt" | "Ru"
+            | "Sv" | "No" | "Da" | "Fi" | "Pl" | "Ko" | "Zh" | "El" | "Cs" | "Hu" | "Tr")));
+    version || serial || xiso_market || language_note(tag)
+        || ["Arcade Mode", "Simulation Mode"].iter().any(|mode| tag.eq_ignore_ascii_case(mode))
+}
+
+/// A note about the copy, led by its language: «(Italian)», «(Italian B33 Finale)», «(English
+/// Patched)». It says which dump or translation the file is, never which game, so it is set aside
+/// like a region. The whole name is still tried first, and an edition («(Plus)») is left alone.
+fn language_note(tag: &str) -> bool {
+    let first = tag.split_whitespace().next().unwrap_or_default().trim_end_matches(',').to_lowercase();
+    matches!(first.as_str(), "english" | "italian" | "italiano" | "french" | "german" | "spanish" | "portuguese"
+        | "japanese" | "russian" | "dutch" | "polish" | "korean" | "chinese" | "ita" | "eng" | "fra" | "ger" | "spa" | "esp")
 }
 
 fn fallback_title(console: &str, title: &str) -> String {
@@ -307,14 +450,13 @@ fn fallback_title(console: &str, title: &str) -> String {
         if !release_tag(tag, xiso) { break; }
         base = main.trim_end();
     }
-    let key = name_key(base);
+    let key = edition_key(console, base);
     // Alternate spellings and short titles verified against the catalogue for this console.
     // Keep edition-bearing names intact outside these explicit associations.
     match (console, key.as_str()) {
         ("dreamcast", "gigawing") => "giga wing".into(),
         ("ps3", "disney bolt" | "disney's bolt") => "bolt".into(),
         ("ps3", "london 2012") => "london 2012 the official video game of the olympic games".into(),
-        ("ps2", "psychonauts italian b33 finale") => "psychonauts".into(),
         ("ps2", "scarface") => "scarface the world is yours".into(),
         ("ps2", "woody woodpecker") => "woody woodpecker escape from buzz buzzard park".into(),
         ("switch", "new super mario bros u") => "new super mario bros u deluxe".into(),
@@ -325,18 +467,301 @@ fn fallback_title(console: &str, title: &str) -> String {
     }
 }
 
+// A short name is useful only on the system where it was checked. Keep the
+// full title and database ID together: another edition, a renamed entry or
+// a replacement in a later catalogue should send the player to the picker.
+const COMMON_NAMES: &[(&str, &str, &str, u64)] = &[
+    ("nes", "legend of zelda", "the legend of zelda", 113),
+    ("nes", "zelda ii", "zelda ii the adventure of link", 2758),
+    ("snes", "donkey kong country 2", "donkey kong country 2 diddy's kong quest", 1525),
+    ("snes", "final fantasy 6", "final fantasy vi", 108333),
+    ("snes", "yoshis island", "super mario world 2 yoshi's island", 137),
+    ("snes", "zelda a link to the past", "the legend of zelda a link to the past", 1318),
+    ("n64", "kirby 64", "kirby 64 the crystal shards", 262),
+    ("n64", "majoras mask", "the legend of zelda majora's mask", 175),
+    ("n64", "mario 64", "super mario 64", 216),
+    ("n64", "smash bros", "super smash bros", 404),
+    ("n64", "zelda ocarina of time", "the legend of zelda ocarina of time", 161),
+    ("gb", "links awakening", "the legend of zelda link's awakening", 3193),
+    ("gb", "metroid ii", "metroid ii return of samus", 6771),
+    ("gb", "pokemon yellow", "pokemon yellow version", 2359),
+    ("gb", "super mario land 2", "super mario land 2 6 golden coins", 1727),
+    ("gbc", "links awakening dx", "the legend of zelda link's awakening dx", 8625),
+    ("gbc", "zelda oracle of ages", "the legend of zelda oracle of ages", 6122),
+    ("gba", "pokemon leafgreen", "pokemon leafgreen version", 2314),
+    ("gba", "pokemon sapphire", "pokemon sapphire version", 2364),
+    ("gba", "super mario advance 4", "super mario advance 4 super mario bros 3", 2350),
+    ("nds", "dragon quest ix", "dragon quest ix sentinels of the starry skies", 11043),
+    ("nds", "pokemon black", "pokemon black version", 2370),
+    ("nds", "pokemon heartgold", "pokemon heartgold version", 2368),
+    ("nds", "pokemon pearl", "pokemon pearl version", 2366),
+    ("nds", "pokemon platinum", "pokemon platinum version", 2367),
+    ("nds", "pokemon white", "pokemon white version", 2371),
+    ("nds", "zelda phantom hourglass", "the legend of zelda phantom hourglass", 2245),
+    ("3ds", "majoras mask 3d", "the legend of zelda majora's mask 3d", 23870),
+    ("3ds", "zelda a link between worlds", "the legend of zelda a link between worlds", 18165),
+    ("3ds", "zelda ocarina of time 3d", "the legend of zelda ocarina of time 3d", 12698),
+    ("gc", "eternal darkness", "eternal darkness sanity's requiem", 6970),
+    ("gc", "mario sunshine", "super mario sunshine", 2236),
+    ("gc", "metroid prime 2", "metroid prime 2 echoes", 6426),
+    ("gc", "smash bros melee", "super smash bros melee", 5654),
+    ("gc", "zelda four swords adventures", "the legend of zelda four swords adventures", 6996),
+    ("gc", "zelda twilight princess", "the legend of zelda twilight princess", 448239),
+    ("wii", "mario galaxy", "super mario galaxy", 40),
+    ("wii", "mario galaxy 2", "super mario galaxy 2", 163727),
+    ("wii", "metroid prime 3", "metroid prime 3 corruption", 233),
+    ("wii", "smash bros brawl", "super smash bros brawl", 3518),
+    ("wii", "zelda skyward sword", "the legend of zelda skyward sword", 448795),
+    ("wiiu", "zelda breath of the wild", "the legend of zelda breath of the wild", 123994),
+    ("switch", "links awakening", "the legend of zelda link's awakening", 168410),
+    ("switch", "smash bros ultimate", "super smash bros ultimate", 158007),
+    ("switch", "zelda breath of the wild", "the legend of zelda breath of the wild", 129189),
+    ("switch", "zelda tears of the kingdom", "the legend of zelda tears of the kingdom", 215519),
+    ("ps1", "abes oddysee", "oddworld abe's oddysee", 2420),
+    ("ps1", "crash bandicoot 2", "crash bandicoot 2 cortex strikes back", 5689),
+    ("ps1", "ctr", "ctr crash team racing", 1007),
+    ("ps1", "legend of dragoon", "the legend of dragoon", 6772),
+    ("ps1", "resident evil 3", "resident evil 3 nemesis", 1013),
+    ("ps2", "dragon quest viii", "dragon quest viii journey of the cursed king", 7226),
+    ("ps2", "pes 2013", "pes 2013 pro evolution soccer", 16231),
+    ("ps2", "simpsons hit and run", "the simpsons hit and run", 5420),
+    ("ps2", "star wars battlefront 2", "star wars battlefront ii", 4780),
+    ("ps3", "last of us", "the last of us", 10392),
+    ("ps3", "ni no kuni", "ni no kuni wrath of the white witch", 14536),
+    ("psp", "crisis core", "crisis core final fantasy vii", 81),
+    ("vita", "danganronpa 2", "danganronpa 2 goodbye despair", 21150),
+    ("master-system", "wonder boy iii", "wonder boy iii the dragon's trap", 3108),
+    ("mega-drive", "fifa 98", "fifa 98 road to world cup", 34065),
+    ("mega-drive", "lion king", "the lion king", 669),
+    ("mega-drive", "mortal kombat 2", "mortal kombat ii", 642),
+    ("mega-drive", "phantasy star 4", "phantasy star iv", 127),
+    ("mega-drive", "shinobi iii", "shinobi iii return of the ninja master", 120),
+    ("saturn", "albert odyssey", "albert odyssey legend of eldean", 9611),
+    ("dreamcast", "capcom vs snk 2", "capcom vs snk 2 millionaire fighting 2001", 14993),
+    ("dreamcast", "house of the dead 2", "the house of the dead 2", 3961),
+    ("dreamcast", "rayman 2", "rayman 2 the great escape", 3957),
+    ("dreamcast", "shenmue 2", "shenmue ii", 16260),
+    ("dreamcast", "typing of the dead", "the typing of the dead", 11074),
+    ("xbox", "burnout 3", "burnout 3 takedown", 6011),
+    ("xbox", "crimson skies", "crimson skies high road to revenge", 30255),
+    ("xbox", "jsrf", "jsrf jet set radio future", 6082),
+    ("xbox", "max payne 2", "max payne 2 the fall of max payne", 8012),
+    ("xbox360", "call of duty 4", "call of duty 4 modern warfare", 7159),
+    ("xbox360", "fable 2", "fable ii", 807),
+    ("xbox360", "guitar hero iii", "guitar hero iii legends of rock", 7488),
+    ("xbox360", "kameo", "kameo elements of power", 7496),
+];
+
+// name_key never emits control characters. Keep these requests separate
+// from ordinary names, alternate spellings and whole-subtitle matches.
+const COMMON_PREFIX: char = '\x01';
+
+fn common_key(console: &str, key: &str, title: &str, file: Option<&str>) -> Option<String> {
+    let plain = |raw: &str| raw.chars().all(|c| c.is_alphanumeric() || c.is_whitespace()
+        || matches!(c, '.' | '\'' | '’' | '‘' | '&' | '-' | ':'));
+    if matches!(console, "arcade" | "fbneo" | "scummvm") || !plain(title) { return None; }
+    if file.is_some_and(|file| !plain(file)) { return None; }
+    COMMON_NAMES.iter().find(|&&(system, short, _, _)| system == console && short == key)
+        .map(|&(_, _, full, _)| format!("{COMMON_PREFIX}{full}"))
+}
+
+// A MAME description may contain a release date or set number, but other
+// parentheses distinguish different games, e.g. 1942 (PlayChoice-10).
+// Keep the full name first. Match a fallback only to an unambiguous title
+// or alias, never to a subtitle or a different arcade set.
+const ARCADE_DESCRIPTION: char = '\x02';
+
+fn arcade_description_key(raw: &str) -> Option<String> {
+    let title = raw.trim_end();
+    let title = title.strip_suffix("[!]").unwrap_or(title).trim_end();
+    let (main, tag) = title.strip_suffix(')')?.rsplit_once(" (")?;
+    let title = name_key(main);
+    if title.is_empty() || main.trim_end().ends_with(['+', '＋']) { return None; }
+    let lower = tag.trim().to_ascii_lowercase();
+    let known = match (title.as_str(), lower.as_str()) {
+        ("pac man" | "pacman", "midway") | ("galaga", "namco rev. a" | "namco rev. b") => true,
+        _ => {
+            let (region, rest) = lower.split_once(' ')?;
+            if !matches!(region.trim_end_matches(','), "world" | "japan" | "usa" | "us" | "europe" | "asia") {
+                return None;
+            }
+            if let Some(set) = rest.strip_prefix("set ") {
+                set.parse::<u8>().is_ok_and(|n| n > 0) && set.bytes().all(|b| b.is_ascii_digit())
+            } else {
+                rest.len() == 6 && rest.bytes().all(|b| b.is_ascii_digit())
+                    && matches!(rest[2..4].parse::<u8>(), Ok(1..=12))
+                    && matches!(rest[4..].parse::<u8>(), Ok(1..=31))
+            }
+        }
+    };
+    known.then(|| format!("{ARCADE_DESCRIPTION}{title}"))
+}
+
 fn automatic_keys(console: &str, title: &str, file: Option<&str>) -> Vec<String> {
     let mut keys = Vec::new();
     let mut push = |key| {
         if !keys.contains(&key) { keys.push(key); }
     };
-    for raw in [Some(title), file].into_iter().flatten() { push(name_key(raw)); }
+    for raw in [Some(title), file].into_iter().flatten() { push(edition_key(console, raw)); }
     for raw in [Some(title), file].into_iter().flatten() { push(fallback_title(console, raw)); }
+    // No-Intro separates regional titles with a spaced tilde. Prefer the
+    // complete catalogue name, then try the leading regional name.
+    for raw in [Some(title), file].into_iter().flatten() {
+        if let Some((first, other)) = raw.split_once(" ~ ").or_else(|| raw.split_once(" ～ ")) {
+            if first.chars().any(char::is_alphabetic) && other.chars().any(char::is_alphabetic) {
+                push(fallback_title(console, first));
+            }
+        }
+    }
+    if matches!(console, "arcade" | "fbneo") {
+        for raw in [Some(title), file].into_iter().flatten() {
+            if let Some(key) = arcade_description_key(raw) { push(key); }
+        }
+    }
+    // A modified game may still carry the original serial. A missing
+    // edition in the catalogue must not silently select the base game.
+    let mut suffixes = keys.iter().filter(|key| key.ends_with('+'))
+        .map(|key| key.len() - key.trim_end_matches('+').len());
+    if let Some(count) = suffixes.next() {
+        if suffixes.any(|other| other != count) { return Vec::new(); }
+        keys.retain(|key| key.ends_with('+'));
+    }
+    // Stronger evidence from another name or an edition tag always wins.
+    if let [key] = keys.as_slice() {
+        if let Some(common) = common_key(console, key, title, file) { keys.push(common); }
+    }
     keys.retain(|key| !key.is_empty());
     keys
 }
 
 type Key = (&'static str, String);
+
+fn catalog_platform(platform: &'static str) -> &'static str {
+    if platform == "fbneo" { "arcade" } else { platform }
+}
+
+fn front_priority(kind: &str, arcade: bool) -> Option<u8> {
+    match kind {
+        "Box - Front" => Some(0),
+        "Advertisement Flyer - Front" if arcade => Some(1),
+        "Box - Front - Reconstructed" if arcade => Some(2),
+        "Fanart - Box - Front" if arcade => Some(3),
+        _ => None,
+    }
+}
+
+// Keep a set identifier distinct from ordinary title keys. In particular
+// "gtg" is Golden Tee Golf, even when a game has "GTG" as a title alias.
+fn set_key(short: &str) -> Option<String> {
+    (!short.is_empty() && short.len() <= 64 && short.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .then(|| format!("\0{}", short.to_ascii_lowercase()))
+}
+
+#[derive(Default)]
+struct ArcadeSets {
+    names: HashMap<String, Option<(String, Option<u16>)>>,
+    candidates: HashMap<String, Vec<(u64, Option<u16>)>>,
+}
+
+impl ArcadeSets {
+    fn from_zip(zip: &mut zip::ZipArchive<File>, wanted: &HashSet<Key>, search: bool, cancelled: &AtomicBool) -> Self {
+        const MAX_MAME_XML: u64 = 96 * 1024 * 1024;
+        zip.by_name("Mame.xml").ok().filter(|input| input.size() <= MAX_MAME_XML)
+            .and_then(|input| Self::read(BufReader::new(input.take(MAX_MAME_XML)), wanted, search, cancelled))
+            .unwrap_or_default()
+    }
+
+    fn read(input: impl BufRead, wanted: &HashSet<Key>, search: bool, cancelled: &AtomicBool) -> Option<Self> {
+        let mut reader = Reader::from_reader(input);
+        let mut buffer = Vec::new();
+        let mut root = false;
+        let mut sets = Self::default();
+        loop {
+            if cancelled.load(Ordering::Acquire) { return None; }
+            buffer.clear();
+            match reader.read_event_into(&mut buffer).ok()? {
+                Event::Start(tag) if !root && tag.name().as_ref() == "LaunchBox" => root = true,
+                Event::Start(tag) if root && tag.name().as_ref() == "MameFile" => {
+                    // CloneOf describes ROM dependencies. A clone can have its own
+                    // title and artwork, so only its own Name is evidence here.
+                    let [file, name, year, non_arcade]: [String; 4] = fields(&mut reader, &mut buffer,
+                        &["FileName", "Name", "Year", "IsNonArcade"])?.try_into().ok()?;
+                    let Some(key) = set_key(&file) else { continue; };
+                    if !search && !wanted.contains(&("arcade", key.clone())) { continue; }
+                    let title = name_key(&name);
+                    let value = (non_arcade.eq_ignore_ascii_case("false") && !title.is_empty()
+                        && name.chars().count() <= 180 && !name.chars().any(char::is_control))
+                        .then(|| (title, year.parse().ok()));
+                    sets.names.entry(key).and_modify(|old| {
+                        if old != &value { *old = None; }
+                    }).or_insert(value);
+                    if sets.names.len() > 100_000 { return None; }
+                }
+                // LaunchBox also includes ControllerSupport and MameListItem
+                // records at the same level. Neither carries game identity.
+                Event::Start(tag) if root => {
+                    let name = tag.name().as_ref().to_owned();
+                    buffer.clear();
+                    reader.read_to_end_into(quick_xml::name::QName(&name), &mut buffer).ok()?;
+                }
+                Event::End(tag) if root && tag.name().as_ref() == "LaunchBox" => break,
+                Event::Start(_) | Event::DocType(_) | Event::Eof => return None,
+                _ => {}
+            }
+        }
+        sets.index_names();
+        Some(sets)
+    }
+
+    fn record(&mut self, key: &str, id: u64, year: Option<u16>) -> bool {
+        let Some(ids) = self.candidates.get_mut(key) else { return false; };
+        if !ids.contains(&(id, year)) { ids.push((id, year)); }
+        true
+    }
+
+    // Mame.xml gives these machines a generic title that also belongs to an
+    // unrelated release. Require the exact set, original year, full title
+    // and matching catalog alias. A bare acronym such as GTG is not evidence.
+    fn distinct_edition(short: &str, title: &str, year: Option<u16>) -> Option<(&'static str, u64)> {
+        Some(match (short, title, year?) {
+            ("\0pc_1942", "1942", 1987) => ("1942 playchoice 10", 177628),
+            ("\0jpopnics", "jumping pop", 1992) => ("jumping pop nics", 165034),
+            ("\0minferno", "inferno", 1978) => ("inferno meadows", 164897),
+            ("\0mosaicf2", "mosaic", 1999) => ("mosaic f2 system", 165035),
+            ("\0pairsnb", "pairs", 1989) => ("pairs nichibutsu", 164857),
+            _ => return None,
+        })
+    }
+
+    fn index_names(&mut self) {
+        for (short, entry) in &self.names {
+            let Some((title, year)) = entry else { continue; };
+            if let Some((edition, _)) = Self::distinct_edition(short, title, *year) {
+                self.candidates.entry(edition.to_owned()).or_default();
+                self.candidates.entry(name_key(&short[1..])).or_default();
+            } else {
+                self.candidates.entry(title.clone()).or_default();
+            }
+        }
+    }
+
+    fn resolve(&self, short: &str, name: &Option<(String, Option<u16>)>) -> Option<u64> {
+        let (title, year) = name.as_ref()?;
+        if let Some((edition, expected)) = Self::distinct_edition(short, title, *year) {
+            for key in [edition, name_key(&short[1..]).as_str()] {
+                let [(id, _)] = self.candidates.get(key)?.as_slice() else { return None; };
+                if *id != expected { return None; }
+            }
+            return Some(expected);
+        }
+        let ids = self.candidates.get(title)?;
+        if let [(id, _)] = ids.as_slice() { return Some(*id); }
+        // Revisions often postdate the original. Year breaks a tie only.
+        let mut same_year = ids.iter().filter(|(_, released)| year.is_some() && year == released);
+        let (id, _) = same_year.next()?;
+        same_year.next().is_none().then_some(*id)
+    }
+}
 type TitleMatches = HashMap<Key, Option<u64>>;
 pub(crate) type CatalogId = (&'static str, u64);
 pub(crate) type RomAssociations = HashMap<String, CatalogId>;
@@ -451,12 +876,12 @@ fn record_apostrophe_variant(hits: &mut TitleMatches, wanted: &HashSet<Key>, key
     if wanted.contains(&variant) { record_match(hits, variant, id); }
 }
 
-fn subtitle_key(title: &str) -> Option<String> {
+fn subtitle_key(platform: &str, title: &str) -> Option<String> {
     let title = title_article_first(title);
     let (start, width) = [":", " - ", " – ", " — "].into_iter()
         .filter_map(|separator| title.find(separator).map(|start| (start, separator.len())))
         .min_by_key(|&(start, _)| start)?;
-    let subtitle = name_key(&title[start + width..]);
+    let subtitle = edition_key(platform, &title[start + width..]);
     // Edition and chapter labels alone can be unique in the catalog without identifying a game.
     const QUALIFIERS: &[&str] = &[
         "anniversary", "chapter", "collection", "complete", "definitive", "deluxe", "demo", "disc", "edition",
@@ -557,14 +982,26 @@ fn fields(reader: &mut Reader<impl BufRead>, buffer: &mut Vec<u8>, wanted: &[&st
     }
 }
 
-fn read_catalog(
+fn read_catalog_with_sets(
     input: impl BufRead, wanted: &HashSet<Key>, selected: &HashSet<CatalogId>,
-    search: Option<&'static str>, cancelled: &AtomicBool,
+    search: Option<&'static str>, cancelled: &AtomicBool, mut sets: ArcadeSets,
 ) -> Option<CatalogResults> {
     let platforms: HashSet<_> = wanted.iter().map(|(platform, _)| *platform)
         .chain(selected.iter().map(|(platform, _)| *platform))
-        .chain(search).collect();
+        .chain(search).map(catalog_platform).collect();
+    let search_platform = search.map(catalog_platform);
     if platforms.is_empty() { return Some(CatalogResults::default()); }
+    let descriptions: HashMap<_, _> = wanted.iter().filter(|(platform, _)| *platform == "arcade")
+        .filter_map(|key| key.1.strip_prefix(ARCADE_DESCRIPTION).map(|name| (name, key))).collect();
+    let mut common = HashMap::new();
+    if wanted.iter().any(|(_, key)| key.starts_with(COMMON_PREFIX)) {
+        for &(system, _, full, id) in COMMON_NAMES {
+            let key = (system, format!("{COMMON_PREFIX}{full}"));
+            if wanted.contains(&key) { common.insert((system, full.to_owned()), (key, id)); }
+        }
+    }
+    let fields_game = ["DatabaseID", "Platform", "Name", "ReleaseYear", "ReleaseDate", "Developer", "Publisher", "ReleaseType"];
+    let fields_game = if common.is_empty() { &fields_game[..7] } else { &fields_game[..] };
     let mut reader = Reader::from_reader(input);
     let mut buffer = Vec::new();
     let mut root = false;
@@ -583,38 +1020,69 @@ fn read_catalog(
             Event::Start(tag) if !root && tag.name().as_ref() == "LaunchBox" => root = true,
             Event::Start(tag) if root => match tag.name().as_ref() {
                 "Game" if image_ids.is_none() => {
-                    let [id, platform, title, year, date, developer, publisher]: [String; 7] = fields(
-                        &mut reader, &mut buffer, &["DatabaseID", "Platform", "Name", "ReleaseYear", "ReleaseDate", "Developer", "Publisher"],
-                    )?.try_into().ok()?;
+                    let mut values = fields(&mut reader, &mut buffer, fields_game)?;
+                    let release = if common.is_empty() { None } else { values.pop() };
+                    let [id, platform, title, year, date, developer, publisher]: [String; 7] = values.try_into().ok()?;
                     let Some(platform) = exact_console(&platform).filter(|platform| platforms.contains(platform)) else { continue; };
                     let Ok(id) = id.parse::<u64>() else { continue; };
                     if title.is_empty() || title.chars().count() > 180 || title.chars().any(char::is_control) { continue; }
-                    let key = (platform, name_key(&title));
-                    if selected.contains(&(platform, id)) { selected_ids.insert(id); }
+                    let key = (platform, edition_key(platform, &title));
+                    if let Some((request, expected)) = common.get(&key) {
+                        if release.as_deref() == Some("Released") && id == *expected {
+                            record_match(&mut titles, request.clone(), id);
+                        } else {
+                            titles.insert(request.clone(), None);
+                        }
+                    }
+                    let year = year.parse().ok().or_else(|| date.get(..4)?.parse().ok());
+                    if platform == "arcade" && !descriptions.is_empty() {
+                        if let Some(&request) = descriptions.get(key.1.as_str()) { record_match(&mut titles, request.clone(), id); }
+                    }
+                    let candidate = platform == "arcade" && sets.record(&key.1, id, year);
+                    if selected.contains(&(platform, id)) || (platform == "arcade" && selected.contains(&("fbneo", id)))
+                        || (candidate && search_platform != Some("arcade")) {
+                        selected_ids.insert(id);
+                    }
                     record_apostrophe_variant(&mut spelling, wanted, &key, id);
                     if wanted.contains(&key) { record_title(&mut titles, key, id); }
                     // A ROM title may use just the game's subtitle (Skyrim). Require the
                     // whole subtitle so a sequel, expansion or edition cannot win on a fragment.
                     if !wanted.is_empty() {
-                        if let Some(key) = subtitle_key(&title).map(|name| (platform, name)).filter(|key| wanted.contains(key)) {
+                        if let Some(key) = subtitle_key(platform, &title).map(|name| (platform, name)).filter(|key| wanted.contains(key)) {
                             record_match(&mut subtitles, key, id);
                         }
                     }
-                    let year = year.parse().ok().or_else(|| date.get(..4)?.parse().ok());
                     let metadata = ReviewMetadata { title, database_id: id, year,
                         developer: (!developer.is_empty()).then_some(developer),
                         publisher: (!publisher.is_empty()).then_some(publisher),
-                        covers: Vec::new(), square_covers: Vec::new(), cover_regions: Vec::new(), backgrounds: Vec::new(), logos: Vec::new(), logo_priorities: Vec::new() };
+                        covers: Vec::new(), arcade_cover_kind: None, square_covers: Vec::new(), cover_regions: Vec::new(), cover_priorities: Vec::new(),
+                        backgrounds: Vec::new(), logos: Vec::new(), logo_priorities: Vec::new(), regional_titles: Vec::new(), catalog_name: None };
                     if games.insert(id, (platform, metadata)).is_some() { return None; }
                 }
                 "GameAlternateName" if image_ids.is_none() => {
-                    let [id, title]: [String; 2] = fields(&mut reader, &mut buffer, &["DatabaseID", "AlternateName"])?.try_into().ok()?;
+                    let [id, title, region]: [String; 3] = fields(&mut reader, &mut buffer, &["DatabaseID", "AlternateName", "Region"])?.try_into().ok()?;
                     let Ok(id) = id.parse::<u64>() else { continue; };
-                    let Some((platform, _)) = games.get(&id) else { continue; };
-                    let key = (*platform, name_key(&title));
-                    if search == Some(*platform) && !key.1.is_empty() {
+                    // A name the catalog gives one market, kept with it for the dumps of that market.
+                    if let Some((_, game)) = games.get_mut(&id).filter(|_| !region.trim().is_empty() && latin(&title)) {
+                        if game.regional_titles.len() < 12 { game.regional_titles.push((region.trim().to_owned(), title.trim().to_owned())); }
+                    }
+                    let Some((platform, game)) = games.get(&id) else { continue; };
+                    let key = (*platform, edition_key(platform, &title));
+                    if let Some((request, expected)) = common.get(&key) {
+                        if id != *expected { titles.insert(request.clone(), None); }
+                    }
+                    if *platform == "arcade" && !descriptions.is_empty() {
+                        if let Some(&request) = descriptions.get(key.1.as_str()) { record_match(&mut titles, request.clone(), id); }
+                    }
+                    if *platform == "arcade" && sets.record(&key.1, id, game.year) && search_platform != Some("arcade") {
+                        selected_ids.insert(id);
+                    }
+                    if search_platform == Some(*platform) && !key.1.is_empty() {
                         let alternatives = search_aliases.entry(id).or_default();
-                        if alternatives.len() < 24 && !alternatives.contains(&key.1) { alternatives.push(key.1.clone()); }
+                        let alias = key.1.trim_end_matches('+');
+                        if alternatives.len() < 24 && !alternatives.iter().any(|name| name == alias) {
+                            alternatives.push(alias.to_owned());
+                        }
                     }
                     record_apostrophe_variant(&mut spelling, wanted, &key, id);
                     if wanted.contains(&key) { record_match(&mut aliases, key, id); }
@@ -628,8 +1096,9 @@ fn read_catalog(
                         &["DatabaseID", "FileName", "Type", "Region", "Language"])?.try_into().ok()?;
                     let Ok(id) = id.parse::<u64>() else { continue; };
                     let Some((platform, game)) = games.get_mut(&id) else { continue; };
+                    let front = front_priority(&kind, *platform == "arcade");
                     let limit = if relevant.contains(&id) { 24 }
-                    else if Some(*platform) == search && kind == "Box - Front" { 4 }
+                    else if Some(*platform) == search_platform && front.is_some() { 4 }
                     else { continue; };
                     if kind == "Clear Logo" {
                         let Some(priority) = english_logo_priority(&region, &language) else { continue; };
@@ -644,17 +1113,18 @@ fn read_catalog(
                         }
                         continue;
                     }
-                    let front = kind == "Box - Front";
-                    let images = match kind.as_str() {
-                        "Box - Front" => &mut game.covers,
-                        "Fanart - Background" => &mut game.backgrounds,
-                        _ => continue,
-                    };
-                    if images.len() < limit {
-                        if let Some(url) = art_url(&name).filter(|url| !images.contains(url)) {
-                            images.push(url);
-                            if front { game.cover_regions.push(region); }
-                        }
+                    if let Some(priority) = front {
+                        let index = game.cover_priorities.partition_point(|rank| *rank <= priority);
+                        if index >= limit { continue; }
+                        let Some(url) = art_url(&name).filter(|url| !game.covers.contains(url)) else { continue; };
+                        game.covers.insert(index, url);
+                        game.cover_regions.insert(index, region);
+                        game.cover_priorities.insert(index, priority);
+                        game.covers.truncate(limit);
+                        game.cover_regions.truncate(limit);
+                        game.cover_priorities.truncate(limit);
+                    } else if kind == "Fanart - Background" && game.backgrounds.len() < limit {
+                        if let Some(url) = art_url(&name).filter(|url| !game.backgrounds.contains(url)) { game.backgrounds.push(url); }
                     }
                 }
                 "Game" | "GameAlternateName" => return None,
@@ -671,18 +1141,31 @@ fn read_catalog(
     }
     let identified = selected.into_iter().filter_map(|&(platform, id)| {
         let (found_platform, metadata) = games.get(&id)?;
-        (*found_platform == platform).then(|| ((platform, id), metadata.clone()))
+        (*found_platform == catalog_platform(platform)).then(|| ((platform, id), metadata.clone()))
     }).collect();
     let mut ambiguous = HashSet::new();
-    let matches = title_matches(&titles, &aliases, &spelling, &subtitles).filter_map(|(key, id)| {
+    let mut matches: HashMap<_, _> = title_matches(&titles, &aliases, &spelling, &subtitles).filter_map(|(key, id)| {
         let Some(id) = id else { ambiguous.insert(key.clone()); return None; };
         let (_, metadata) = games.get(id)?;
         Some((key.clone(), metadata.clone()))
     }).collect();
+    for (short, name) in &sets.names {
+        let key = ("arcade", short.clone());
+        let Some(id) = sets.resolve(short, name) else {
+            if wanted.contains(&key) { ambiguous.insert(key); }
+            continue;
+        };
+        if search_platform == Some("arcade") {
+            search_aliases.entry(id).or_default().push(name_key(&short[1..]));
+        }
+        if wanted.contains(&key) {
+            matches.insert(key, games.get(&id)?.1.clone());
+        }
+    }
     let search = search.map(|platform| SearchIndex {
         platform,
         entries: games.into_iter().filter_map(|(id, (console, metadata))| {
-            (console == platform).then(|| IndexedGame {
+            (console == catalog_platform(platform)).then(|| IndexedGame {
                 title_key: name_key(&metadata.title),
                 alias_keys: search_aliases.remove(&id).unwrap_or_default(),
                 metadata,
@@ -697,9 +1180,13 @@ fn catalog(
     search: Option<&'static str>, cancelled: &AtomicBool,
 ) -> Option<CatalogResults> {
     let mut zip = zip::ZipArchive::new(File::open(path).ok()?).ok()?;
+    let arcade_search = search.map(catalog_platform) == Some("arcade");
+    let sets = if arcade_search || wanted.iter().any(|(platform, key)| *platform == "arcade" && key.starts_with('\0')) {
+        ArcadeSets::from_zip(&mut zip, wanted, arcade_search, cancelled)
+    } else { ArcadeSets::default() };
     let input = zip.by_name("Metadata.xml").ok()?;
     if input.size() > MAX_XML { return None; }
-    read_catalog(BufReader::new(input), wanted, selected, search, cancelled)
+    read_catalog_with_sets(BufReader::new(input), wanted, selected, search, cancelled, sets)
 }
 
 pub(crate) fn exact_ids(
@@ -708,9 +1195,93 @@ pub(crate) fn exact_ids(
     Some(catalog(path, &HashSet::new(), selected, None, cancelled)?.identified)
 }
 
+// ScummVM appends optional variant, demo, medium, platform and language
+// markers in order. Never shorten a qualified engine ID or a user's alias.
+fn scummvm_target_game(target: &str) -> &str {
+    let Some((game, rest)) = target.split_once('-') else { return target; };
+    if game.is_empty() || game.contains(':') { return target; }
+    let mut previous = 0;
+    for part in rest.split('-') {
+        let rank = match part {
+            "ega" | "vga" if matches!(game, "monkey" | "loom" | "indy3") => 1,
+            "v1" | "v2" if matches!(game, "maniac" | "zak") => 1,
+            "demo" => 2,
+            "cd" | "dvd" => 3,
+            "2gs" | "apple2" | "3do" | "acorn" | "amiga" | "atari8" | "st" | "c64" | "cpc" |
+            "pc98" | "wii" | "fm" | "linux" | "mac" | "pce" | "nes" | "sega" | "win" |
+            "psx" | "ps2" | "cdi" | "ios" | "android" | "md" | "saturn" => 4,
+            "ar" | "bg" | "ca" | "zh" | "cn" | "tw" | "hr" | "cs" | "da" | "nl" | "gb" |
+            "us" | "et" | "fi" | "be" | "fr" | "de" | "el" | "he" | "hu" | "it" | "ja" |
+            "ko" | "lt" | "lv" | "nb" | "fa" | "pl" | "br" | "pt" | "ru" | "sr" | "sk" |
+            "es" | "eu" | "sv" | "th" | "tr" | "uk" | "jp" | "kr" | "cz" | "gr" | "hb" |
+            "nz" | "se" => 5,
+            _ => return target,
+        };
+        if rank <= previous { return target; }
+        previous = rank;
+    }
+    game
+}
+
+// Libretro hooks can also refer to arbitrary user-defined targets. Only accept
+// exact IDs and a reviewed set of short forms. In particular, "atlantis" alone
+// can designate either scumm:atlantis or cryomni3d:atlantis.
+fn scummvm_title(hook: &str) -> Option<&'static str> {
+    let id = hook.trim().to_ascii_lowercase();
+    let id = scummvm_target_game(&id);
+    let full: &str = match id {
+        "sky" => "sky:sky",
+        "sword1" => "sword1:sword1",
+        "sword2" => "sword2:sword2",
+        "simon1" => "agos:simon1",
+        "simon2" => "agos:simon2",
+        "comi" | "dig" | "ft" | "indy3" | "loom" | "maniac" | "monkey" | "monkey2" |
+        "samnmax" | "tentacle" | "zak" => &format!("scumm:{id}"),
+        "queen" => "queen:queen",
+        "monkey4" => "grim:monkey4",
+        qualified if qualified.contains(':') => qualified,
+        _ => return None,
+    };
+    let mut titles = include_str!("scummvm-titles.tsv").lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(candidate, _)| *candidate == full);
+    let (_, title) = titles.next()?;
+    titles.next().is_none().then_some(title)
+}
+
+fn scummvm_hook_text(text: &str, stem: &str) -> Option<&'static str> {
+    if text.len() > 400 { return None; }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.lines().count() > 1 { return None; }
+    // Batocera also supports empty files named after the target.
+    scummvm_title(if text.trim().is_empty() { stem } else { text })
+}
+
+fn scummvm_hook(path: &Path) -> Option<&'static str> {
+    use crate::emulators::rom_discovery::{network_rom_path, plain_path};
+    if !path.is_absolute() || !path.extension()?.eq_ignore_ascii_case("scummvm")
+        || network_rom_path(path) || !path.ancestors().all(plain_path) || !path.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    File::open(path).ok()?.take(401).read_to_string(&mut text).ok()?;
+    scummvm_hook_text(&text, path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default())
+}
+
+/// The record a game is shown with. One the player picked for this console is never swapped for
+/// an automatic match by name, not even when the catalog cannot return it this time: the game
+/// then keeps what it already has instead of taking another game's title and pictures.
+fn chosen_or_automatic<'a>(catalog: &'a CatalogResults, association: Option<&CatalogId>, console: &'static str,
+    keys: Vec<String>) -> Option<&'a ReviewMetadata> {
+    match association.filter(|(platform, _)| *platform == console) {
+        Some(id) => catalog.identified.get(id),
+        None => automatic_match(catalog, console, keys),
+    }
+}
+
 fn automatic_match<'a>(catalog: &'a CatalogResults, console: &'static str, keys: Vec<String>) -> Option<&'a ReviewMetadata> {
     for title in keys {
-        let key = (console, title);
+        let key = (catalog_platform(console), title);
         if catalog.ambiguous.contains(&key) { return None; }
         if let Some(game) = catalog.matches.get(&key) { return Some(game); }
     }
@@ -721,20 +1292,36 @@ pub(crate) fn enrich(
     path: &Path, games: &mut [RomCandidate], assignments: &RomAssignments, associations: &RomAssociations,
     cancelled: &AtomicBool, offline: bool,
 ) -> Option<()> {
-    let key_for = |game: &RomCandidate| {
+    let mut hooks = HashMap::new();
+    let mut key_for = |game: &RomCandidate| {
         let path = crate::emulators::emulation_path_key(game.path());
         let console = game.reviewed_platform(assignments.get(&path).map(String::as_str))?;
         // The title the game's code gave comes first. Request 154: where it finds nothing, the name of the
         // file is tried too (the code says «Beowulf», the file and the catalog «Beowulf - The Game»): the
         // catalog still has to hold exactly one game with that name on that console.
-        let keys = automatic_keys(console, game.catalog_title(), game.file_title());
+        let mut keys = automatic_keys(console, game.catalog_title(), game.file_title());
+        if console == "scummvm" {
+            // Read once across the two passes. Keep named files and explicit
+            // associations ahead of fallback metadata inferred from a hook.
+            let title = hooks.entry(path.clone()).or_insert_with(|| scummvm_hook(Path::new(game.path())));
+            if let Some(title) = title {
+                let key = name_key(title);
+                if !keys.contains(&key) { keys.push(key); }
+            }
+        }
+        if catalog_platform(console) == "arcade" {
+            let file = Path::new(game.path());
+            if file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("7z")) {
+                if let Some(short) = file.file_stem().and_then(|stem| stem.to_str()).and_then(set_key) { keys.insert(0, short); }
+            }
+        }
         Some((path, console, keys))
     };
     let mut wanted = HashSet::new();
     let mut selected = HashSet::new();
     for game in games.iter() {
         let Some((path, console, keys)) = key_for(game) else { continue; };
-        wanted.extend(keys.into_iter().map(|title| (console, title)));
+        wanted.extend(keys.into_iter().map(|title| (catalog_platform(console), title)));
         if let Some(&id) = associations.get(&path).filter(|(platform, _)| *platform == console) {
             selected.insert(id);
         }
@@ -742,14 +1329,17 @@ pub(crate) fn enrich(
     let results = catalog(path, &wanted, &selected, None, cancelled)?;
     for game in games {
         let Some((path, console, keys)) = key_for(game) else { continue; };
-        let details = associations.get(&path).and_then(|id: &CatalogId| results.identified.get(id))
-            .filter(|_| associations.get(&path).is_some_and(|(platform, _)| *platform == console))
-            .or_else(|| automatic_match(&results, console, keys));
+        let picked = associations.get(&path).is_some_and(|(platform, _)| *platform == console);
+        let details = chosen_or_automatic(&results, associations.get(&path), console, keys);
         if let Some(details) = details {
             let mut details = details.clone();
-            if let Some(region) = game.region() { details.prefer_region(region); }
+            if let Some(region) = game.region() {
+                details.prefer_region(region);
+                // A record the player picked keeps the title it was picked with.
+                if !picked { details.prefer_regional_title(region, &[game.catalog_title(), game.file_title().unwrap_or_default()]); }
+            }
             if offline {
-                details.covers.clear();
+                details.retain_covers(|_| false);
                 details.backgrounds.clear();
                 details.logos.clear();
             }
@@ -828,7 +1418,8 @@ struct PickerArchiveIndex {
     table_start: u64,
 }
 
-const PICKER_MAGIC: &[u8; 8] = b"ASTERLB2";
+// Refresh the existing disk cache in place when bringing in arcade aliases and art.
+const PICKER_MAGIC: &[u8; 8] = b"ASTERLB4";
 const PICKER_HEADER: u64 = 32;
 const PICKER_MAX_FILE: u64 = 768 * 1024 * 1024;
 const PICKER_MAX_TABLE: u64 = 100 * 1024 * 1024;
@@ -929,6 +1520,8 @@ fn read_picker_index(path: &Path, stamp: &ArchiveStamp) -> Option<PickerArchiveI
 
 fn build_picker_catalog(path: &Path, archive: &Path, stamp: &ArchiveStamp) -> Option<()> {
     let mut zip = zip::ZipArchive::new(File::open(archive).ok()?).ok()?;
+    let mut sets = ArcadeSets::from_zip(&mut zip, &HashSet::new(), true, &AtomicBool::new(false));
+    let mut alternate_fronts = HashMap::<usize, Vec<(u8, String)>>::new();
     let member = zip.by_name("Metadata.xml").ok()?;
     if member.size() > MAX_XML { return None; }
     let mut reader = Reader::from_reader(BufReader::new(member));
@@ -963,6 +1556,7 @@ fn build_picker_catalog(path: &Path, archive: &Path, stamp: &ArchiveStamp) -> Op
                         }
                     };
                     let year = year.parse().ok().or_else(|| release.get(..4)?.parse().ok());
+                    if titles.platforms[platform_id as usize] == "Arcade" { sets.record(&name, id, year); }
                     let data = serde_json::to_vec(&PickerFields { release, developer, publisher, overview, genres, video,
                         community_rating, steam_app_id: steam.parse().ok().filter(|id| *id != 0) }).ok()?;
                     let len = u32::try_from(data.len()).ok()?;
@@ -979,26 +1573,34 @@ fn build_picker_catalog(path: &Path, archive: &Path, stamp: &ArchiveStamp) -> Op
                     let Some(&at) = games.get(&id) else { continue };
                     let item = &mut titles.entries[at];
                     let title = name_key(&title);
+                    if titles.platforms[item.platform as usize] == "Arcade" { sets.record(&title, id, item.year); }
                     if !title.is_empty() && item.aliases.len() < 24 && item.name != title && !item.aliases.contains(&title) {
                         item.aliases.push(title);
                     }
                 }
                 "GameImage" => {
                     let [id, name, kind]: [String; 3] = fields(&mut reader, &mut buffer, &["DatabaseID", "FileName", "Type"])?.try_into().ok()?;
-                    let kind = match kind.as_str() {
-                        "Box - Front" => 0u8, "Fanart - Background" => 1, "Clear Logo" => 2,
-                        label if label.starts_with("Screenshot - ") => 3, _ => continue,
-                    };
                     let Ok(id) = id.parse() else { continue };
                     let Some(&at) = games.get(&id) else { continue };
                     if !safe_image_file(&name) { continue; }
                     let item = &mut titles.entries[at];
-                    output.write_all(&item.last_media.to_le_bytes()).ok()?;
-                    output.write_all(&[kind, name.len() as u8]).ok()?;
-                    output.write_all(name.as_bytes()).ok()?;
-                    item.last_media = offset;
-                    offset += 10 + name.len() as u64;
-                    if kind == 0 && item.cover.is_none() { item.cover = Some(name); }
+                    let kind = match kind.as_str() {
+                        "Box - Front" => 0, "Fanart - Background" => 1, "Clear Logo" => 2,
+                        label if label.starts_with("Screenshot - ") => 3,
+                        label if titles.platforms[item.platform as usize] == "Arcade" => {
+                            if let Some(priority) = front_priority(label, true) {
+                                let fronts = alternate_fronts.entry(at).or_default();
+                                let pos = fronts.partition_point(|(rank, _)| *rank <= priority);
+                                if pos < 24 {
+                                    fronts.insert(pos, (priority, name));
+                                    fronts.truncate(24);
+                                }
+                            }
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    write_picker_media(&mut output, &mut offset, item, kind, name)?;
                 }
                 _ => {
                     let name = tag.name().as_ref().to_owned();
@@ -1013,6 +1615,17 @@ fn build_picker_catalog(path: &Path, archive: &Path, stamp: &ArchiveStamp) -> Op
         if offset > PICKER_MAX_FILE.saturating_sub(PICKER_MAX_TABLE) { return None; }
     }
     if titles.entries.is_empty() { return None; }
+    for (short, name) in &sets.names {
+        let Some(&at) = sets.resolve(short, name).and_then(|id| games.get(&id)) else { continue; };
+        let item = &mut titles.entries[at];
+        let key = name_key(&short[1..]);
+        if item.name != key && !item.aliases.contains(&key) { item.aliases.push(key); }
+    }
+    for (at, fronts) in alternate_fronts {
+        for (_, name) in fronts {
+            write_picker_media(&mut output, &mut offset, &mut titles.entries[at], 0, name)?;
+        }
+    }
     titles.entries.sort_unstable_by_key(|item| item.id);
     serde_json::to_writer(&mut output, &titles).ok()?;
     output.write_all(&offset.to_le_bytes()).ok()?;
@@ -1021,6 +1634,16 @@ fn build_picker_catalog(path: &Path, archive: &Path, stamp: &ArchiveStamp) -> Op
     let total = output.get_ref().metadata().ok()?.len();
     if total > PICKER_MAX_FILE || total.saturating_sub(offset + 8) > PICKER_MAX_TABLE { return None; }
     Some(())
+}
+
+fn write_picker_media(output: &mut impl Write, offset: &mut u64, item: &mut PickerTitle, kind: u8, name: String) -> Option<()> {
+    output.write_all(&item.last_media.to_le_bytes()).ok()?;
+    output.write_all(&[kind, name.len() as u8]).ok()?;
+    output.write_all(name.as_bytes()).ok()?;
+    item.last_media = *offset;
+    *offset += 10 + name.len() as u64;
+    if kind == 0 && item.cover.is_none() { item.cover = Some(name); }
+    (*offset <= PICKER_MAX_FILE.saturating_sub(PICKER_MAX_TABLE)).then_some(())
 }
 
 static PICKER_DISK: Mutex<()> = Mutex::new(());
@@ -1173,8 +1796,14 @@ pub(crate) async fn emulation_metadata_search(platform: String, query: String) -
     if query.chars().count() > 180 { return Err("Invalid game title".into()); }
     let dir = crate::paths::get().cache().join("emulation");
     let cancelled = AtomicBool::new(false);
-    let path = catalog_archive(&dir, &cancelled, crate::isolated_data_dir().is_some()).await
-        .ok_or("The emulation catalog is unavailable")?;
+    let isolated = crate::isolated_data_dir().is_some();
+    // The catalogue already on disk answers at once, however old; a newer one is fetched behind
+    // the search (about 110 MB: on a slow line it used to hold the picker until it was all down).
+    // Only a PC that has no catalogue yet waits for the download.
+    let path = match catalog_archive(&dir, &cancelled, true).await {
+        Some(path) => { if !isolated { refresh_catalog_later(dir); } path }
+        None => catalog_archive(&dir, &cancelled, isolated).await.ok_or("The emulation catalog is unavailable")?,
+    };
     tauri::async_runtime::spawn_blocking(move || {
         search_index(&path, platform, &cancelled).map(|index| index.find(&query))
             .ok_or_else(|| "The emulation catalog could not be read".to_owned())
@@ -1184,6 +1813,314 @@ pub(crate) async fn emulation_metadata_search(platform: String, query: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_catalog(input: impl BufRead, wanted: &HashSet<Key>, selected: &HashSet<CatalogId>,
+        search: Option<&'static str>, cancelled: &AtomicBool) -> Option<CatalogResults> {
+        read_catalog_with_sets(input, wanted, selected, search, cancelled, ArcadeSets::default())
+    }
+
+    #[test]
+    fn a_picked_record_is_never_replaced_by_a_name_match() {
+        let record = |title: &str, id| ReviewMetadata { title: title.into(), database_id: id, year: None, developer: None,
+            publisher: None, covers: Vec::new(), arcade_cover_kind: None, square_covers: Vec::new(), cover_regions: Vec::new(),
+            cover_priorities: Vec::new(), backgrounds: Vec::new(), logos: Vec::new(), logo_priorities: Vec::new(), regional_titles: Vec::new(), catalog_name: None };
+        let mut results = CatalogResults::default();
+        results.matches.insert(("snes", "final fantasy iii".into()), record("Final Fantasy III", 10));
+        let keys = || vec!["final fantasy iii".to_owned()];
+        // The picked record is missing from this catalog: nothing, rather than the record found by name.
+        assert!(chosen_or_automatic(&results, Some(&("snes", 20)), "snes", keys()).is_none());
+        results.identified.insert(("snes", 20), record("Final Fantasy VI", 20));
+        assert_eq!(chosen_or_automatic(&results, Some(&("snes", 20)), "snes", keys()).unwrap().database_id, 20);
+        // A pick made for another console does not hold here, and no pick leaves the name match.
+        assert_eq!(chosen_or_automatic(&results, Some(&("gba", 20)), "snes", keys()).unwrap().database_id, 10);
+        assert_eq!(chosen_or_automatic(&results, None, "snes", keys()).unwrap().database_id, 10);
+    }
+
+    #[test]
+    fn arcade_specific_sets_require_their_own_title_and_alias() {
+        let mut sets = ArcadeSets::default();
+        for (short, title, year) in [("pc_1942", "1942", 1987), ("1942", "1942", 1984),
+            ("gtg", "golden tee golf", 1990), ("minferno", "inferno", 1978)] {
+            sets.names.insert(set_key(short).unwrap(), Some((title.to_owned(), Some(year))));
+        }
+        sets.index_names();
+        let id = |sets: &ArcadeSets, alias| {
+            let key = set_key(alias).unwrap();
+            sets.resolve(&key, &sets.names[&key])
+        };
+        sets.record("1942", 202, Some(1984));
+        sets.record("golden tee golf", 999, Some(1990));
+        sets.record("gtg", 36925, Some(1983));
+        assert_eq!(id(&sets, "gtg"), Some(999));
+        assert_eq!(id(&sets, "1942"), Some(202));
+        assert_eq!(id(&sets, "pc_1942"), None);
+        sets.record("1942 playchoice 10", 177628, Some(1986));
+        assert_eq!(id(&sets, "pc_1942"), None);
+        sets.record("pc 1942", 177628, Some(1986));
+        assert_eq!(id(&sets, "pc_1942"), Some(177628));
+        sets.record("pc 1942", 202, Some(1984));
+        assert_eq!(id(&sets, "pc_1942"), None);
+        sets.record("inferno meadows", 164897, Some(1978));
+        sets.record("minferno", 164897, Some(1978));
+        sets.record("inferno meadows", 42, Some(1978));
+        assert_eq!(id(&sets, "minferno"), None);
+    }
+
+    #[test]
+    fn arcade_release_descriptions_do_not_discard_editions() {
+        for (raw, expected) in [
+            ("Street Fighter II - The World Warrior (World 910522)", "street fighter ii the world warrior"),
+            ("Pac-Man (Midway)", "pac man"),
+            ("Puck Man (Japan set 1)", "puck man"),
+            ("Puck Man (Japan, set 1)", "puck man"),
+            ("Galaga (Namco rev. B) [!]", "galaga"),
+            ("1942 (PlayChoice-10) (World 910522)", "1942 playchoice 10"),
+        ] {
+            for platform in ["arcade", "fbneo"] {
+                let keys = automatic_keys(platform, raw, None);
+                assert_eq!(keys.first(), Some(&name_key(raw)));
+                assert_eq!(keys.last(), Some(&format!("{ARCADE_DESCRIPTION}{expected}")));
+            }
+            assert!(automatic_keys("snes", raw, None).iter().all(|key| !key.starts_with(ARCADE_DESCRIPTION)));
+        }
+        for raw in ["1942 (PlayChoice-10)", "Attack (Exidy)", "Pac-Man (Midway, speedup hack)",
+            "Galaga (bootleg)", "Galaga (World 900035)", "Galaga (Japan set 0)", "Rally (Midway)",
+            "Galaga (Namco rev. B) [hack]", "Metal Slug+ (US 910522)", "sf2ua", "(Unknown)"] {
+            assert!(arcade_description_key(raw).is_none(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn arcade_release_descriptions_require_agreement_across_aliases() {
+        let xml = b"<LaunchBox>\
+            <Game><DatabaseID>1</DatabaseID><Platform>Arcade</Platform><Name>Galaga</Name></Game>\
+            <Game><DatabaseID>2</DatabaseID><Platform>Arcade</Platform><Name>Pac-Man</Name></Game>\
+            <Game><DatabaseID>3</DatabaseID><Platform>Arcade</Platform><Name>1942</Name></Game>\
+            <Game><DatabaseID>4</DatabaseID><Platform>Arcade</Platform><Name>1942 (PlayChoice-10)</Name></Game>\
+            <GameAlternateName><DatabaseID>2</DatabaseID><AlternateName>Galaga</AlternateName></GameAlternateName>\
+            <GameAlternateName><DatabaseID>2</DatabaseID><AlternateName>Puck Man</AlternateName></GameAlternateName>\
+            </LaunchBox>";
+        let cases = [("Galaga (Namco rev. B)", None), ("Galaga", Some(1)),
+            ("Puck Man (Japan, set 1)", Some(2)), ("1942 (PlayChoice-10) (World 910522)", Some(4))];
+        let wanted = cases.iter().flat_map(|(name, _)| automatic_keys("arcade", name, None))
+            .map(|key| ("arcade", key)).collect();
+        let results = read_catalog(&xml[..], &wanted, &HashSet::new(), None, &AtomicBool::new(false)).unwrap();
+        for (name, id) in cases {
+            for platform in ["arcade", "fbneo"] {
+                assert_eq!(automatic_match(&results, platform, automatic_keys(platform, name, None))
+                    .map(|game| game.database_id), id, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn scummvm_generated_targets_and_empty_hooks_respect_game_identity() {
+        for (target, qualified) in [("monkey-vga", "scumm:monkey"), ("monkey2-amiga-de", "scumm:monkey2"),
+            ("tentacle-demo", "scumm:tentacle"), ("sky-cd", "sky:sky"), ("queen-cd-fr", "queen:queen"),
+            ("zak-fm", "scumm:zak"), ("monkey4", "grim:monkey4")] {
+            assert!(scummvm_title(qualified).is_some());
+            assert_eq!(scummvm_title(target), scummvm_title(qualified), "{target}");
+            assert_eq!(scummvm_hook_text("", target), scummvm_title(qualified));
+        }
+        assert_eq!(scummvm_hook_text("\r\n", "sky"), scummvm_title("sky"));
+        assert_eq!(scummvm_hook_text("\u{feff}sky:sky\r\n", "monkey"), scummvm_title("sky"));
+        for bad in ["monkey-1", "atlantis-cd", "monkey-custom", "unknown-cd", "-cd", "scumm:monkey-cd",
+            "sky-cd-cd", "queen-de-cd", "monkey-amiga-mac", "monkey2-de-it", "sky-ega",
+            "sky-remastered", "sky-addon", "queen-cd-1", "tentacle--fr"] {
+            assert_eq!(scummvm_title(bad), None, "{bad}");
+        }
+        assert_eq!(scummvm_hook_text(&" ".repeat(401), "sky"), None);
+        assert_eq!(scummvm_hook_text("monkey\nsky", "sky"), None);
+        assert_eq!(scummvm_hook_text("unknown", "sky"), None);
+    }
+
+    #[test]
+    fn scummvm_shortcuts_use_only_reviewed_unambiguous_names() {
+        let rows = include_str!("scummvm-titles.tsv").lines().filter_map(|line| line.split_once('\t'));
+        let (mut ids, mut names) = (HashSet::new(), HashSet::new());
+        for (id, name) in rows {
+            assert!(ids.insert(id) && names.insert(name_key(name)), "{id}");
+            assert_eq!(scummvm_title(id), Some(name));
+        }
+        assert_eq!(ids.len(), 282);
+        assert_eq!(scummvm_title("sky:sky\r\n"), Some("Beneath a Steel Sky"));
+        assert_eq!(scummvm_title("sky"), Some("Beneath a Steel Sky"));
+        assert_eq!(scummvm_title(" MONKEY2 "), Some("Monkey Island 2: LeChuck's Revenge"));
+        assert_eq!(scummvm_title("scumm:atlantis"), Some("Indiana Jones and the Fate of Atlantis"));
+        for bad in ["atlantis", "driller", "carnival", "monkey-1", "sky:sky\nunknown", "unknown:sky", "--path=sky"] {
+            assert_eq!(scummvm_title(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn scummvm_hooks_remain_in_their_own_launchbox_platform() {
+        let xml = r#"<LaunchBox>
+            <Game><DatabaseID>10071</DatabaseID><Platform>MS-DOS</Platform><Name>Beneath a Steel Sky</Name></Game>
+            <Game><DatabaseID>142976</DatabaseID><Platform>ScummVM</Platform><Name>Beneath a Steel Sky</Name></Game>
+            </LaunchBox>"#;
+        let key = name_key(scummvm_title("sky:sky").unwrap());
+        let wanted = [("scummvm", key.clone())].into_iter().collect();
+        let results = read_catalog(xml.as_bytes(), &wanted, &HashSet::new(), None, &AtomicBool::new(false)).unwrap();
+        assert_eq!(automatic_match(&results, "scummvm", vec![key.clone()]).unwrap().database_id, 142976);
+        assert!(automatic_match(&results, "dos", vec![key]).is_none());
+    }
+
+    #[test]
+    fn arcade_set_identifiers_respect_aliases_years_and_clone_titles() {
+        let cancelled = AtomicBool::new(false);
+        let mut xml = String::from("<LaunchBox>");
+        for (short, title, year, skip) in [
+            ("gtg", "Golden Tee Golf", 1989, false), ("assaultp", "Assault Plus", 1988, false),
+            ("cobracom", "Cobra-Command", 1988, false), ("cobram3", "Cobra Command", 1984, false),
+            ("bldyroar", "Bloody Roar", 1997, false), ("unknown", "Unlisted", 2024, false),
+            ("conflict", "Assault", 1988, false), ("CONFLICT", "Assault Plus", 1988, false),
+            ("device", "Assault", 1988, true),
+        ] {
+            xml.push_str(&format!("<MameFile><FileName>{short}</FileName><Name>{title}</Name><Year>{year}</Year>\
+                <CloneOf>assault</CloneOf><IsNonArcade>{skip}</IsNonArcade></MameFile>"));
+        }
+        xml.push_str("<ControllerSupport><Name>Joystick</Name></ControllerSupport>\
+            <MameListItem><FileName>gridlee</FileName></MameListItem></LaunchBox>");
+        let mut wanted = HashSet::new();
+        let mut metadata = String::from("<LaunchBox>");
+        for (id, name, year) in [
+            (1, "Goal to Go", 1983), (2, "Golden Tee Golf", 1989), (3, "Assault", 1988),
+            (4, "Assault Plus", 1988), (5, "Cobra-Command", 1988), (6, "Cobra Command", 1984),
+            (7, "Bloody Roar: Hyper Beast Duo", 1997), (8, "Beastorizer", 1997),
+        ] {
+            metadata.push_str(&format!("<Game><DatabaseID>{id}</DatabaseID><Platform>Arcade</Platform>\
+                <Name>{name}</Name><ReleaseYear>{year}</ReleaseYear></Game>"));
+        }
+        for (id, alias) in [(1, "GTG"), (7, "Bloody Roar"), (8, "Bloody Roar")] {
+            metadata.push_str(&format!("<GameAlternateName><DatabaseID>{id}</DatabaseID>\
+                <AlternateName>{alias}</AlternateName></GameAlternateName>"));
+        }
+        metadata.push_str("</LaunchBox>");
+        let keys = |short: &str| vec![set_key(short).unwrap(), name_key(short), name_key("Assault")];
+        let cases = [("GTG", Some(2)), ("assaultp", Some(4)), ("cobracom", Some(5)), ("cobram3", Some(6)),
+            ("bldyroar", None), ("unknown", None), ("conflict", None), ("device", None)];
+        for (short, _) in cases {
+            wanted.extend(keys(short).into_iter().map(|name| ("arcade", name)));
+        }
+        let sets = ArcadeSets::read(xml.as_bytes(), &wanted, false, &cancelled).unwrap();
+        let results = read_catalog_with_sets(metadata.as_bytes(), &wanted, &HashSet::new(), None, &cancelled, sets).unwrap();
+        for (short, expected) in cases {
+            for platform in ["arcade", "fbneo"] {
+                assert_eq!(automatic_match(&results, platform, keys(short)).map(|game| game.database_id), expected, "{short}");
+            }
+        }
+        assert!(set_key("sf2ua (USA)").is_none());
+        assert!(ArcadeSets::read(xml.as_bytes(), &wanted, false, &AtomicBool::new(true)).is_none());
+        assert!(ArcadeSets::read(b"<!DOCTYPE x><LaunchBox/>".as_slice(), &wanted, false, &cancelled).is_none());
+    }
+
+    #[test]
+    fn arcade_fronts_keep_original_art_first_in_scan_search_and_picker() {
+        let root = std::env::temp_dir().join(format!("aster-arcade-art-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let archive = root.join("catalog.zip");
+        let index = root.join("picker.index");
+        let mut zip = zip::ZipWriter::new(File::create_new(&archive).unwrap());
+        let mame = "<LaunchBox><MameFile><Name>Gridlee</Name><FileName>grid</FileName>\
+            <IsNonArcade>false</IsNonArcade></MameFile><MameListItem><Name>Gridlee</Name></MameListItem></LaunchBox>";
+        let mut xml = String::from("<LaunchBox>\
+            <Game><DatabaseID>1</DatabaseID><Name>Gridlee</Name><Platform>Arcade</Platform></Game>\
+            <Game><DatabaseID>2</DatabaseID><Name>Gridlee</Name><Platform>Sony Playstation</Platform></Game>\
+            <GameAlternateName><DatabaseID>1</DatabaseID><AlternateName>Grid Test</AlternateName></GameAlternateName>");
+        for id in [1, 2] {
+            for (kind, file, region) in [
+                ("Fanart - Box - Front", "fan.jpg", "Japan"), ("Box - 3D", "3d.png", ""),
+                ("Box - Front - Reconstructed", "reconstructed.jpg", "Japan"), ("Arcade - Cabinet", "cab.jpg", ""),
+                ("Advertisement Flyer - Front", "flyer.jpg", "Japan"), ("Box - Front", "../unsafe.jpg", ""),
+                ("Box - Front", "box.jpg", "Europe"), ("Advertisement Flyer - Back", "back.jpg", ""),
+            ] {
+                xml.push_str(&format!("<GameImage><DatabaseID>{id}</DatabaseID><Type>{kind}</Type>\
+                    <FileName>{file}</FileName><Region>{region}</Region></GameImage>"));
+            }
+        }
+        xml.push_str("</LaunchBox>");
+        for (name, body) in [("Mame.xml", mame), ("Metadata.xml", xml.as_str())] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        drop(zip.finish().unwrap());
+        let cancelled = AtomicBool::new(false);
+        let wanted = HashSet::from([("arcade", set_key("grid").unwrap())]);
+        let mut results = catalog(&archive, &wanted, &HashSet::new(), None, &cancelled).unwrap();
+        let game = results.matches.get_mut(&("arcade", set_key("grid").unwrap())).unwrap();
+        game.prefer_region("Japan");
+        let covers = ["box.jpg", "flyer.jpg", "reconstructed.jpg", "fan.jpg"].map(|name| art_url(name).unwrap());
+        assert_eq!(game.covers, covers);
+        for (index, kind) in ["box", "flyer", "reconstruction", "fanart"].into_iter().enumerate() {
+            for platform in ["arcade", "fbneo"] {
+                let mut prepared = game.clone();
+                prepared.set_prepared_cover(platform, Some((index, "cached.jpg".into())));
+                assert_eq!(prepared.covers, ["cached.jpg"]);
+                assert_eq!(prepared.cover_region(0), game.cover_region(index));
+                assert_eq!(serde_json::to_value(&prepared).unwrap()["arcadeCoverKind"], kind);
+                prepared.retain_covers(|_| false);
+                assert!(serde_json::to_value(&prepared).unwrap().get("arcadeCoverKind").is_none());
+            }
+        }
+        for platform in ["ps1", "arcade"] {
+            let mut unknown = game.clone();
+            if platform == "arcade" { unknown.cover_priorities.clear(); }
+            unknown.prefer_region("USA");
+            unknown.set_prepared_cover(platform, Some((0, "chosen.jpg".into())));
+            assert!(unknown.arcade_cover_kind.is_none());
+        }
+        let mut filtered = game.clone();
+        filtered.retain_covers(|source| source != covers[0].as_str());
+        filtered.set_prepared_cover("fbneo", Some((0, "cached.jpg".into())));
+        assert_eq!(filtered.arcade_cover_kind, Some("flyer"));
+        filtered.set_prepared_cover("fbneo", None);
+        assert!(filtered.covers.is_empty() && filtered.arcade_cover_kind.is_none());
+        let selected = HashSet::from([("fbneo", 1), ("arcade", 1), ("ps1", 2), ("ps1", 1)]);
+        let exact = exact_ids(&archive, &selected, &cancelled).unwrap();
+        assert_eq!(exact[&("fbneo", 1)].covers, covers);
+        assert_eq!(exact[&("arcade", 1)].covers, covers);
+        assert_eq!(exact[&("ps1", 2)].covers, [art_url("box.jpg").unwrap()]);
+        assert!(!exact.contains_key(&("ps1", 1)));
+        let results = catalog(&archive, &HashSet::new(), &HashSet::new(), Some("fbneo"), &cancelled).unwrap();
+        let hits = results.search.unwrap().find("grid");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].platform, "fbneo");
+        assert_eq!(hits[0].covers, covers);
+        let stamp = picker_archive_stamp(&archive).unwrap();
+        build_picker_catalog(&index, &archive, &stamp).unwrap();
+        let picker = read_picker_index(&index, &stamp).unwrap();
+        assert_eq!(picker.game(1).unwrap().media["cover"], covers);
+        assert_eq!(picker.game(2).unwrap().media["cover"], [art_url("box.jpg").unwrap()]);
+        assert_eq!(picker.find("grid")[0].id, 1);
+        drop(picker);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "reads a local LaunchBox snapshot supplied via ASTER_QA_LAUNCHBOX_ZIP"]
+    fn arcade_launchbox_snapshot_resolves_real_mame_and_fbneo_sets() {
+        let path = PathBuf::from(std::env::var_os("ASTER_QA_LAUNCHBOX_ZIP").expect("Provide the QA LaunchBox ZIP"));
+        let cases = [("mslug", 442210), ("sf2ua", 5548), ("gridlee", 25593),
+            ("pacman", 26634), ("dkong", 7862), ("1942", 202)];
+        let wanted = cases.iter().map(|(short, _)| ("arcade", set_key(short).unwrap())).collect();
+        let results = catalog(&path, &wanted, &HashSet::new(), None, &AtomicBool::new(false)).unwrap();
+        for (short, id) in cases {
+            for platform in ["arcade", "fbneo"] {
+                let game = automatic_match(&results, platform, vec![set_key(short).unwrap()])
+                    .unwrap_or_else(|| panic!("Missing {short} on {platform}"));
+                assert_eq!(game.database_id, id, "{short}");
+                assert!(!game.covers.is_empty(), "{short}");
+                if short == "gridlee" && game.covers[0].ends_with("/e867424f-43a2-495d-998c-984746ac860f.jpg") {
+                    let mut prepared = game.clone();
+                    prepared.set_prepared_cover(platform, Some((0, "validated.jpg".into())));
+                    assert_eq!(prepared.arcade_cover_kind, Some("fanart"));
+                }
+                assert!(game.covers.iter().all(|url| url.starts_with(IMAGE_ROOT)));
+                assert!(game.cover_priorities.windows(2).all(|pair| pair[0] <= pair[1]));
+                eprintln!("{platform}/{short}: {} covers, first rank {}", game.covers.len(), game.cover_priorities[0]);
+            }
+        }
+    }
 
     #[test]
     fn scan_resolves_verified_title_variants_in_their_own_console() {
@@ -1240,6 +2177,138 @@ mod tests {
     }
 
     #[test]
+    fn regional_alias_is_a_last_resort() {
+        let title = "Mega Man ~ Rockman";
+        let keys = automatic_keys("nes", title, None);
+        assert_eq!(keys.first(), Some(&name_key(title)));
+        assert_eq!(keys.last(), Some(&name_key("Mega Man")));
+        assert!(!automatic_keys("nes", "Mega Man - The Wily Wars", None).contains(&name_key("Mega Man")));
+    }
+
+    #[test]
+    fn edition_markers_survive_titles_aliases_and_serial_fallbacks() {
+        let xml = br#"<LaunchBox>
+            <Game><DatabaseID>1</DatabaseID><Platform>Nintendo Game Boy</Platform><Name>Pokemon Red Version</Name></Game>
+            <Game><DatabaseID>2</DatabaseID><Platform>Nintendo Game Boy</Platform><Name>Pokemon Red++</Name></Game>
+            <Game><DatabaseID>3</DatabaseID><Platform>Nintendo Game Boy</Platform><Name>Game: Special Quest +</Name></Game>
+            <GameAlternateName><DatabaseID>1</DatabaseID><AlternateName>Pokemon Red</AlternateName></GameAlternateName>
+            <GameAlternateName><DatabaseID>2</DatabaseID><AlternateName>Pokemon Red Version++</AlternateName></GameAlternateName>
+        </LaunchBox>"#;
+        let cases = [
+            ("Pokemon Red", None, Some(1)), ("Pokémon Red Version", None, Some(1)),
+            ("Pokemon Red+", None, None), ("Pokemon Red++", None, Some(2)),
+            ("Pokemon Red ＋＋", None, Some(2)), ("Pokemon Red Version + +", None, Some(2)),
+            ("Pokemon Red Version", Some("Pokemon Red++"), Some(2)),
+            ("Pokemon Red Version", Some("Pokemon Red + (1.0)"), None),
+            ("Pokemon Red++", Some("Pokemon Red+"), None),
+            ("Special Quest", None, None), ("Special Quest+", None, Some(3)),
+        ];
+        let wanted = cases.iter().flat_map(|&(title, file, _)| {
+            automatic_keys("gb", title, file).into_iter().map(|name| ("gb", name))
+        }).collect();
+        let results = read_catalog(&xml[..], &wanted, &HashSet::new(), Some("gb"), &AtomicBool::new(false)).unwrap();
+        for (title, file, id) in cases {
+            let result = automatic_match(&results, "gb", automatic_keys("gb", title, file));
+            assert_eq!(result.map(|entry| entry.database_id), id, "{title} {file:?}");
+        }
+        assert_eq!(results.search.unwrap().find("pokemon red").len(), 2);
+        for system in ["arcade", "fbneo", "scummvm"] {
+            assert_eq!(automatic_keys(system, "Sample++", None), automatic_keys(system, "Sample", None));
+        }
+        assert_eq!(edition_key("switch", "World + Bowser’s Fury"), name_key("World Bowser's Fury"));
+    }
+
+    #[test]
+    #[ignore = "reads a local LaunchBox snapshot supplied via ASTER_QA_LAUNCHBOX_ZIP"]
+    fn launchbox_snapshot_distinguishes_originals_and_plus_editions() {
+        let path = PathBuf::from(std::env::var_os("ASTER_QA_LAUNCHBOX_ZIP").expect("Provide the QA LaunchBox ZIP"));
+        let cases = [
+            ("gb", "Pokemon Red", 2356), ("gb", "Pokemon Red++", 128628),
+            ("gb", "Pokemon Red Version++", 128628), ("gb", "Pokemon Red Plus Plus", 128628),
+            ("nes", "Super Mario Bros. 3", 112), ("nes", "Super Mario Bros 3+", 417956),
+            ("nes", "Final Fantasy", 2854), ("nes", "Final Fantasy++", 162213),
+            ("nes", "Super Turrican", 2125), ("nes", "Super Turrican +", 182417),
+            ("snes", "Chrono Trigger", 1255), ("snes", "Chrono Trigger +", 445091),
+            ("sega-cd", "Sonic CD", 129), ("sega-cd", "Sonic CD++", 142663),
+            ("mega-drive", "Streets of Rage", 971), ("mega-drive", "Streets of Rage +", 450517),
+            ("switch", "Super Mario 3D World + Bowsers Fury", 195306),
+        ];
+        let wanted = cases.iter().flat_map(|&(platform, title, _)| {
+            automatic_keys(platform, title, None).into_iter().map(move |name| (platform, name))
+        }).collect();
+        let results = catalog(&path, &wanted, &HashSet::new(), None, &AtomicBool::new(false)).unwrap();
+        for (platform, title, id) in cases {
+            let result = automatic_match(&results, platform, automatic_keys(platform, title, None));
+            assert_eq!(result.map(|entry| entry.database_id), Some(id), "{platform}: {title}");
+        }
+    }
+
+    #[test]
+    fn common_names_do_not_cross_consoles_editions_or_modified_roms() {
+        let short = |platform, raw: &str, file: Option<&str>| {
+            automatic_keys(platform, raw, file).iter().any(|key| key.starts_with(COMMON_PREFIX))
+        };
+        assert!(short("gc", "Metroid Prime 2", None));
+        assert!(short("n64", "Majoras Mask", Some("MAJORAS MASK")));
+        assert!(short("ps2", "Star Wars Battlefront 2", None));
+        assert!(!short("gc", "Metroid Prime 2", Some("Metroid Prime 2 Randomizer")));
+        for raw in ["Metroid Prime 2 +", "Metroid Prime 2 (Hack)", "Metroid Prime 2 [h1]",
+            "Metroid Prime 2 HD", "Metroid Prime 2 Demo", "Metroid Prime 2 ~ Other"] {
+            assert!(!short("gc", raw, None), "{raw}");
+        }
+        for (platform, raw) in [("arcade", "CTR"), ("fbneo", "CTR"), ("scummvm", "CTR"),
+            ("ps2", "CTR"), ("ps1", "Spyro"), ("xbox360", "BioShock"), ("vita", "Minecraft"),
+            ("switch", "Mario Kart 8"), ("gba", "Pokemon Ruby"), ("nes", "Super Mario Bros. 3 +")] {
+            assert!(!short(platform, raw, None), "{platform}: {raw}");
+        }
+    }
+
+    #[test]
+    fn common_names_require_an_unambiguous_released_catalog_record() {
+        let resolve = |release: &str, id: u64, title: &str, extra: &str| {
+            let xml = format!("<LaunchBox><Game><DatabaseID>{id}</DatabaseID><Platform>Sony Playstation</Platform>\
+                <Name>{title}</Name><ReleaseType>{release}</ReleaseType></Game>{extra}</LaunchBox>");
+            let keys = automatic_keys("ps1", "CTR", None);
+            let wanted = keys.iter().cloned().map(|title| ("ps1", title)).collect();
+            let results = read_catalog(xml.as_bytes(), &wanted, &HashSet::new(), None, &AtomicBool::new(false)).unwrap();
+            automatic_match(&results, "ps1", keys).map(|entry| entry.database_id)
+        };
+        let name = "CTR: Crash Team Racing";
+        assert_eq!(resolve("Released", 1007, name, ""), Some(1007));
+        for release in ["ROM Hack", "Homebrew", "Demo", ""] {
+            assert_eq!(resolve(release, 1007, name, ""), None);
+        }
+        assert_eq!(resolve("Released", 555, name, ""), None);
+        assert_eq!(resolve("Released", 1007, "CTR: Crash Team Racing Deluxe", ""), None);
+        let other = |title: &str| format!("<Game><DatabaseID>555</DatabaseID>\
+            <Platform>Sony Playstation</Platform><Name>{title}</Name><ReleaseType>Released</ReleaseType></Game>");
+        assert_eq!(resolve("Released", 1007, name, &other("CTR")), Some(555));
+        assert_eq!(resolve("Released", 1007, name, &other(name)), None);
+        let collision = other("Other") + "<GameAlternateName><DatabaseID>555</DatabaseID>\
+            <AlternateName>CTR: Crash Team Racing</AlternateName></GameAlternateName>";
+        assert_eq!(resolve("Released", 1007, name, &collision), None);
+    }
+
+    #[test]
+    #[ignore = "reads a local LaunchBox snapshot supplied via ASTER_QA_LAUNCHBOX_ZIP"]
+    fn launchbox_snapshot_verifies_common_console_names() {
+        let path = PathBuf::from(std::env::var_os("ASTER_QA_LAUNCHBOX_ZIP").expect("Provide the QA LaunchBox ZIP"));
+        let mut wanted = HashSet::new();
+        let mut unique = HashSet::new();
+        for &(platform, short, _, _) in COMMON_NAMES {
+            assert!(unique.insert((platform, short)), "{platform}: {short}");
+            wanted.extend(automatic_keys(platform, short, None).into_iter().map(|key| (platform, key)));
+        }
+        let results = catalog(&path, &wanted, &HashSet::new(), None, &AtomicBool::new(false)).unwrap();
+        for &(platform, short, full, id) in COMMON_NAMES {
+            let keys = automatic_keys(platform, short, None);
+            let entry = automatic_match(&results, platform, keys).unwrap_or_else(|| panic!("{platform}: {short}"));
+            assert_eq!(entry.database_id, id, "{platform}: {short}");
+            assert_eq!(name_key(&entry.title), full, "{platform}: {short}");
+        }
+    }
+
+    #[test]
     fn scan_preserves_ambiguity_before_trying_another_title() {
         let xml = br#"<LaunchBox>
             <Game><DatabaseID>1</DatabaseID><Platform>Nintendo Switch</Platform><Name>One's Game</Name></Game>
@@ -1253,6 +2322,30 @@ mod tests {
         assert_eq!(fallback_title("ps1", "Gran Turismo 2 (Plus)"), "gran turismo 2 plus");
         assert_eq!(fallback_title("ps3", "ICO (Collector's Edition)"), "ico collector's edition");
         assert_eq!(fallback_title("gba", "Pokémon FireRed"), "pokemon firered");
+    }
+
+    #[test]
+    fn a_note_about_the_copys_language_is_set_aside_but_an_edition_stays() {
+        // Any game, any console: the rule replaced a correction written for one file name.
+        assert_eq!(fallback_title("ps2", "Psychonauts (Italian B33 Finale)"), "psychonauts");
+        assert_eq!(fallback_title("ps1", "Suikoden II (Italian)"), fallback_title("ps1", "Suikoden II"));
+        assert_eq!(fallback_title("gba", "Mother 3 (English Patched) (1.3)"), fallback_title("gba", "Mother 3"));
+        assert_eq!(fallback_title("snes", "Tales of Phantasia (ITA)"), fallback_title("snes", "Tales of Phantasia"));
+        assert_eq!(fallback_title("ps1", "Gran Turismo 2 (Plus)"), "gran turismo 2 plus");
+        assert!(!language_note("Collector's Edition") && !language_note("Italy") && !language_note(""));
+        // The whole name comes first, so a catalogue entry with the note in its title still wins.
+        let keys = automatic_keys("ps2", "Psychonauts (Italian B33 Finale)", None);
+        assert_eq!(keys.last().map(String::as_str), Some("psychonauts"));
+        assert!(keys.len() > 1 && keys[0] != "psychonauts");
+    }
+
+    #[test]
+    fn a_refresh_behind_the_search_never_runs_twice_at_once() {
+        assert!(refresh_due(false, None));
+        assert!(!refresh_due(true, None));
+        assert!(!refresh_due(true, Some(Duration::from_secs(3600))));
+        assert!(!refresh_due(false, Some(Duration::from_secs(59))));
+        assert!(refresh_due(false, Some(Duration::from_secs(60))));
     }
 
     #[test]
@@ -1303,6 +2396,23 @@ mod tests {
         assert_eq!(boxes("USA, Europe"), ["na.jpg", "world.jpg", "plain.jpg", "jp.jpg", "eu.jpg"]);
         // A region the catalog has no boxes by leaves the catalog's order.
         assert_eq!(boxes("Korea"), ["na.jpg", "plain.jpg", "jp.jpg", "eu.jpg", "world.jpg"]);
+    }
+
+    #[test]
+    fn dropping_a_cover_keeps_each_region_with_its_own_box() {
+        let mut game = ReviewMetadata::artwork_only("Some Game").unwrap();
+        game.covers = ["na-greatest-hits.jpg", "jp.jpg", "eu.jpg"].map(str::to_owned).to_vec();
+        game.cover_regions = ["North America", "Japan", "Europe"].map(str::to_owned).to_vec();
+        game.cover_priorities = vec![0, 0, 1];
+        game.retain_covers(|source| !source.contains("greatest"));
+        assert_eq!(game.covers, ["jp.jpg", "eu.jpg"]);
+        assert_eq!(game.cover_priorities, [0, 1]);
+        assert_eq!([game.cover_region(0), game.cover_region(1), game.cover_region(2)], [Some("Japan"), Some("Europe"), None]);
+        // Without one region per cover, none is claimed.
+        game.cover_regions.pop();
+        assert_eq!(game.cover_region(0), None);
+        game.retain_covers(|_| true);
+        assert_eq!((game.covers.len(), game.cover_region(0)), (2, None));
     }
 
     #[test]
@@ -1416,5 +2526,41 @@ mod tests {
         for missing in ["Shared Name", "Shared Exact", "A Sequel", "Dragonborn", "Sky", "Complete Edition", "Episode 1", "Part XII"] {
             assert!(!results.matches.contains_key(&("ps3", name_key(missing))), "{missing}");
         }
+    }
+
+    #[test]
+    fn a_dump_shows_the_title_of_its_own_market() {
+        let xml = r#"<LaunchBox>
+            <Game><DatabaseID>4</DatabaseID><Platform>Nintendo 64</Platform><Name>Star Fox 64</Name></Game>
+            <GameAlternateName><AlternateName>Lylatwars</AlternateName><DatabaseID>4</DatabaseID><Region>Europe</Region></GameAlternateName>
+            <GameAlternateName><AlternateName>Lylat Wars</AlternateName><DatabaseID>4</DatabaseID><Region>Australia</Region></GameAlternateName>
+            <GameAlternateName><AlternateName>Lylat Wars</AlternateName><DatabaseID>4</DatabaseID><Region>Europe</Region></GameAlternateName>
+            <GameAlternateName><AlternateName>スターフォックス64</AlternateName><DatabaseID>4</DatabaseID><Region>Japan</Region></GameAlternateName>
+            <GameAlternateName><AlternateName>Star Fox 64 3D Classic</AlternateName><DatabaseID>4</DatabaseID></GameAlternateName>
+        </LaunchBox>"#;
+        let wanted = HashSet::from([("n64", name_key("Star Fox 64"))]);
+        let results = read_catalog(xml.as_bytes(), &wanted, &HashSet::new(), None, &AtomicBool::new(false)).unwrap();
+        let found = automatic_match(&results, "n64", vec![name_key("Star Fox 64")]).unwrap();
+        // Two European spellings: the dump's own name decides, and without it nothing is guessed.
+        let mut europe = found.clone();
+        europe.prefer_regional_title("Europe", &["Lylat Wars"]);
+        assert_eq!((europe.title.as_str(), europe.lookup_title()), ("Lylat Wars", "Star Fox 64"));
+        let mut unnamed = found.clone();
+        unnamed.prefer_regional_title("Europe", &["Star Fox 64"]);
+        assert_eq!((unnamed.title.as_str(), unnamed.catalog_name.as_deref()), ("Star Fox 64", None));
+        // A PAL dump from Australia reads the European names first; Japan's is not in the Latin alphabet.
+        let mut australia = found.clone();
+        australia.prefer_regional_title("Australia", &["Lylat Wars"]);
+        assert_eq!(australia.title, "Lylat Wars");
+        let mut single = found.clone();
+        single.regional_titles.retain(|(_, title)| title == "Lylatwars");
+        single.prefer_regional_title("Europe", &[]);
+        assert_eq!(single.title, "Lylatwars");
+        let mut japan = found.clone();
+        japan.prefer_regional_title("Japan", &[]);
+        assert_eq!(japan.title, "Star Fox 64");
+        let mut usa = found.clone();
+        usa.prefer_regional_title("USA", &[]);
+        assert_eq!((usa.title.as_str(), usa.lookup_title()), ("Star Fox 64", "Star Fox 64"));
     }
 }

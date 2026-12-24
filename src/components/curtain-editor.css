@@ -125,8 +125,12 @@
   pointer-events: auto;
 }
 
-.curtain-transform-actions .curtain-editor-button:is(:hover, :focus-visible) {
+/* Andrea, 22 Dec: Cancel and Confirm look the same, each with its controller button; under the pointer or
+   the focus only the border changes. */
+.curtain-transform-actions .curtain-editor-button:is(:hover, :focus, :focus-visible, :active, .is-focused) {
   border-color: var(--accent);
+  background: #0c0e13df !important;
+  color: #fff !important;
 }
 
 .curtain-editor-tools {

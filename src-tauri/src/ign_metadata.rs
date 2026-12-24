@@ -10,8 +10,8 @@ use std::collections::HashMap;
 const GRAPHQL: &str = "https://mollusk.apis.ign.com/graphql";
 const SEARCH_HASH: &str = "e1c2e012a21b4a98aaa618ef1b43eb0cafe9136303274a34f5d9ea4f2446e884";
 const UNAVAILABLE: &str = "IGN is unavailable";
-// Requests say they are Aster (AGENTS.md, «Outside services»). IGN's search, game pages, trailer
-// listings and video pages all answered this agent on 2 December 2026.
+// Requests say they are Aster. IGN's search, game pages, trailer
+// listings and video pages all answered this name on 2 December 2026.
 pub(crate) const AGENT: &str = "Aster/0.1 (game launcher)";
 
 #[derive(Serialize, Clone, Debug, PartialEq)]

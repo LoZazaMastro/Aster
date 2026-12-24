@@ -34,6 +34,59 @@ type Props = {
 const folderEntry = (entry: PickEntry) => entry.kind === "dir" || entry.kind === "drive" || entry.kind === "place";
 const keyOf = (path: string) => "folder:" + path.replaceAll("/", "\\").toLowerCase();
 
+/** Pictures read at once for the file browser: a folder of photos must not fill memory or stall the list. */
+const PREVIEW_SLOTS = 3;
+const previews = new Map<string, Promise<string | null>>();
+let previewsRunning = 0;
+const previewQueue: (() => void)[] = [];
+function imagePreview(path: string) {
+  const known = previews.get(path);
+  if (known) return known;
+  const made = new Promise<string | null>((resolve) => {
+    const run = () => {
+      previewsRunning++;
+      void api.imagePreview(path).catch(() => null).then((url) => {
+        previewsRunning--;
+        previewQueue.shift()?.();
+        resolve(url);
+      });
+    };
+    if (previewsRunning < PREVIEW_SLOTS) run(); else previewQueue.push(run);
+  });
+  if (previews.size > 400) previews.delete(previews.keys().next().value!);
+  previews.set(path, made);
+  return made;
+}
+
+function ImageIcon() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="4" width="18" height="16" rx="2" /><path d="m3 16 5-5 4 4 2-2 7 5" /><circle cx="16.5" cy="8.5" r="1" />
+  </svg>;
+}
+
+/** The picture itself next to its name, once its row comes into view; the image icon until then or when it can't be read. */
+function ImageThumb({ path }: { path: string }) {
+  const box = useRef<HTMLSpanElement>(null);
+  const [url, setUrl] = useState<string | null>();
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const node = box.current;
+    if (!node) return;
+    let alive = true;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      void imagePreview(path).then((value) => { if (alive) setUrl(value); });
+    }, { rootMargin: "200px 0px" });
+    observer.observe(node);
+    return () => { alive = false; observer.disconnect(); };
+  }, [path]);
+  return <span ref={box} className="setup-folder-thumb" data-shown={shown || undefined} aria-hidden="true">
+    <ImageIcon />
+    {url && <img src={url} alt="" decoding="async" onLoad={() => setShown(true)} />}
+  </span>;
+}
+
 export function FolderIcon({ drive = false }: { drive?: boolean }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"
     strokeLinejoin="round" aria-hidden="true">
@@ -220,9 +273,7 @@ export function FolderPicker({ onDone, initial = null, title, footerNote, embedd
           const file = acceptsFile(entry);
           return <button key={entry.path} type="button" {...props} className={"setup-folder-entry " + props.className}
             onClick={() => { if (!loading) file ? onDone(entry.path) : enter(entry.path, null, path); }}>
-            {file && images ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2" /><path d="m3 16 5-5 4 4 2-2 7 5" /><circle cx="16.5" cy="8.5" r="1" />
-            </svg> : file ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            {file && images ? <ImageThumb path={entry.path} /> : file ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="3" y="5" width="18" height="14" rx="2" /><path d="m7 10 3 2.5L7 15m6 0h4" />
             </svg> : <FolderIcon drive={entry.kind === "drive"} />}
             <span>{entry.name}</span>

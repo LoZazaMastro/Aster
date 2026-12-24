@@ -1,8 +1,8 @@
 //! Console (game) language for emulators that keep it only in a binary system file:
-//! PCSX2 (BIOS NVRAM), Azahar (3DS CFG save) and xemu (Xbox EEPROM).
+//! PCSX2 (BIOS NVRAM) and Azahar (3DS CFG save).
 //!
 //! The file must already exist (the emulator creates it on its first boot: Aster never invents
-//! NVRAM or EEPROM data), the emulator must be closed, and a value the user picked by hand is kept:
+//! NVRAM data), the emulator must be closed, and a value the user picked by hand is kept:
 //! Aster changes the byte only while it still holds the console default or the value Aster wrote
 //! last time. Every write keeps a one-time backup of the original and replaces the file atomically.
 
@@ -19,7 +19,6 @@ pub(crate) fn apply(preset: &str, executable: &Path, args: &[String], language: 
     let edit = match preset {
         "pcsx2" => pcsx2(root, args, language),
         "azahar" => azahar(root, args, language),
-        "xemu" => xemu(root, args, language),
         _ => None,
     };
     let Some(edit) = edit else { return Ok(()) };
@@ -274,51 +273,6 @@ fn cfg_entry(bytes: &[u8]) -> Option<usize> {
     (bytes[at] < 12).then_some(at)
 }
 
-// ---------------------------------------------------------------- xemu (original Xbox)
-
-/// Xbox EEPROM codes start at 1 (0 = not set). No Russian on the Xbox.
-const XBOX_LANGUAGE: &[&str] = &["", "en", "ja", "de", "fr", "es", "it", "ko", "zh", "pt"];
-
-fn xemu(root: &Path, args: &[String], language: &str) -> Option<Edit> {
-    // -config_path or QEMU options pick another profile: that setup is the user's.
-    if args.iter().any(|arg| arg.starts_with('-') && !matches!(arg.as_str(), "-full-screen" | "--full-screen" | "-dvd_path" | "-snapshot" | "--snapshot")) { return None; }
-    let toml = fs::read_to_string(inside(root, &root.join("xemu.toml")).filter(|path| plain_file(path))?).ok()?;
-    let document = toml.parse::<toml_edit::DocumentMut>().ok()?;
-    let configured = document.get("sys").and_then(|sys| sys.get("files")).and_then(|files| files.get("eeprom_path"))
-        .and_then(|value| value.as_str()).filter(|value| !value.is_empty());
-    let file = configured.map_or_else(|| root.join("eeprom.bin"), |value| root.join(value));
-    let wanted = position(language, XBOX_LANGUAGE).filter(|index| *index > 0)? as u32;
-    Some(Edit {
-        root: root.to_path_buf(),
-        file,
-        read_value: |bytes| xbox_valid(bytes).then(|| u32::from_le_bytes(bytes[0x90..0x94].try_into().unwrap())).filter(|value| *value < 10),
-        write_value: |bytes, value| {
-            bytes[0x90..0x94].copy_from_slice(&value.to_le_bytes());
-            let sum = xbox_checksum(&bytes[0x64..0xC0]);
-            bytes[0x60..0x64].copy_from_slice(&sum.to_le_bytes());
-            Some(())
-        },
-        default: 1, wanted, size: 256..=256,
-    })
-}
-
-/// Only an EEPROM whose user-section checksum is already right is touched.
-fn xbox_valid(bytes: &[u8]) -> bool {
-    bytes.len() == 256 && u32::from_le_bytes(bytes[0x60..0x64].try_into().unwrap()) == xbox_checksum(&bytes[0x64..0xC0])
-}
-
-/// xemu eeprom_generation.c: 32-bit little-endian words summed with the carry kept, then ~(high + low).
-fn xbox_checksum(data: &[u8]) -> u32 {
-    let (mut high, mut low) = (0u32, 0u32);
-    for word in data.chunks_exact(4) {
-        let sum = u64::from(high) << 32 | u64::from(low);
-        let next = sum + u64::from(u32::from_le_bytes(word.try_into().unwrap()));
-        high = (next >> 32) as u32;
-        low = next as u32;
-    }
-    !(high.wrapping_add(low))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,49 +282,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    fn eeprom(language: u32) -> Vec<u8> {
-        let mut bytes = vec![0u8; 256];
-        bytes[0x64..0x68].copy_from_slice(&0x1234_5678u32.to_le_bytes());
-        bytes[0x90..0x94].copy_from_slice(&language.to_le_bytes());
-        let sum = xbox_checksum(&bytes[0x64..0xC0]);
-        bytes[0x60..0x64].copy_from_slice(&sum.to_le_bytes());
-        bytes
-    }
-
-    #[test]
-    fn xbox_eeprom_changes_language_and_checksum_and_keeps_a_backup() {
-        let dir = fresh("xemu");
-        fs::write(dir.join("xemu.toml"), "[sys.files]\neeprom_path = 'eeprom.bin'\n").unwrap();
-        fs::write(dir.join("eeprom.bin"), eeprom(1)).unwrap();
-        let edit = xemu(&dir, &[], "it").unwrap();
-        edit.write().unwrap();
-        let written = fs::read(dir.join("eeprom.bin")).unwrap();
-        assert!(xbox_valid(&written));
-        assert_eq!(u32::from_le_bytes(written[0x90..0x94].try_into().unwrap()), 6);
-        assert_eq!(fs::read(dir.join("eeprom.bin.aster-backup")).unwrap(), eeprom(1));
-        // Aster's own value moves again; a value the user picked (German) stays.
-        xemu(&dir, &[], "fr").unwrap().write().unwrap();
-        assert_eq!(fs::read(dir.join("eeprom.bin")).unwrap()[0x90], 4);
-        fs::write(dir.join("eeprom.bin"), eeprom(3)).unwrap();
-        xemu(&dir, &[], "it").unwrap().write().unwrap();
-        assert_eq!(fs::read(dir.join("eeprom.bin")).unwrap()[0x90], 3);
-        assert!(xemu(&dir, &["-config_path".into(), "other.toml".into()], "it").is_none());
-        assert!(xemu(&dir, &[], "ru").is_none());
-    }
-
-    #[test]
-    fn a_broken_or_missing_eeprom_is_never_written() {
-        let dir = fresh("xemu-broken");
-        fs::write(dir.join("xemu.toml"), "").unwrap();
-        xemu(&dir, &[], "it").unwrap().write().unwrap();
-        assert!(!dir.join("eeprom.bin").exists());
-        let mut bad = eeprom(1);
-        bad[0x61] ^= 0xFF;
-        fs::write(dir.join("eeprom.bin"), &bad).unwrap();
-        xemu(&dir, &[], "it").unwrap().write().unwrap();
-        assert_eq!(fs::read(dir.join("eeprom.bin")).unwrap(), bad);
     }
 
     #[test]
@@ -420,36 +331,27 @@ mod tests {
     #[test]
     fn files_outside_the_emulator_folder_are_never_written() {
         let dir = fresh("outside");
-        let emulator = dir.join("xemu");
+        let emulator = dir.join("emulator");
         fs::create_dir_all(&emulator).unwrap();
-        fs::write(dir.join("eeprom.bin"), eeprom(1)).unwrap();
-        let outside = dir.join("eeprom.bin").to_string_lossy().replace('\\', "/");
-        for configured in [outside.as_str(), "../eeprom.bin"] {
-            fs::write(emulator.join("xemu.toml"), format!("[sys.files]\neeprom_path = '{configured}'\n")).unwrap();
-            if let Some(edit) = xemu(&emulator, &[], "it") { edit.write().unwrap(); }
-            assert_eq!(fs::read(dir.join("eeprom.bin")).unwrap(), eeprom(1));
-            assert!(!dir.join("eeprom.bin.aster-backup").exists());
-        }
+        fs::write(dir.join("system.bin"), b"the user's").unwrap();
         assert!(inside(&emulator, &emulator.join("a/b")).is_some());
-        assert!(inside(&emulator, &dir.join("eeprom.bin")).is_none());
+        assert!(inside(&emulator, &dir.join("system.bin")).is_none());
+        assert!(inside(&emulator, &emulator.join("../system.bin")).is_none());
     }
 
     #[cfg(windows)]
     #[test]
     fn a_junction_inside_the_emulator_folder_is_not_followed() {
         let dir = fresh("junction");
-        let emulator = dir.join("xemu");
+        let emulator = dir.join("emulator");
         let elsewhere = dir.join("elsewhere");
         fs::create_dir_all(&emulator).unwrap();
         fs::create_dir_all(&elsewhere).unwrap();
-        fs::write(elsewhere.join("eeprom.bin"), eeprom(1)).unwrap();
+        fs::write(elsewhere.join("system.bin"), b"the user's").unwrap();
         let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(emulator.join("saves")).arg(&elsewhere)
             .output().unwrap();
         assert!(made.status.success());
-        fs::write(emulator.join("xemu.toml"), "[sys.files]\neeprom_path = 'saves/eeprom.bin'\n").unwrap();
-        xemu(&emulator, &[], "it").unwrap().write().unwrap();
-        assert_eq!(fs::read(elsewhere.join("eeprom.bin")).unwrap(), eeprom(1));
-        assert!(inside(&emulator, &emulator.join("saves/eeprom.bin")).is_none());
+        assert!(inside(&emulator, &emulator.join("saves/system.bin")).is_none());
     }
     #[test]
     fn a_changed_file_is_not_replaced_and_the_backup_is_never_overwritten() {

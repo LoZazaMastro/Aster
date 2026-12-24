@@ -24,6 +24,8 @@ const entries = [
   ["No friends visible","Nessun amico visibile","Aucun ami visible","Keine sichtbaren Freunde","No hay amigos visibles","Нет видимых друзей"],
   ["No events","Nessun evento visibile","Aucun événement visible","Keine sichtbaren Ereignisse","No hay eventos visibles","Нет видимых событий"],
   ["Recent activity","Attività recente","Activité récente","Letzte Aktivität","Actividad reciente","Недавняя активность"],
+  ["Played recently","Giocato di recente","Joué récemment","Kürzlich gespielt","Jugado recientemente","Недавно играл(а)"],
+  ["Played recently: {name}","Giocato di recente: {name}","Joué récemment : {name}","Kürzlich gespielt: {name}","Jugado recientemente: {name}","Недавно играл(а): {name}"],
   ["Messages","Messaggi","Messages","Nachrichten","Mensajes","Сообщения"],
   ["No messages","Nessun messaggio","Aucun message","Keine Nachrichten","No hay mensajes","Нет сообщений"],
   ["No active call","Nessuna chiamata in corso","Aucun appel en cours","Kein laufender Anruf","No hay llamada en curso","Нет активного звонка"],

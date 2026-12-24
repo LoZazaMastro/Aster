@@ -115,7 +115,10 @@ export type FriendsTab = "online" | "all" | "pending" | "blocked";
 /** A channel's kind as Discord lists it; voice and stage channels are the ones to join. */
 export type DiscordChannelKind = "text" | "voice" | "stage" | "forum" | "announcement" | "media";
 export const isVoiceKind = (kind?: DiscordChannelKind) => kind === "voice" || kind === "stage";
-type DiscordGames = { gameName?: string; recentGame?: { name: string; at: number } };
+/** What a friend plays now (with when the session began, the console it runs on and Discord's icon for it)
+    and the last game Discord shows in their activity. Never invented: only what Discord's client holds. */
+type DiscordGames = { gameName?: string; gameSince?: number; gamePlatform?: "xbox" | "playstation"; gameIcon?: string;
+  recentGame?: { name: string; at: number; icon?: string } };
 export type DiscordEntry = DiscordGames & { id:string; name:string; avatar?:string; detail?:string; dm?:string; messageable?:boolean; kind?:DiscordChannelKind; unread?:number;
   users?:string[]; userAvatars?:(string | null)[]; status?:DiscordStatus;
   /** Servers and channels: mentions (the red badge) and unread messages (bold, the white pill). */
@@ -131,10 +134,15 @@ export type DiscordEntry = DiscordGames & { id:string; name:string; avatar?:stri
   locked?: boolean; limit?: number;
   /** Channels: the id of their category, and the topic under the name. */
   categoryId?: string; topic?: string };
+let presenceReported = "";
 export type DiscordFriend = DiscordLink & DiscordGames & { recipientId?: string; detail?: string; unread?: number; status?: DiscordStatus; bot?: boolean };
 export type DiscordWidgetState = { requiresLogin?: boolean; inCall: boolean; controls: VoiceControl[]; participants: string[]; friends: DiscordFriend[]; currentId?: string; accountId?: string;
   /** Shared activity, keyed by user ID (never conversation ID). */
   friendActivity?: Record<string, DiscordGames & { status?: DiscordStatus }>;
+  /** What the read of the friends' presence could see, in numbers only: for the log. */
+  presenceReport?: string;
+  /** One-to-one conversations the client has loaded, drawn or not: conversation ID → friend's user ID. */
+  dmOwners?: Record<string, string>;
   accountName?: string; accountAvatar?: string; accountStatus?: DiscordStatus; accountNote?: string; accountNoteRead?: boolean; accountTag?: string; speaking?: string[];
   muted?: boolean; deafened?: boolean; voiceChannel?: string; settingsOpen?: boolean;
   guilds?:DiscordEntry[]; channels?:DiscordEntry[]; people?:DiscordEntry[]; events?:DiscordEntry[]; guildId?:string; home?:boolean;
@@ -252,11 +260,12 @@ export function changeDiscordStatus(kind: "presence" | "custom-status", value: s
 const CACHE_KEY = "aster.discordCache";
 type Cache = { v: 2; accountId?: string; accountName?: string; accountAvatar?: string; friends: DiscordFriend[]; people: DiscordEntry[]; guilds: DiscordEntry[];
   channels: Record<string, DiscordEntry[]>; conversations: Record<string, DiscordConversation & { at: number }>;
-  friendLists?: Partial<Record<FriendsTab, DiscordEntry[]>>; friendsAll?: DiscordEntry[]; settings?: Partial<Record<DiscordSettingsSection, DiscordSettingsPage>> };
+  friendLists?: Partial<Record<FriendsTab, DiscordEntry[]>>; friendsAll?: DiscordEntry[]; dmOwners?: Record<string, string>; settings?: Partial<Record<DiscordSettingsSection, DiscordSettingsPage>> };
 const emptyCache = (): Cache => ({ v: 2, friends: [], people: [], guilds: [], channels: {}, conversations: {} });
 // A list survives a restart. Presence text and the game that was open do not.
 function withoutActivity<T extends DiscordGames & { detail?: string }>(entry: T): T {
-  return entry.gameName || entry.recentGame || entry.detail ? { ...entry, gameName: undefined, recentGame: undefined, detail: undefined } : entry;
+  return entry.gameName || entry.gameSince || entry.gameIcon || entry.gamePlatform || entry.recentGame || entry.detail
+    ? { ...entry, gameName: undefined, gameSince: undefined, gamePlatform: undefined, gameIcon: undefined, recentGame: undefined, detail: undefined } : entry;
 }
 let cache: Cache = (() => {
   try {
@@ -332,6 +341,7 @@ function cacheState(next: DiscordWidgetState) {
   if (next.friends.length) cache.friends = next.friends.slice(0, 60).map(withoutActivity);
   if (next.friendsAllComplete || next.people?.length) cache.people = (next.people ?? []).slice(0, 120).map(withoutActivity);
   if (next.friendsAll) cache.friendsAll = next.friendsAll.map(withoutActivity);
+  if (next.dmOwners && Object.keys(next.dmOwners).length) cache.dmOwners = next.dmOwners;
   if (next.friendLists) cache.friendLists = Object.fromEntries(Object.entries(next.friendLists).map(([tab, list]) => [tab, list?.slice(0, 200).map(withoutActivity)]));
   if (next.guilds?.length) cache.guilds = next.guilds.slice(0, 100);
   // Channels are kept only from reads by server id (rememberDiscordChannels): the page's address can name
@@ -347,7 +357,7 @@ export function discordSnapshot(): DiscordWidgetState | null {
   if (!profile && !cache.friends.length && !cache.guilds.length && !cache.people.length && !cache.friendsAll?.length) return null;
   return { inCall: false, controls: [], participants: [], friends: cache.friends, people: cache.people, guilds: orderGuilds(cache.guilds, guildOrder),
     accountStatus: profile?.accountStatus, accountNote: profile?.accountNote,
-    friendLists: cache.friendLists, friendsAll: cache.friendsAll, accountId: cache.accountId, accountName: cache.accountName, accountAvatar: cache.accountAvatar };
+    friendLists: cache.friendLists, friendsAll: cache.friendsAll, dmOwners: cache.dmOwners, accountId: cache.accountId, accountName: cache.accountName, accountAvatar: cache.accountAvatar };
 }
 /** The channels last seen for a server, in this session or the previous one. */
 export function discordChannels(guild: string) { return cache.channels[guild]; }
@@ -484,6 +494,8 @@ export function mergeDiscordState(next: DiscordWidgetState, previous: DiscordWid
   return { ...next, guilds, friends, friendsAll };
 }
 
+const gameOf = (current?: DiscordGames): DiscordGames => ({ gameName: current?.gameName, gameSince: current?.gameSince,
+  gamePlatform: current?.gamePlatform, gameIcon: current?.gameIcon, recentGame: current?.recentGame });
 function refreshDiscordActivity(next: DiscordWidgetState): DiscordWidgetState {
   const games = next.friendActivity;
   if (!games || next.requiresLogin) return next;
@@ -497,8 +509,8 @@ function refreshDiscordActivity(next: DiscordWidgetState): DiscordWidgetState {
   const refresh = (person: DiscordEntry) => {
     const current = !person.blocked && !person.bot && !person.request ? activity(person.id) : undefined;
     if (!current && !person.gameName && !person.recentGame) return person;
-    return { ...person, status: current?.status ?? person.status, gameName: current?.gameName,
-      recentGame: current?.recentGame, detail: current?.gameName || person.gameName ? undefined : person.detail };
+    return { ...person, status: current?.status ?? person.status, ...gameOf(current),
+      detail: current?.gameName || person.gameName ? undefined : person.detail };
   };
   // Lightweight reads can omit a pinned DM entirely. Restore its activity by
   // recipient, never by the channel ID, display name or list position.
@@ -507,8 +519,8 @@ function refreshDiscordActivity(next: DiscordWidgetState): DiscordWidgetState {
         (dm.recipientId && excluded.has(dm.recipientId))) return withoutActivity(dm);
     const current = activity(dm.recipientId);
     if (!current) return dm;
-    return { ...dm, status: current.status ?? dm.status, gameName: current.gameName,
-      recentGame: current.recentGame, detail: current.gameName || dm.gameName ? undefined : dm.detail };
+    return { ...dm, status: current.status ?? dm.status, ...gameOf(current),
+      detail: current.gameName || dm.gameName ? undefined : dm.detail };
   });
   return { ...next, friends, people: next.people?.map(refresh), friendsAll: next.friendsAll?.map(refresh),
     friendLists: next.friendLists && Object.fromEntries(Object.entries(next.friendLists).map(([tab, list]) => [tab, list?.map(refresh)])) };
@@ -554,9 +566,14 @@ function remember(next: DiscordWidgetState | null) {
       guilds: next.guilds?.length ? next.guilds : lastState.guilds,
       friends: next.friends.length ? next.friends : lastState.friends,
       friendsAll: next.friendsAll ?? lastState.friendsAll,
+      dmOwners: next.dmOwners ?? lastState.dmOwners,
       accountName: next.accountName ?? lastState.accountName, accountAvatar: next.accountAvatar ?? lastState.accountAvatar,
       // Directory fields stay when a lighter status poll answers in between.
       channels: next.channels ?? lastState.channels, guildId: next.guilds ? next.guildId : lastState.guildId };
+  }
+  if (next?.presenceReport && next.presenceReport !== presenceReported && /^[\w ,:/]{1,300}$/.test(next.presenceReport)) {
+    presenceReported = next.presenceReport;
+    api.log("info", "discord friends presence: " + presenceReported);
   }
   if (next?.friendActivity) next = refreshDiscordActivity(next);
   if (next && !next.requiresLogin && next.guilds) next = { ...next, guilds: orderGuilds(next.guilds, guildOrder) };

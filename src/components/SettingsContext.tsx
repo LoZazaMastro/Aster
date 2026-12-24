@@ -40,6 +40,7 @@ const help: Record<string, readonly [string, string]> = {
   "game-themes-ytdlp": ["download","If streaming or downloading keeps failing, update yt-dlp in Settings → Game themes."],
   "game-themes-stream": ["music", "Find missing themes on YouTube. Keep a local copy if streaming fails."],
   "game-themes-unlink": ["trash", "Remove the themes found by Find and apply that play from YouTube without being downloaded. Downloaded themes and your own audio files are kept."],
+  "game-themes-auto": ["download", "When a game finishes installing, Aster finds its theme on YouTube and saves the audio to this PC. It happens in the background, and games that already have a downloaded theme are left as they are."],
   "game-themes-download": ["download", "Search YouTube for missing themes and save the audio to this PC."],
   "game-soundbites-download": ["download", "Download missing iiDB soundbites"],
   "game-themes-delete": ["trash", "Delete theme tracks downloaded by Aster. Soundbites, local audio and streaming themes are kept."],
@@ -116,20 +117,56 @@ const help: Record<string, readonly [string, string]> = {
   "gaming-splash-preview": ["startupPreview", "Play the startup preview with the current settings."],
   minimize: ["gamepad", "Put Aster in the background while a launched title is running."],
   language: ["language", "Change the language used by the Aster interface."],
+  "keyboard-layout": ["settings", "Choose how the keys of the on-screen keyboard are arranged. Automatic follows the language; accented letters always follow the language."],
+  "startup-open": ["settings", "Aster opens by itself after you sign in to Windows, in the mode chosen below."],
+  "read-notices-aloud": ["notifications", "A screen reader such as NVDA or Narrator reads the notices Aster shows over a game: achievements, friends, downloads."],
   setup: ["setupChecklist", "Open the guided setup to revisit your choices."],
   backup: ["download", "Save or restore portable preferences, artwork and Launch Curtains in a ZIP file."],
-  diagnostics: ["diagnostics", "Save a report with Aster and Windows versions, display and controller capabilities, supported codecs and recent diagnostic events."],
+  diagnostics: ["diagnostics", "Save a local report with Aster and Windows versions, hardware, recent games and apps, window activity, downloads and errors. Aster won’t send it anywhere."],
   "support-development": ["credits", "One person develops and maintains Aster. Even a small donation helps keep the project going."],
   update: ["download", "Check for an Aster update or install the available version."],
   "aster-update": ["circle-arrow-up", "Check for a new version of Aster, read what changes and install it from here."],
+  "network-wifi-switch": ["settings", "Turn this PC's Wi-Fi on or off."],
+  "network-join": ["settings", "See the Wi-Fi networks nearby and join one."],
+  "network-wifi:": ["settings", "Open this Wi-Fi network to connect, disconnect, change its settings or remove it."],
+  "network-cable:": ["settings", "Open this cable connection to change its settings or turn it off."],
+  "network-connect": ["settings", "Connect to this network now."],
+  "network-disconnect": ["settings", "Disconnect from this network. Its password stays saved."],
+  "network-turn-off": ["settings", "The network adapter of this cable stays off until you turn it on again. Windows asks for your permission."],
+  "network-turn-on": ["settings", "Turn the network adapter of this cable back on. Windows asks for your permission."],
+  "network-auto": ["settings", "Join this network by itself whenever it is in range."],
+  "network-metered": ["settings", "Windows and many apps use less data on this network. Useful with a phone hotspot or a plan with a data limit."],
+  "network-type": ["settings", "Private lets the other devices at home find this PC. Public hides it: choose it for networks you don't know. Windows asks for your permission."],
+  "network-random": ["settings", "The network sees a made-up hardware address, so this PC is harder to follow from place to place. Some networks accept only the real one."],
+  "network-password": ["settings", "If the password of this network has changed, enter the new one here."],
+  "network-ip-mode": ["settings", "The router normally chooses the address. With Manual you enter it yourself, and it applies to every network this adapter uses."],
+  "network-ip": ["settings", "The address of this PC on the network, such as 192.168.1.50."],
+  "network-mask": ["settings", "In a home network it is usually 255.255.255.0."],
+  "network-gateway": ["settings", "Usually the address of the router, such as 192.168.1.1."],
+  "network-dns-mode": ["settings", "DNS servers turn website names into addresses. The router normally chooses them; with Manual you can use others, such as 1.1.1.1 or 8.8.8.8."],
+  "network-dns1": ["settings", "The first server this PC asks."],
+  "network-dns2": ["settings", "This PC asks it when the first one doesn't answer. You can leave it empty."],
+  "network-save": ["settings", "Apply the address and DNS servers you entered. Windows asks for your permission."],
+  "network-security": ["settings", "Information from Windows about this connection."],
+  "network-fact-ip": ["settings", "Information from Windows about this connection."],
+  "network-fact-mask": ["settings", "Information from Windows about this connection."],
+  "network-fact-gateway": ["settings", "Information from Windows about this connection."],
+  "network-fact-dns": ["settings", "Information from Windows about this connection."],
+  "network-ipv6": ["settings", "Information from Windows about this connection."],
+  "network-mac": ["settings", "Information from Windows about this connection."],
+  "network-speed": ["settings", "Information from Windows about this connection."],
+  "network-adapter": ["settings", "Information from Windows about this connection."],
+  "network-remove": ["settings", "This PC forgets the network and its password, and no longer joins it by itself."],
   "windows-update": ["download", "See which Windows updates are waiting and install them from here."],
   credits: ["credits", "View the Aster version and project credits."],
+  "system-sleep": ["settings", "The PC goes to sleep. When it wakes, Aster is where you left it."],
   "system-restart": ["settings", "Restart Windows after saving Aster’s settings."],
   "system-shutdown": ["settings", "Shut down Windows after saving Aster’s settings."],
   "system-quit": ["settings", "Close Aster and leave Windows running."],
-  "category-appearance": ["settings", "Manage accounts, language, appearance, time, weather, trailers, the screensaver and news."],
+  "category-appearance": ["settings", "Manage language, appearance, time, weather, trailers, the screensaver and news."],
   "category-video": ["video", "Adjust the active display and supported graphics driver controls."],
   "category-audio": ["audio", "Adjust interface sounds, background music and Windows audio devices."],
+  "category-devices": ["settings", "Manage the connected controllers, add new ones and install their drivers."],
   "category-library": ["libraryRefresh", "Manage the games and folders included in your library."],
   "category-accounts": ["accounts", "Manage accounts for your stores and media services."],
   "category-gaming": ["gamingMode", "Choose how Windows and Aster start in Gaming Mode."],
@@ -156,7 +193,6 @@ const help: Record<string, readonly [string, string]> = {
   "emulation-enhancements": ["photo", "Make your emulated games look better: a 16:9 picture and HD textures."],
   "emulation-audio": ["volume", "Applies to compatible emulators."],
   "emulation-widescreen": ["layoutWide", "Emulated games fill a modern TV. Games drawn for older screens use their Widescreen Patch where one exists. Each game can choose otherwise in its own menu."],
-  "emulation-widescreen-download": ["download", "Aster gets the newest Widescreen Patches from PCSX2's authors for your PlayStation 2 games. The other consoles already have theirs inside the emulator."],
   "emulation-textures-download": ["download","Aster checks its catalogue for Texture Packs that match your games."],
   "emulation-enhancements-widescreen": ["layoutWide", "Emulated games fill a modern TV. Games drawn for older screens use their Widescreen Patch where one exists. Each game can choose otherwise in its own menu."],
   "emulation-enhancements-textures": ["download", "Aster checks its catalogue for Texture Packs that match your games."],
@@ -204,12 +240,17 @@ const help: Record<string, readonly [string, string]> = {
   "youtubeMusic-clear-cache": ["trash", "Remove cached YouTube Music catalog results from this PC."],
   "notice-theme": ["palette", "Choose the appearance of notification banners."],
   "notice-position": ["layoutFull", "Choose where notification banners appear on the screen."],
+  "notice-size": ["layoutWide", "Make notification banners smaller, in Aster and over your games."],
   "notice-global-volume": ["systemVolume", "Set the default sound level used by notifications."],
   "notice-delivery": ["notifications", "Choose whether {name} appears as a banner or only in history."],
   "notice-duration": ["clock", "Set how long a {name} banner stays on screen."],
   "notice-volume": ["systemVolume", "Set the sound level for {name} or use the global level."],
   "notice-preview": ["notifications", "Play a test notification for {name} using the current settings."],
-  "widget-": ["apps", "Show the {name} widget in the Control Center."],
+  "notice-steamFriends-online": ["notifications", "Get a notification when a Steam friend comes online. Many friends at once, as when Steam reconnects, raise none. While you play, Steam notifications wait."],
+  "notice-steamFriends-messages": ["notifications", "Get a notification for each new Steam chat message, with the friend’s name and the text. Invitations and spoilers show only who wrote. Messages stay unread in Steam."],
+  "notice-steamFriends-games": ["notifications", "Get a notification when a Steam friend invites you to join the game they are playing."],
+  "notice-steamFriends-chats": ["notifications", "Get a notification when a Steam friend invites you to a group chat or a voice channel, or calls you."],
+  "widget-":["apps", "Show the {name} widget in the Control Center."],
   "startup-app": ["apps", "Choose whether {name} opens when Gaming Mode starts."],
   "hidden-game": ["hidden", "Make {name} visible in the library again."],
   "music-folder-select": ["folderMusic", "Use this folder for local music playback."],
@@ -293,16 +334,20 @@ const help: Record<string, readonly [string, string]> = {
   "device-": ["gamepad", "{name} is connected to the PC. If it is paired over Bluetooth, select it to unpair it."],
   "devices-none": ["gamepad", "Aster lists every controller the PC sees: Bluetooth, 2.4 GHz receivers and cables, wheels, guitars and flight sticks included. Select this to pair a new one."],
   "pad-haptics": ["gamepad", "Feel each move and each button on the DualSense: a tap on the side you move to, lighter going up, a little firmer going down, firmer still when you change tab, and on both sides when you select, go back or reach the end of a list. Only for DualSense controllers."],
+  "home-combo": ["gamepad", "For a controller whose Home button another program takes, or that has none: Home opens with the buttons you choose. The controller’s mouse and keyboard then turn on or off with that combination + R1 instead of Home + Start, and the volume changes with that combination + LT or RT."],
+  "home-shortcut": ["gamepad", "Press these buttons together to open the Control Center, or hold them to open Window Management. While holding them, press R1 to turn the controller’s mouse and keyboard on or off for whatever is in front, games included, or LT and RT to change the volume."],
+  "display-output": ["video", "Choose the screen where Aster and the games you start appear."],
   "setup-pad": ["gamepad", "When a launcher or installer asks for administrator access, Aster offers to use the controller as a mouse. Select «Enable controls» to request permission again."],
   "devices-connect": ["gamepad", "Search for Bluetooth controllers, keyboards and other devices nearby, and pair them with the PC."],
+  "pad-shortcuts": ["gamepad", "See again what the controller does everywhere, in games too: the Control Center, the window dashboard, the volume, the mouse and keyboard."],
 };
 
 function SettingsHelpIcon({ id, icon }: { id: string; icon: string }) {
   const service = id.startsWith("amd:") ? "amd" : id.replace(/^(src-|acc-)/, "");
   if (hasSettingsServiceIcon(service)) return <SettingsServiceIcon service={service} />;
-  if (icon === "weatherLocation") return <WeatherLocationIcon strokeWidth={5} />;
   if (icon === "desktopMode" || icon === "gamingMode") return <ModeIcon mode={icon === "desktopMode" ? "desktop" : "gaming"} />;
   if (hasSettingsShortcut(id)) return <SettingsShortcutIcon id={id} fallback={<AsterIcon name={icon} />} />;
+  if (icon === "weatherLocation") return <WeatherLocationIcon strokeWidth={5} />;
   return <AsterIcon name={icon} />;
 }
 
@@ -331,7 +376,7 @@ export function SettingsContext({ item, square, showCounts, categories, preview,
   const swatch = item.id.startsWith("accent:") ? item.id.slice(7) : null;
   const helpId = item.id === "gaming-switch" && item.destination ? `switch-to-${item.destination}` : item.id;
   const notification = NOTIFICATION_CATEGORIES.find(category => helpId.startsWith(`notice-${category}-`));
-  const family = ["game-folder-", "music-folder-", "emulator-profile-", "widget-", "device-", "emu-auto-"]
+  const family = ["game-folder-", "music-folder-", "emulator-profile-", "widget-", "device-", "emu-auto-", "network-wifi:", "network-cable:"]
     .find(prefix => helpId.startsWith(prefix) && helpId !== "emu-auto-detect");
   const context = help[helpId] ?? (notification ? help["notice-" + helpId.slice(notification.length + 8)] : family ? help[family] : undefined);
   const emulationSquare = square;

@@ -1,44 +1,138 @@
-name: Report a bug
-description: Report a problem with Aster and share the steps to reproduce it.
+name: Bug report
+description: Something in Aster does not work as it should (a game that won't start, picture, sound, controller, a crash…)
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        **This issue will be public.** Leave out logs, account details and access keys. Check screenshots for personal information before uploading.
+        Thanks for taking the time. A report can't be opened without Aster's log: without it the problem usually can't be found.
+
+        **This page is public.** Never write passwords, access keys or account names here.
+  - type: checkboxes
+    id: before
+    attributes:
+      label: Before you report
+      options:
+        - label: I'm on the latest version of Aster (Settings > System > Aster updates).
+          required: true
+        - label: I looked through the open issues and this problem isn't there yet.
+          required: true
   - type: input
     id: version
     attributes:
       label: Aster version
-      placeholder: "1.0.0"
-      description: If you can't find the version, enter "Not sure".
+      description: Settings > System, last group "Aster". The number is next to "Credits".
+      placeholder: "1.1.0"
     validations:
       required: true
   - type: dropdown
     id: mode
     attributes:
-      label: Where did the problem occur?
+      label: Where did it happen?
       options:
-        - Desktop Mode
         - Gaming Mode
+        - Desktop Mode
         - Both modes
         - Initial setup
+        - Installer or update
         - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: What is it about?
+      description: Pick the closest one.
+      options:
+        - Starting or closing a game
+        - Library (missing games, artwork, details)
+        - A store or account (Steam, Epic, GOG, Xbox, Ubisoft, EA, Battle.net, Amazon)
+        - Downloads and installs
+        - Emulation
+        - Controller
+        - Picture (resolution, HDR, refresh rate, black screen)
+        - Sound
+        - Music or Spotify
+        - Video and streaming
+        - Control Center
+        - Friends, Discord, notifications
+        - Aster is slow or stutters
+        - Aster crashes or doesn't open
+        - Text or translation
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: input
+    attributes:
+      label: What were you using?
+      multiple: true
+      options:
+        - Xbox controller
+        - PlayStation controller (DualSense, DualShock 4)
+        - Nintendo Switch controller
+        - Steam Controller or Steam Deck controls
+        - Another controller
+        - Handheld built-in controls (ROG Ally, Legion Go, …)
+        - Keyboard and mouse
+        - TV remote
+  - type: input
+    id: subject
+    attributes:
+      label: Game, store or emulator
+      description: Only if the problem is about one. Write the name as Aster shows it.
+      placeholder: "Portal 2, Steam"
   - type: textarea
     id: steps
     attributes:
-      label: Steps to reproduce
-      description: For game issues, include the title and the store or emulator.
+      label: Steps to make it happen
+      description: One action per line, from the moment Aster opens. Someone else should be able to repeat them.
       placeholder: |
-        1. Install Portal 2 through Steam.
-        2. Open Aster and scan for games.
-        3. Search the library for Portal 2.
+        1. Open Aster in Gaming Mode.
+        2. Go to Library and pick Portal 2.
+        3. Press A on Play.
     validations:
       required: true
   - type: textarea
     id: result
     attributes:
-      label: Expected and actual results
-      description: Describe what you expected, what happened instead and how often it happens.
-      placeholder: I expected to find Portal 2 in my library. Other Steam games appear, but Portal 2 is still missing after two scans.
+      label: What happened, and what you expected
+      description: A screenshot or a short video helps a lot. You can drag them here.
+      placeholder: The launch screen stays up for about a minute, then Aster comes back and the game never opens. I expected the game to start.
     validations:
       required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Often
+        - It happened once
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: earlier
+    attributes:
+      label: Did it work in an earlier version?
+      placeholder: "Yes, 1.0.0 was fine"
+  - type: textarea
+    id: log
+    attributes:
+      label: Aster log
+      description: |
+        Make the problem happen first, then:
+
+        1. In Aster open Settings > System.
+        2. Go down to "Need help?" and choose "Export diagnostics".
+        3. Choose the folder where you want it saved, for example Desktop.
+        4. Drag the file Aster saved there (`Aster-diagnostics-…json`) into the box below.
+      placeholder: Drag Aster-diagnostics-….json here.
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Things you already tried, other programs running at the time, how the PC is connected to the TV or monitor.

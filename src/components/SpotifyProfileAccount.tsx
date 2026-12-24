@@ -17,7 +17,7 @@ export function SpotifyProfileAccount({ playback = false, onClose, onLinked, onU
 }) {
   const [status, setStatus] = useState<Awaited<ReturnType<typeof spotifyProfileStatus>>>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<boolean | "port">(false);
   const authorizing = useRef(false);
   const callbacks = useRef({ onLinked, onUnlinked });
   callbacks.current = { onLinked, onUnlinked };
@@ -49,7 +49,7 @@ export function SpotifyProfileAccount({ playback = false, onClose, onLinked, onU
       clearProviderCatalogCache("spotify");
       await invoke("spotify_profile_link", { clientId: "", playback });
       authorizing.current = true;
-    } catch { setError(true); }
+    } catch (reason) { setError(reason === "spotify-port-busy" ? "port" : true); }
     finally { setBusy(false); }
   }
   async function disconnect() {
@@ -71,5 +71,6 @@ export function SpotifyProfileAccount({ playback = false, onClose, onLinked, onU
     artwork={<AsterIcon name="spotify" />} onClose={onClose} actions={actions} busy={busy} compact
     status={t(!status ? "Checking connection…" : status.linked ? "Connected" : status.pending
       ? "Complete authorization in your browser." : playback || status.configured ? "Not connected" : "Spotify library access is not configured for this build.")}
-    feedback={error ? t("Could not connect your Spotify library.") : undefined} />, document.querySelector(".app") ?? document.body);
+    feedback={error ? t(error === "port" ? "Another program is using the connection Spotify needs. Close it and try again"
+      : "Could not connect your Spotify library.") : undefined} />, document.querySelector(".app") ?? document.body);
 }

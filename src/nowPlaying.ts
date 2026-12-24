@@ -98,8 +98,9 @@ export function requestLocalTrackCover(path: string) {
   return coverRequest(`local:${path}`, () => musicCover(path));
 }
 
-function mediaAlbumKey(session: MediaSession) {
-  return JSON.stringify([session.app, session.title, session.artist]);
+export function mediaTrackKey(session: MediaSession) {
+  return session.uri ? JSON.stringify([session.app, session.uri])
+    : JSON.stringify([session.app, session.title, session.artist, session.album]);
 }
 
 /** Covers and tints already worked out, so a player that appears shows them on its first frame. */
@@ -113,7 +114,7 @@ function remember<T>(map: Map<string, T>, key: string, value: T) {
 export function useAlbumArtwork(track: Track | undefined, session: MediaSession | null,
   { provider, tint = false }: { provider?: "spotify" | "youtubeMusic"; tint?: boolean } = {}) {
   const localPath = track?.path;
-  const key = localPath ? `local:${localPath}` : session?.title ? mediaAlbumKey(session) : null;
+  const key = localPath ? `local:${localPath}` : session?.title ? mediaTrackKey(session) : null;
   const provided = track?.cover ?? session?.cover;
   const [resolved, setResolved] = useState<{ key: string; cover: string | null }>();
   useEffect(() => {
@@ -121,7 +122,7 @@ export function useAlbumArtwork(track: Track | undefined, session: MediaSession 
     let active = true;
     const request = localPath ? requestLocalTrackCover(localPath) : coverRequest(key, async () => {
       const current = await mediaSession(undefined, true, playbackProvider(session, provider));
-      return current && mediaAlbumKey(current) === key ? current.cover ?? null : null;
+      return current && mediaTrackKey(current) === key ? current.cover ?? null : null;
     });
     void request.then((cover) => { if (cover) remember(knownCovers, key, cover); if (active) setResolved({ key, cover }); });
     return () => { active = false; };

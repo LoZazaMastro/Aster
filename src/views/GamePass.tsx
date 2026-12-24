@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { locale, t } from "../i18n";
 import { gamePassGames, useStore, xboxPage } from "../store";
 import type { Game } from "../types";
+import { gameNameOrder } from "../gameOrder";
 import { Browse, uniqueGames, type Mode, type Pager, type Shelf } from "./Browse";
 import "./game-pass-covers.css";
 
@@ -22,7 +23,7 @@ export function GamePass({ active }: { active: boolean }) {
       { id: "leaving", title: "Leaving soon", games: tagged("leaving") },
       { id: "popular", title: "Most popular", games: tagged("popular") },
       { id: "eaplay", title: "EA Play", games: tagged("eaplay") },
-      { id: "all", title: "All of Game Pass", games: [...all].sort((a, b) => a.name.localeCompare(b.name, locale())) },
+      { id: "all", title: "All of Game Pass", games: [...all].sort(gameNameOrder(locale())) },
     ];
     return [{
       id: "pass", label: "XBOX Game Pass",

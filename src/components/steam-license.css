@@ -1,0 +1,44 @@
+.steam-license {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+}
+.app[data-shows~="top-steam-license-open"][data-shows~="top-steam-license-open"] > :is(.hintbar, .cc-hint-slot),
+.app[data-shows~="top-steam-license-open"][data-shows~="top-steam-license-open"] > .launch-fade > .steam-dialog-shade { visibility: hidden; }
+.steam-license > .keyflow { padding-block: 1.5rem 5.5rem; }
+.steam-license .account-card {
+  display: flex;
+  flex-direction: column;
+  width: min(94vw, 64rem);
+  max-height: calc(100dvh - 7rem);
+  padding: clamp(16px, 3.5vh, 2.4rem) clamp(18px, 3vw, 3rem);
+}
+.steam-license .keyflow-title {
+  flex: none;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.steam-license-body {
+  display: flex;
+  min-height: 4rem;
+  padding: .5rem .7rem .5rem 1.35rem;
+  border-radius: var(--ui-radius-lg);
+  corner-shape: var(--ui-corner);
+  background: var(--ui-surface-1);
+  box-shadow: inset 0 0 0 1px var(--ui-line);
+}
+.steam-license-text {
+  flex: 1;
+  min-width: 0;
+  max-height: 48vh;
+  padding-block: .6rem;
+  color: var(--ui-ink-1);
+  font-size: max(14px, 1.13rem);
+  line-height: 1.52;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.steam-license .keyflow-steps { flex: none; }

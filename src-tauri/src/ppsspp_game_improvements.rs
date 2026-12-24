@@ -79,6 +79,19 @@ fn code_header(line: &str) -> Option<(bool, &str)> {
         .then_some((*marker != b'0', name))
 }
 
+fn command(line: &str) -> bool {
+    let mut words = line.split_ascii_whitespace();
+    let mut valid = || {
+        words
+            .next()
+            .and_then(|word| word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")))
+            .is_some_and(|word| {
+                word.len() == 8 && word.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+    };
+    valid() && valid() && words.next().is_none()
+}
+
 fn push_code(entries: &mut Vec<Code>, mut code: Code, body: &str) {
     // This is the subset PPSSPP executes as ordinary CWCheat commands.
     let mut lines = body
@@ -88,17 +101,12 @@ fn push_code(entries: &mut Vec<Code>, mut code: Code, body: &str) {
     let Some(first) = lines.next() else {
         return;
     };
-    fn command(line: &str) -> bool {
-        let mut words = line.split_ascii_whitespace();
-        let mut valid = || {
-            words
-                .next()
-                .and_then(|word| word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")))
-                .is_some_and(|word| {
-                    word.len() == 8 && word.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-        };
-        valid() && valid() && words.next().is_none()
+    // In CWCheat-Database-Plus, group labels and explanatory notes use a dummy command.
+    if (code.name.starts_with('↑') || code.name.contains("[>>>"))
+        && first.trim() == "0x00000000 0x00000000"
+        && lines.clone().next().is_none()
+    {
+        return;
     }
     if !command(first) || !lines.all(command) {
         return;
@@ -176,6 +184,97 @@ fn all_cheat_markers(text: &str) -> Vec<Range<usize>> {
     found
 }
 
+// CWCheat-Database-Plus, used as a fallback only for discs without local records.
+// Versioned data lives in Aster's cache. Opening the list never changes PPSSPP.
+const URL: &str = "https://raw.githubusercontent.com/Saramagrean/CWCheat-Database-Plus-/c8578fc0097b25f8c0b47e86f3a88176d9a96240/cheat.db";
+const SHA256: &str = "8fdba3bf1eedb476ecb4b8b8d444e754d11c98bc4cfd7bc6eb9869d4bd183ad1";
+const SIZE: usize = 9_249_700;
+static COMMUNITY: super::pinned::Catalog<Catalog> =
+    super::pinned::Catalog::new(URL, SHA256, SIZE, |bytes| {
+        String::from_utf8(bytes).ok().map(Catalog::index)
+    });
+
+struct Catalog {
+    source: String,
+    offsets: BTreeMap<String, Option<usize>>,
+}
+
+impl Catalog {
+    fn index(source: String) -> Self {
+        let mut offsets = BTreeMap::new();
+        let mut start = 0;
+        for line in source.split_inclusive('\n') {
+            if let Some(serial) = line.trim().strip_prefix("_S ").and_then(clean_id) {
+                // Duplicate serials may refer to different revisions.
+                offsets
+                    .entry(serial)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(start));
+            }
+            start += line.len();
+        }
+        Self { source, offsets }
+    }
+
+    fn section(&self, id: &str) -> Option<String> {
+        let offset = self.offsets.get(id).copied().flatten()?;
+        let text = database_section(&self.source.as_bytes()[offset..], id).ok()??;
+        // Never import extension commands, partial codes or enabled records.
+        let mut section = format!("_S {}-{}\r\n", &id[..4], &id[4..]);
+        let mut valid = 0;
+        for record in text.split("\n_C0 ").skip(1) {
+            let Some((name, body)) = record.split_once('\n') else {
+                continue;
+            };
+            let name = name.trim();
+            let commands: Vec<_> = body
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with("//"))
+                .collect();
+            if name.is_empty()
+                || name.len() > 240
+                || name.chars().any(char::is_control)
+                || commands.is_empty()
+                || commands
+                    .iter()
+                    .any(|line| !line.strip_prefix("_L ").is_some_and(command))
+            {
+                continue;
+            }
+            section.push_str(&format!("_C0 {name}\r\n{}\r\n", commands.join("\r\n")));
+            valid += 1;
+        }
+        (valid > 0 && section.len() <= MAX_TEXT as usize).then_some(section)
+    }
+}
+
+pub(super) async fn prepare(app: &tauri::AppHandle, target: &Target) {
+    if COMMUNITY.get().is_some() {
+        return;
+    }
+    let Some(id) = clean_id(&target.serial) else {
+        return;
+    };
+    let folder = target.root.join("memstick/PSP/Cheats");
+    let missing = tauri::async_runtime::spawn_blocking(move || {
+        let Ok(existing) = read_optional(&folder.join(format!("{id}.ini"))) else {
+            return false;
+        };
+        let text = existing.as_deref().unwrap_or_default();
+        belongs_to(text, &id)
+            && !text.lines().any(|line| line.trim().starts_with("_C"))
+            && matches!(
+                import_local_database(&folder.join("cheat.db"), &id),
+                Ok(None)
+            )
+    })
+    .await;
+    if matches!(missing, Ok(true)) {
+        let _ = COMMUNITY.load(app).await;
+    }
+}
+
 struct Files {
     cheat: PathBuf,
     game: PathBuf,
@@ -201,7 +300,9 @@ impl Files {
         }
         // PPSSPP may create an empty per-game file at boot. Preserve its header if present.
         if !cheat_text.lines().any(|line| line.trim().starts_with("_C")) {
-            if let Some(imported) = import_local_database(&cheats.join("cheat.db"), &id)? {
+            if let Some(imported) = import_local_database(&cheats.join("cheat.db"), &id)?
+                .or_else(|| COMMUNITY.get()?.section(&id))
+            {
                 if cheat_text.trim().is_empty() {
                     cheat_text = imported;
                 } else {
@@ -284,7 +385,11 @@ pub(super) fn toggle(target: &Target, key: &str, enabled: bool) -> Result<(), St
         &mut game,
         SECTION,
         FLAG,
-        if (files.master || enabled) && any_enabled { "True" } else { "False" },
+        if (files.master || enabled) && any_enabled {
+            "True"
+        } else {
+            "False"
+        },
     )
     .ok_or(WRITE)?;
     write_game_config(&files.cheat, files.cheat_original.as_deref(), &cheat)?;
@@ -303,6 +408,27 @@ pub(super) fn toggle(target: &Target, key: &str, enabled: bool) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn community_import_requires_a_unique_disc_and_complete_disabled_records() {
+        let source = "_S ULUS-00001\n_C0 Other\n_L 0x00000000 0x00000001\n\
+                      _S ULUS-00001\n_C0 Same disc\n_L 0x00000000 0x00000001\n\
+                      _S ULES-00001\n_G Right\n_C0 60 FPS\n_L 0x20000000 0x00000001\n\
+                      _C0 Bad\n_L 0x20000000 0x00000001\n_L broken\n\
+                      _C0 ↑[#Note]\n_L 0x00000000 0x00000000\n\
+                      _C0 Extension\n_L 0x20000000 0x00000001\n_M unknown\n\
+                      _S ULES-00002\n_C0 Next\n_L 0x20000000 0x00000001\n";
+        let catalog = Catalog::index(source.into());
+        assert!(catalog.section("ULUS00001").is_none());
+        assert!(catalog.section("ULES00000").is_none());
+        let selected = catalog.section("ULES00001").unwrap();
+        assert!(belongs_to(&selected, "ULES00001"));
+        let rows = codes(&selected);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "60 FPS");
+        assert!(!rows[0].enabled);
+        assert!(COMMUNITY.verified(source.as_bytes().to_vec()).is_none());
+    }
 
     #[test]
     fn db_import_limits_the_file_to_the_exact_disc() {

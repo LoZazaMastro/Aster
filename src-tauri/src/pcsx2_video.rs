@@ -37,7 +37,8 @@ fn missing(path: &Path) -> bool {
 }
 
 fn version_is_supported(text: &str) -> bool {
-    value(text, "UI", "SettingsVersion") == Some("1")
+    // A PCSX2 update may number its settings anew: that is no reason to refuse the game (see prepare).
+    value(text, "UI", "SettingsVersion").is_some_and(|version| version.parse::<u32>().is_ok())
 }
 
 fn graphics(original: &str, preference: GraphicsPreference, display: Option<(u32, u32)>, native: &super::Overrides) -> Option<String> {
@@ -121,17 +122,22 @@ fn sdl_binding(input: &str) -> &str {
     }
 }
 
-fn uses_pad_mapping(text: &str, pad: &str, device: &str, sdl: bool) -> bool {
+fn uses_pad_mapping(text: &str, pad: &str, device: &str, sdl: bool, faces: bool) -> bool {
     value(text, pad, "Type") == Some("DualShock2")
         // PCSX2's own first-run mapping also binds the Analog button to Guide: it is still nobody's choice.
         && value(text, pad, "Analog").is_none_or(|analog| analog.is_empty() || (!sdl && analog == format!("{device}/Guide")))
         && PAD_BINDINGS.iter().all(|(action, input)| {
-            let input = if sdl { sdl_binding(input) } else { input };
+            let input = if sdl && faces { sdl_binding(input) } else { input };
             value(text, pad, action) == Some(format!("{device}/{input}").as_str())
         })
 }
 
-fn pad_defaults(text: &mut String, sdl_players: &[u32]) -> Option<bool> {
+#[cfg(test)]
+fn pad_defaults(text: &mut String, sdl_players: &[u32]) -> Option<bool> { pad_defaults_for(text, sdl_players, true) }
+
+/// «faces»: whether the installed PCSX2 calls an SDL pad's buttons FaceSouth… (2.8 does) or A, B, X, Y. It is
+/// read from the program, so a mapping Aster wrote follows the names PCSX2 uses after an update.
+fn pad_defaults_for(text: &mut String, sdl_players: &[u32], faces: bool) -> Option<bool> {
     let ports = ["Pad1", "Pad2"];
     let mut automatic = [false; 2];
     let mut existing = [None, None];
@@ -143,8 +149,8 @@ fn pad_defaults(text: &mut String, sdl_players: &[u32]) -> Option<bool> {
         existing[slot] = value(text, pad, "Cross")
             .and_then(|binding| binding.split_once('/')).map(|(device, _)| device.to_owned());
         automatic[slot] = bindings.is_empty() || existing[slot].as_deref().is_some_and(|device| {
-            (device.starts_with("SDL-") && uses_pad_mapping(text, pad, device, true))
-                || (device == format!("XInput-{slot}") && uses_pad_mapping(text, pad, device, false))
+            (device.starts_with("SDL-") && (uses_pad_mapping(text, pad, device, true, true) || uses_pad_mapping(text, pad, device, true, false)))
+                || (device == format!("XInput-{slot}") && uses_pad_mapping(text, pad, device, false, false))
         });
         if !automatic[slot] {
             for binding in bindings {
@@ -172,11 +178,11 @@ fn pad_defaults(text: &mut String, sdl_players: &[u32]) -> Option<bool> {
             existing[slot].clone().or_else(|| Some(format!("XInput-{slot}")))
         };
         if let Some(device) = device {
-            if existing[slot].as_deref() == Some(device.as_str()) { continue; }
+            if existing[slot].as_deref() == Some(device.as_str()) && (!sdl || uses_pad_mapping(text, pad, &device, true, faces)) { continue; }
             set_or_add_windows(text, pad, "Type", "DualShock2")?;
             if value(text, pad, "Analog").is_some_and(|analog| !analog.is_empty()) { clear_windows(text, pad, "Analog")?; }
             for (action, input) in PAD_BINDINGS.iter().rev() {
-                let input = if sdl { sdl_binding(input) } else { input };
+                let input = if sdl && faces { sdl_binding(input) } else { input };
                 set_or_add_windows(text, pad, action, &format!("{device}/{input}"))?;
             }
             set_or_add_windows(text, "InputSources", if sdl { "SDL" } else { "XInput" }, "true")?;
@@ -211,8 +217,15 @@ pub(super) fn prepare(
     crate::emulator_bios::require_managed_playstation_bios("pcsx2", binary)?;
     let config = checked_profile(&root)?;
     let original = read_firmware_config(&config, CONFIG_ERROR)?.ok_or(CONFIG_ERROR)?;
-    if optional_windows_value(&original, "UI", "SettingsVersion") != Some(Some("1")) {
-        return Err(CONFIG_ERROR);
+    // Andrea, 23 Dec: what works now must keep working after an emulator update. Any number other than 1
+    // stopped the launch for good; now the game starts, Aster's settings are written as before, and the log
+    // says the numbering changed.
+    match optional_windows_value(&original, "UI", "SettingsVersion") {
+        Some(Some("1")) => {}
+        Some(Some(version)) if version.parse::<u32>().is_ok() => {
+            crate::log::warn(&format!("pcsx2: settings version {version}, not the one Aster knows (1): its settings are written as before"));
+        }
+        _ => return Err(CONFIG_ERROR),
     }
     let mut launch_config = original.clone();
     for (key, value) in [("SetupWizardIncomplete", "false"), ("StartFullscreen", "true"), ("ConfirmShutdown", "false")] {
@@ -231,7 +244,8 @@ pub(super) fn prepare(
     // the order it opens them (its log: «Opened gamepad 1 … player id 0»). The player number Aster's own SDL
     // gives a pad is another count, and had put the DualSense on «SDL-1», a pad PCSX2 never saw.
     let sdl_players: Vec<u32> = (0..crate::guide::connected_pads().len() as u32).collect();
-    match pad_defaults(&mut mapped, &sdl_players) {
+    let faces = super::emulator_motion::program_has(binary, "FaceSouth").unwrap_or(true);
+    match pad_defaults_for(&mut mapped, &sdl_players, faces) {
         Some(true) => {
             launch_config = mapped;
             crate::log::info("pcsx2: automatic controller mapping updated");
@@ -379,7 +393,7 @@ fn restore_profile(root: &Path) -> Result<(), &'static str> {
         return Err(CONFIG_ERROR);
     }
     let saved = read_firmware_config(&journal, CONFIG_ERROR)?.ok_or(CONFIG_ERROR)?;
-    // Codex (E15): the journal also holds what Aster applied. A value the player changed during the game
+    // The journal also holds what Aster applied. A value the player changed during the game
     // (no longer the applied one) is theirs and stays; journals written before keep restoring as they did.
     let (before, applied): ([Option<String>; VIDEO_KEYS.len()], Option<[Option<String>; VIDEO_KEYS.len()]>) =
         match serde_json::from_str::<([Option<String>; VIDEO_KEYS.len()], [Option<String>; VIDEO_KEYS.len()])>(&saved) {
@@ -497,7 +511,9 @@ mod tests {
             assert!(updated.contains(value), "Missing {value:?}");
         }
         assert_eq!(graphics(&updated, preference, Some((3840, 2160)), &Default::default()), Some(updated));
-        assert!(graphics(&baseline.replace("SettingsVersion = 1", "SettingsVersion = 9"), preference, None, &Default::default()).is_none());
+        // A newer numbering of the settings is no reason to leave the game without Aster's graphics.
+        assert!(graphics(&baseline.replace("SettingsVersion = 1", "SettingsVersion = 9"), preference, None, &Default::default()).is_some());
+        assert!(graphics(&baseline.replace("SettingsVersion = 1", "SettingsVersion = new"), preference, None, &Default::default()).is_none());
         assert!(graphics(&baseline.replace("TVShader = 0", "TVShader = 0\r\nTVShader = 1"), preference, None, &Default::default()).is_none());
     }
     #[test]
@@ -522,5 +538,15 @@ Type = None
         assert_eq!(value(&ini, "Pad1", "Cross"), Some("SDL-0/FaceEast"));
         assert_eq!(pad_defaults(&mut ini, &[0, 4]), Some(true));
         assert_eq!(value(&ini, "Pad2", "Cross"), Some("SDL-4/FaceSouth"));
+        // A PCSX2 that names the buttons the other way: Aster's own mapping follows, the player's stays.
+        assert_eq!(pad_defaults_for(&mut ini, &[0, 4], false), Some(true));
+        assert_eq!(value(&ini, "Pad1", "Cross"), Some("SDL-0/FaceEast"));
+        assert_eq!(value(&ini, "Pad2", "Cross"), Some("SDL-4/A"));
+        assert_eq!(pad_defaults_for(&mut ini, &[0, 4], false), Some(false));
+        assert_eq!(pad_defaults(&mut ini, &[0, 4]), Some(true));
+        assert_eq!(value(&ini, "Pad2", "Cross"), Some("SDL-4/FaceSouth"));
+        // New numbering of the settings: still a profile Aster can work with.
+        assert!(version_is_supported("[UI]\nSettingsVersion = 2\n"));
+        assert!(!version_is_supported("[UI]\nInhibitScreensaver = true\n"));
     }
 }

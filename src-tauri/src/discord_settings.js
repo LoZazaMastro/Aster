@@ -21,6 +21,22 @@
     keybinds: /^(keybinds|tasti di scelta rapida|raccourcis clavier|tastenbelegungen|combinaciones de teclas|горячие клавиши)$/i,
     advanced: /^(advanced|avanzate|avancés|erweitert|avanzado|расширенные)$/i
   };
+  // The words Discord's own code uses for a section, in the ids around its entry: the same in every language.
+  const keys = {
+    account: /my.?account/i, profiles: /profile/i, privacy: /privacy.?(?:&|and)?.?safety|data.?(?:&|and)?.?privacy|content.?(?:&|and)?.?social/i,
+    voice: /voice.?(?:&|and)?.?video/i, notifications: /notifications/i, appearance: /appearance/i, text: /text.?(?:&|and)?.?images|\bchat\b/i,
+    accessibility: /accessibility/i, language: /language|locale/i, activity: /activity.?(?:privacy|settings|status)/i, keybinds: /keybinds/i,
+    advanced: /advanced/i, logout: /log.?out/i };
+  const codeOf = tab => [tab, ...tab.querySelectorAll("*")].flatMap(el => [...el.attributes])
+    .filter(({ name }) => name === "id" || name === "aria-controls" || name.startsWith("data-")).map(({ value }) => value).join(" ");
+  const sectionOf = tab => tab && (Object.keys(sections).find(key => sections[key].test(text(tab)))
+    ?? Object.keys(sections).find(key => keys[key].test(codeOf(tab))));
+  // The account panel's last button opens the settings, whatever its label says.
+  const settingsCog = () => {
+    const buttons = [...document.querySelectorAll('[class*="panels_"] button[aria-label], [class*="panels_"] [role="button"][aria-label]')];
+    return buttons.find(el => /^(user settings|impostazioni utente|paramètres utilisateur|benutzereinstellungen|ajustes de usuario|configuración de usuario|настройки пользователя)$/i.test(el.getAttribute("aria-label").trim()))
+      || buttons.filter(el => visible(el) && !el.closest('[class*="connection_"]') && el.getAttribute("role") !== "switch").pop();
+  };
   const tabs = () => [...(layer()?.querySelectorAll('[role="tab"], [class*="side_"] [class*="item_"]') || [])].filter(visible);
   const selectedTab = () => tabs().find(tab => tab.getAttribute("aria-selected") === "true" || /selected/.test(tab.className));
   const content = () => layer()?.querySelector('[class*="contentColumn"], [class*="contentRegion"] [class*="content"], [role="tabpanel"]') || layer();
@@ -37,28 +53,27 @@
     const confirm = [...document.querySelectorAll('[role="dialog"] button[type="submit"]')].find(visible);
     if (confirm) { confirm.click(); return true; }
     if (!layer()) {
-      const cog = [...document.querySelectorAll('[class*="panels_"] button[aria-label], [class*="panels_"] [role="button"][aria-label]')]
-        .find(el => /^(user settings|impostazioni utente|paramètres utilisateur|benutzereinstellungen|ajustes de usuario|configuración de usuario|настройки пользователя)$/i.test(el.getAttribute("aria-label").trim()));
+      const cog = settingsCog();
       if (!cog) return false;
       cog.click();
       return "pending";
     }
-    const out = [...layer().querySelectorAll('[role="tab"], [class*="item_"]')].find(el => /^(log out|esci|disconnetti|se déconnecter|abmelden|cerrar sesión|выйти)$/i.test(text(el)));
+    const entries = [...layer().querySelectorAll('[role="tab"], [class*="item_"]')];
+    const out = entries.find(el => /^(log out|esci|disconnetti|se déconnecter|abmelden|cerrar sesión|выйти)$/i.test(text(el)))
+      || entries.find(el => keys.logout.test(codeOf(el)));
     if (!out) return false;
     out.click();
     return "pending";
   }
   if (verb === "open") {
-    const want = sections[rest[0]];
-    if (!want) return false;
+    if (!sections[rest[0]]) return false;
     if (!layer()) {
-      const cog = [...document.querySelectorAll('[class*="panels_"] button[aria-label], [class*="panels_"] [role="button"][aria-label]')]
-        .find(el => /^(user settings|impostazioni utente|paramètres utilisateur|benutzereinstellungen|ajustes de usuario|configuración de usuario|настройки пользователя)$/i.test(el.getAttribute("aria-label").trim()));
+      const cog = settingsCog();
       if (!cog) return false;
       cog.click();
       return "pending";
     }
-    const tab = tabs().find(el => want.test(text(el)));
+    const tab = tabs().find(el => sectionOf(el) === rest[0]);
     if (!tab) return false;
     if (selectedTab() === tab) return true;
     tab.click();
@@ -127,7 +142,7 @@
     // Sort as they appear on the page, and keep the order stable.
     const place = id => control(id)?.getBoundingClientRect().top ?? 0;
     controls.sort((a, b) => place(a.id) - place(b.id));
-    const section = Object.keys(sections).find(key => sections[key].test(text(selectedTab())));
+    const section = sectionOf(selectedTab());
     return { section, title: text(scope.querySelector("h1, h2")).slice(0, 120) || text(selectedTab()), controls: controls.slice(0, 60) };
   }
   const element = control(rest[0]);
@@ -144,8 +159,10 @@
       } else { element.focus(); document.execCommand("selectAll", false); document.execCommand("insertText", false, wanted); }
       return "pending";
     }
-    const save = [...document.querySelectorAll('[class*="noticeRegion"] button, [class*="notice"] button')].filter(visible)
-      .find(button => /^(save changes|salva modifiche|enregistrer les modifications|änderungen speichern|guardar cambios|сохранить изменения)$/i.test(text(button)));
+    const bar = [...document.querySelectorAll('[class*="noticeRegion"] button, [class*="notice"] button')].filter(visible);
+    // The bar holds «Reset» and then «Save changes».
+    const save = bar.find(button => /^(save changes|salva modifiche|enregistrer les modifications|änderungen speichern|guardar cambios|сохранить изменения)$/i.test(text(button)))
+      || (bar.length === 2 ? bar[1] : undefined);
     if (save) { save.click(); return "pending"; }
     return true;
   }

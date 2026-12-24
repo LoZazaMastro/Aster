@@ -579,27 +579,35 @@
     const eligible = () => {
       const relationships = store("RelationshipStore");
       const user = userById(id);
-      return SNOWFLAKE.test(self) && self !== id && current() === self && !user?.bot && !user?.system
+      return SNOWFLAKE.test(self) && self !== id && current() === self && user?.id === id && !user.bot && !user.system
         && call(relationships, "isFriend", id) === true && !call(relationships, "isBlocked", id)
         && !call(relationships, "isIgnored", id);
     };
     if (!eligible()) throw fail("forbidden");
-    const snapshot = () => call(window.__asterDiscordCalls, "friendPresence", self)?.(id);
+    const snapshot = () => {
+      try { return window.__asterDiscordCalls?.friendPresence?.(self)?.(id); }
+      catch { return undefined; }
+    };
     let live = snapshot();
     let recentGame = live?.recentGame;
     let recentGameCleared = false;
     if (!live?.gameName) {
       const inventory = store("ContentInventoryOutboxStore");
-      let profile = call(inventory, "getUserOutbox", id);
-      if (profile?.lastFetched && Date.now() - profile.lastFetched >= 60_000) profile = undefined;
+      let profile = call(window.__asterDiscordCalls, "cachedOutbox", call(inventory, "getUserOutbox", id), Date.now());
       if (!profile && !call(inventory, "isFetchingUserOutbox", id)) {
+        let denied = false;
         try {
           const reply = await http()?.get({ url: "/content-inventory/users/" + id + "/outbox", retries: 0 });
           if (reply?.status === 200) profile = reply.body;
-        } catch { /* No retry or alternate account. Ordinary presence is still useful. */ }
+          else denied = [401, 403, 404].includes(reply?.status);
+        } catch (error) {
+          denied = [401, 403, 404].includes(error?.status ?? error?.response?.status);
+        }
         if (!eligible()) throw fail("forbidden");
         live = snapshot();
-        recentGame = live?.recentGame;
+        // Never revive an old feed card after Discord refuses profile access.
+        recentGame = denied ? undefined : live?.recentGame;
+        recentGameCleared = denied;
       }
       const game = call(window.__asterDiscordCalls, "profileActivity", profile, id, Date.now());
       if (game !== undefined) {
@@ -607,9 +615,11 @@
         recentGameCleared = game === null;
       }
     }
+    if (!eligible()) throw fail("forbidden");
     const status = live?.status;
     const gameName = status === "offline" ? undefined : live?.gameName;
-    return { accountId: self, personId: id, gameName, recentGame: gameName ? undefined : recentGame,
+    const game = gameName ? { gameSince: live.gameSince, gamePlatform: live.gamePlatform, gameIcon: live.gameIcon } : {};
+    return { accountId: self, personId: id, gameName, ...game, recentGame: gameName ? undefined : recentGame,
       recentGameCleared: !gameName && recentGameCleared || undefined, status };
   }
 

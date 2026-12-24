@@ -128,6 +128,9 @@
 .activity-art-image.is-loaded { opacity: 1; }
 .activity-art > svg { width: 1.95rem; height: 1.95rem; }
 .activity-art .cover-placeholder span { display: none; }
+/* An emulator's logo is shown whole, never cropped like a cover. */
+.activity-art > .emulator-mark { display: grid; place-items: center; width: 68%; aspect-ratio: 1; }
+.activity-art > .emulator-mark > img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .activity-flight {
   position: fixed;
   z-index: 81;

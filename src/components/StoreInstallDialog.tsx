@@ -14,6 +14,7 @@ import { AsterLoader } from "./AsterLoader";
 import { backdropDismiss } from "./backdropDismiss";
 import { pcCoverSources } from "./Cover";
 import { isUninstalledGog, useGogCover } from "../gogCover";
+import { languageNames } from "../gameLanguages";
 import { FolderPicker } from "./FolderPicker";
 import { HintBar } from "./Hints";
 import { Img } from "./Img";
@@ -21,19 +22,6 @@ import { PanelList, type PanelRow } from "./PanelList";
 import { SettingsShortcutIcon } from "./SettingsShortcutIcon";
 import "./action-confirmation.css";
 import "./store-install-dialog.css";
-
-/** A language code as the player reads it, in the interface's language: the region only when two
- *  choices share a language ("Español (España)" beside "Español (México)"). */
-function languageNames(codes: string[]) {
-  const names = (() => { try { return new Intl.DisplayNames([locale()], { type: "language" }); } catch { return null; } })();
-  const primary = (code: string) => code.split(/[-_]/)[0].toLowerCase();
-  return (code: string) => {
-    const shared = codes.filter((other) => primary(other) === primary(code)).length > 1;
-    let name = code;
-    try { name = names?.of(shared ? code.replace("_", "-") : primary(code)) ?? code; } catch { /* not a language code: shown as it is */ }
-    return name.charAt(0).toLocaleUpperCase(locale()) + name.slice(1);
-  };
-}
 
 export function StoreInstallDialog({ game, onClose, onInstall }: { game: Game; onClose: () => void; onInstall: (choice: StoreInstallChoice, origin?: ActivityOrigin) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -105,10 +93,11 @@ export function StoreInstallDialog({ game, onClose, onInstall }: { game: Game; o
   };
   const name = languageNames(options?.languages ?? []);
   const needed = (language ? options?.sizeByLanguage?.[language] : undefined) ?? options?.sizeBytes ?? null;
-  // What an interrupted download already put in the suggested folder counts as room; the margin
-  // is the one Aster asks before downloading (store_game_operations.rs: fits).
-  const room = free != null ? free + (location === options?.location ? options?.partialBytes ?? 0 : 0) : null;
-  const short = needed != null && room != null && room < needed + needed / 50 + 256 * 1024 ** 2;
+  // Credit only the same destination. Steam checks its own requirement again when the game reaches the head of the queue.
+  const partial = location === options?.location ? Math.min(options?.partialBytes ?? 0, needed ?? 0) : 0;
+  const room = free != null ? free + partial : null;
+  const minimum = !needed ? 1 : options?.steamLibraries ? needed + 1 : needed + Math.floor(needed / 50) + 256 * 1024 ** 2;
+  const short = room != null && room < minimum;
   const volume = volumes?.find(item => item.id === volumeId);
   const canInstall = xbox ? !!volume : !!options && !short && free !== undefined;
   const loading = xbox ? !volumes && !volumeError : !options;
@@ -123,12 +112,12 @@ export function StoreInstallDialog({ game, onClose, onInstall }: { game: Game; o
       }
       // The folder is suggested again for the next install, and travels with Aster's backup.
       const settings = useStore.getState().settings;
-      if (settings && settings.aster?.installFolder !== location) void saveSettings({ aster: { ...settings.aster, installFolder: location } });
+      if (!options?.steamLibraries && settings && settings.aster?.installFolder !== location) void saveSettings({ aster: { ...settings.aster, installFolder: location } });
       onClose();
       onInstall({ location, language: language ?? undefined }, origin);
     });
   };
-  const store = game.source === "epic" ? "Epic Games" : game.source === "gog" ? "GOG" : "Amazon Games";
+  const store = game.source === "steam" ? "Steam" : game.source === "epic" ? "Epic Games" : game.source === "gog" ? "GOG" : "Amazon Games";
   const rows: PanelRow[] = [];
   if (volume) {
     rows.push({
@@ -140,7 +129,23 @@ export function StoreInstallDialog({ game, onClose, onInstall }: { game: Game; o
       },
     });
   }
-  if (options) {
+  if (options?.steamLibraries) {
+    const libraries = options.steamLibraries;
+    rows.push({
+      id: "install-location", label: t("Install location"), leading: <SettingsShortcutIcon id="install-location" />,
+      detail: free == null ? undefined : t("{size} free", { size: size(free) }),
+      choice: {
+        value: location, display: location,
+        options: libraries.map(item => ({ id: item.location, label: item.location })),
+        onSelect: path => {
+          const selected = libraries.find(item => item.location === path);
+          if (!selected) return;
+          setLocation(selected.location);
+          setFree(selected.freeBytes);
+        },
+      },
+    });
+  } else if (options) {
     rows.push({
       id: "install-location", label: t("Install location"), leading: <SettingsShortcutIcon id="install-location" />,
       detail: <span title={location}>{location}</span>,
@@ -180,7 +185,7 @@ export function StoreInstallDialog({ game, onClose, onInstall }: { game: Game; o
           aria-busy={loading || undefined} tabIndex={-1}>
           <header className="store-install-heading">
             <div className="store-install-art" aria-hidden="true">
-              <Img srcs={pcCoverSources(game, false, gogPortrait)} className={isUninstalledGog(game) ? "preserve-cover" : undefined} cacheLocalCover tilePreview
+              <Img srcs={pcCoverSources(game, false, gogPortrait)} storePortrait className={isUninstalledGog(game) ? "preserve-cover" : undefined} cacheLocalCover tilePreview
                 fallback={<Img className="store-install-logo" srcs={[...game.art.logo, ...game.art.icon]} fallback={<AsterIcon name="gamepad" />} />} />
             </div>
             <div>

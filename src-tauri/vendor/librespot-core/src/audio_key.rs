@@ -1,4 +1,14 @@
-use std::{collections::HashMap, io::Write, time::Duration};
+use std::{collections::HashMap, io::Write, sync::atomic::{AtomicU32, Ordering}, time::Duration};
+
+/// Aster: the two bytes of Spotify's last key refusal (librespot #1649), kept for the player,
+/// which tells a refusal that lasts from one that passes. Bit 16 marks that a refusal is stored.
+static LAST_REFUSAL: AtomicU32 = AtomicU32::new(0);
+
+/// Aster: the last key refusal since the previous call, as Spotify sent it.
+pub fn take_last_refusal() -> Option<(u8, u8)> {
+    let value = LAST_REFUSAL.swap(0, Ordering::AcqRel);
+    (value & 0x1_0000 != 0).then(|| ((value >> 8) as u8, value as u8))
+}
 
 use byteorder::{BigEndian, ByteOrder, WriteBytesExt};
 use bytes::Bytes;
@@ -149,6 +159,8 @@ impl AudioKeyManager {
                     data.as_ref()[0],
                     data.as_ref()[1]
                 );
+                let (first, second) = (data.as_ref()[0], data.as_ref()[1]);
+                LAST_REFUSAL.store(0x1_0000 | (u32::from(first) << 8) | u32::from(second), Ordering::Release);
                 sender
                     .send(Err(AudioKeyError::AesKey.into()))
                     .map_err(|_| AudioKeyError::Channel)?

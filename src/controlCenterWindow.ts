@@ -1,5 +1,6 @@
+import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import { invoke, restoreGuide } from "./asterApi";
+import { invoke, restoreGuide, trackGuidePresentation } from "./asterApi";
 import { t } from "./i18n";
 import { bindPanelInput } from "./input";
 import { markControlCenterStep } from "./controlCenterTrace";
@@ -8,6 +9,25 @@ import { toast, useStore } from "./store";
 type PanelWindow = { ticket: number; child: Window; target: HTMLElement; detach: () => void; dispose: () => void };
 type PanelExit = { restore: boolean; action?: () => void; showMain: boolean };
 let panel: PanelWindow | undefined;
+// The store closes the menu at the start of its fade. Its contents still own
+// input until unmount, and a detached window until its input router unbinds.
+const surfaces = new Set<symbol>();
+const observers = new Set<() => void>();
+function observeSurfaces(update: () => void) {
+  observers.add(update);
+  return () => { observers.delete(update); };
+}
+export function trackControlCenterSurface() {
+  const token = Symbol();
+  surfaces.add(token);
+  if (surfaces.size === 1) observers.forEach(update => update());
+  return () => {
+    if (surfaces.delete(token) && !surfaces.size) observers.forEach(update => update());
+  };
+}
+export function useControlCenterPresent() {
+  return useSyncExternalStore(observeSurfaces, () => panel !== undefined || surfaces.size > 0);
+}
 let exit: PanelExit | undefined;
 let deadline: number | undefined;
 // The panel whose close is being completed. A new panel may open while an older one is still
@@ -86,7 +106,7 @@ export function closePanelOverlay(backgroundYoutube = false) {
   } finally { handledExit = false; }
 }
 
-export async function makeControlCenterWindow(ticket: number, onClosed: () => void) {
+export async function makeControlCenterWindow(ticket: number, onClosed: () => void, promoting: () => boolean) {
   if (!await invoke<boolean>("guide_detached_requested", { requestId: ticket }).catch(() => false)) { markControlCenterStep("detached-refused"); return; }
   const url = new URL("/control-center-window.html", window.location.href);
   url.searchParams.set("ticket", String(ticket));
@@ -125,13 +145,17 @@ export async function makeControlCenterWindow(ticket: number, onClosed: () => vo
   markControlCenterStep("popup-styles");
   if (child.closed) return;
   const unbind = bindPanelInput(child, ticket);
+  trackGuidePresentation(ticket);
   target.dataset.preparing = "";
   presenting = target;
   const onPageHide = () => {
     // A native refusal destroys the popup before the IPC returns. Keep the menu for the fallback.
     if (panel?.child !== child || closingCurrent() || presenting === target) return;
+    // The native host can finish its handoff before the IPC returns. Keep
+    // the menu owned by the dashboard while detaching this specific portal.
+    const transferring = promoting();
     clearControlCenterWindow();
-    if (useStore.getState().overlay === "menu") useStore.setState({ overlay: null });
+    if (!transferring && useStore.getState().overlay === "menu") useStore.setState({ overlay: null });
   };
   child.addEventListener("pagehide", onPageHide);
   let attached = true;
@@ -146,7 +170,16 @@ export async function makeControlCenterWindow(ticket: number, onClosed: () => vo
     detach();
     if (!child.closed) child.close();
   } };
+  observers.forEach(update => update());
   return target;
+}
+
+export function controlCenterWindowTarget() {
+  return panel?.target;
+}
+
+export function ownsControlCenterWindow(ticket: number) {
+  return panel?.ticket === ticket;
 }
 
 export function clearControlCenterWindow(ticket?: number) {
@@ -157,6 +190,7 @@ export function clearControlCenterWindow(ticket?: number) {
   const previous = panel;
   panel = undefined;
   previous?.dispose();
+  if (previous) observers.forEach(update => update());
 }
 
 export function isControlCenterDetached() { return !!panel && !panel.child.closed; }
@@ -193,14 +227,15 @@ export function completeControlCenterWindowClose() {
       });
       if (!await restoreGuide(request.restore, closing.ticket).catch(() => false)) {
         if (panel !== closing) return;
-        toast(t("Could not return to the game"), "warn");
+        if (request.restore) toast(t("Could not return to the game"), "warn");
         await restoreGuide(false, closing.ticket).catch(() => false);
       }
+      if (panel !== closing) return;
     } finally {
       if (panel === closing) clearControlCenterWindow();
       if (finishing === closing) finishing = undefined;
     }
-    if (request.showMain) await invoke("guide_show_main").catch(() => {});
+    if (request.showMain) await invoke("guide_show_main", { releasedTicket: closing.ticket }).catch(() => {});
     else request.action?.();
   })();
 }

@@ -9,39 +9,69 @@ const WRONG_STORAGE: &str = "Choose the Vita3K executable configured for this ga
 pub(crate) struct Title {
     pub id: String,
     pub name: String,
+    pub version: Option<String>,
 }
 
-fn sfo_title(reader: impl Read) -> Option<Title> {
+fn sfo_title(reader: impl Read, installed_id: Option<&str>) -> Option<Title> {
     let mut bytes = Vec::new();
     reader.take(SFO_LIMIT + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > SFO_LIMIT { return None; }
     let text = |key| crate::emulators::ps3_text(&bytes, key);
     let id = text(b"TITLE_ID")?;
-    if !crate::vita3k_trophies::valid_title(&id) || text(b"CATEGORY")?.as_str() != "gd" { return None; }
+    if !crate::vita3k_trophies::valid_title(&id)
+        || installed_id.is_some_and(|folder| !folder.eq_ignore_ascii_case(&id)) {
+        return None;
+    }
+    // A merged update can replace the application's SFO. A loose patch or VPK
+    // must never be treated as an installed application just because it has an eboot.
+    match text(b"CATEGORY")?.as_str() {
+        "gd" => {}
+        "gp" if installed_id.is_some() => {}
+        _ => return None,
+    }
     let name = text(b"TITLE").map(|name| name.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|name| !name.is_empty()).unwrap_or_else(|| id.clone());
-    Some(Title { id, name })
+    Some(Title { id, name, version: text(b"APP_VER") })
 }
 
 /// A Vita3K game is its own directory, within Vita3K's app tree.
 pub(crate) fn installed(dir: &Path) -> Option<Title> {
     if !installed_layout(dir) { return None; }
-    let title = extracted(dir)?;
-    dir.file_name()?.eq_ignore_ascii_case(&title.id).then_some(title)
+    directory_title(dir, Some(dir.file_name()?.to_str()?))
 }
 
-fn installed_layout(dir: &Path) -> bool {
+pub(crate) fn installed_layout(dir: &Path) -> bool {
     dir.parent().is_some_and(|app| app.file_name().is_some_and(|name| name.eq_ignore_ascii_case("app"))
         && app.parent().and_then(Path::file_name).is_some_and(|name| name.eq_ignore_ascii_case("ux0")))
 }
 
+pub(crate) fn patch_root(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("patch"))
+        && dir.parent().and_then(Path::file_name).is_some_and(|n| n.eq_ignore_ascii_case("ux0"))
+}
+
+pub(crate) fn in_patch_tree(path: &Path) -> bool {
+    path.ancestors().any(patch_root)
+}
+
+pub(crate) fn has_metadata(dir: &Path) -> bool {
+    let system = dir.join("sce_sys");
+    rom_discovery::plain_path(&system) && fs::symlink_metadata(system.join("param.sfo")).is_ok()
+}
+
 pub(crate) fn extracted(dir: &Path) -> Option<Title> {
+    if in_patch_tree(dir) { return None; }
+    if installed_layout(dir) { return installed(dir); }
+    directory_title(dir, None)
+}
+
+fn directory_title(dir: &Path, installed_id: Option<&str>) -> Option<Title> {
     let files = [dir.to_owned(), dir.join("sce_sys"), dir.join("sce_sys/param.sfo"), dir.join("eboot.bin")];
     if !files.iter().all(|path| rom_discovery::plain_path(path))
         || !fs::metadata(&files[3]).ok().is_some_and(|meta| meta.is_file() && meta.len() > 0) {
         return None;
     }
-    sfo_title(fs::File::open(&files[2]).ok()?)
+    sfo_title(fs::File::open(&files[2]).ok()?, installed_id)
 }
 
 fn archive(path: &Path) -> Option<Title> {
@@ -64,14 +94,13 @@ fn archive(path: &Path) -> Option<Title> {
     }
     if !boot { return None; }
     let param = zip.by_index(sfo?).ok()?;
-    sfo_title(param)
+    sfo_title(param, None)
 }
 
 pub(crate) fn title(path: &Path) -> Option<Title> {
     if path.file_name()?.eq_ignore_ascii_case("eboot.bin") {
-        let dir = path.parent()?;
-        if installed_layout(dir) { installed(dir) } else { extracted(dir) }
-    } else if path.extension()?.eq_ignore_ascii_case("vpk") {
+        extracted(path.parent()?)
+    } else if path.extension()?.eq_ignore_ascii_case("vpk") && !in_patch_tree(path) {
         rom_discovery::plain_path(path).then(|| archive(path)).flatten()
     } else {
         None
@@ -108,7 +137,7 @@ pub(crate) fn stored_title(args: &[String]) -> Option<&str> {
 }
 
 pub(crate) fn launch(executable: &Path, rom: &Path, stored: Option<&str>) -> Result<Vec<String>, &'static str> {
-    if !rom.is_absolute() || rom_discovery::network_rom_path(rom) { return Err(INVALID_GAME); }
+    if !rom.is_absolute() || rom_discovery::network_rom_path(rom) || in_patch_tree(rom) { return Err(INVALID_GAME); }
     let storage = crate::vita3k_trophies::launch_storage(executable)?;
     let source = if rom.exists() { Some(title(rom).ok_or(INVALID_GAME)?) } else { None };
     let id = source.as_ref().map(|title| title.id.as_str()).or(stored).ok_or(MISSING_GAME)?;
@@ -253,6 +282,78 @@ mod tests {
         assert_eq!(launch(&exe, &boot, None).unwrap(), installed);
         fs::remove_file(&archive).unwrap();
         assert_eq!(launch(&exe, &archive, stored_title(&installed)).unwrap(), installed);
+    }
+
+    #[test]
+    fn merged_updates_are_installed_apps_but_loose_patches_are_not() {
+        let root = Fixture::new();
+        for n in 0..20 {
+            let id = format!("PCSA{n:05}");
+            let boot = make_app(&root.0, &id);
+            let dir = boot.parent().unwrap();
+            if n >= 4 { fs::write(dir.join("sce_sys/param.sfo"), sfo(&id, "gp")).unwrap(); }
+            for i in 0..15 { fs::write(dir.join(format!("data{i}.bin")), b"asset").unwrap(); }
+            assert_eq!(title(&boot).unwrap().id, id);
+        }
+        let app = root.0.join("ux0/app");
+        let scan = |path: &Path| rom_discovery::scan_catalog_root(path, None, None, &false.into(), &mut |_, _| {});
+        let found = scan(&app);
+        assert_eq!(found.games.len(), 20);
+        assert_eq!(found.visited, 20);
+        let boot = app.join("PCSA00010/eboot.bin");
+        assert!(rom_discovery::inspect_file(boot.to_str().unwrap(), Some("vita")).is_ok());
+        let patch = root.0.join("ux0/patch/PCSA00010");
+        fs::create_dir_all(patch.parent().unwrap()).unwrap();
+        fs::rename(boot.parent().unwrap(), &patch).unwrap();
+        assert!(title(&patch.join("eboot.bin")).is_none());
+        assert_eq!(scan(&root.0).games.len(), 19);
+        let loose = root.0.join("loose");
+        fs::rename(&patch, &loose).unwrap();
+        assert!(extracted(&loose).is_none());
+        fs::rename(&loose, app.join("PCSA00021")).unwrap();
+        assert_eq!(scan(&app).games.len(), 19);
+        fs::write(app.join("PCSA00005/eboot.bin"), b"").unwrap();
+        assert_eq!(scan(&app).games.len(), 18);
+    }
+
+    #[test]
+    fn vita_patch_data_never_falls_back_to_bin_games_and_merged_updates_launch_by_id() {
+        let root = Fixture::new();
+        let exe = root.0.join("Vita3K.exe");
+        let storage = root.0.join("portable/fs");
+        let id = "PCSA00010";
+        let boot = make_app(&storage, id);
+        fs::write(boot.parent().unwrap().join("sce_sys/param.sfo"), sfo(id, "gp")).unwrap();
+        assert_eq!(launch(&exe, &boot, Some(id)).unwrap(), installed_arguments(id));
+
+        let scan = |path: &Path| rom_discovery::scan_catalog_root(path, None, None, &false.into(), &mut |_, _| {});
+        let patch = storage.join("ux0/patch").join(id);
+        let loose = root.0.join("roms/psvita/loose");
+        for dir in [&patch, &loose] {
+            fs::create_dir_all(dir.join("sce_sys")).unwrap();
+            fs::write(dir.join("sce_sys/param.sfo"), sfo(id, "gp")).unwrap();
+            fs::write(dir.join("eboot.bin"), b"patch").unwrap();
+            fs::write(dir.join("data.bin"), b"asset").unwrap();
+            assert!(scan(dir).games.is_empty());
+            assert!(scan(dir.parent().unwrap()).games.is_empty());
+            for file in ["eboot.bin", "data.bin"] {
+                let path = dir.join(file);
+                assert!(rom_discovery::inspect_file(path.to_str().unwrap(), Some("vita")).is_err());
+                assert!(launch(&exe, &path, Some(id)).is_err());
+            }
+        }
+        // A selected patch subfolder may contain neither metadata nor a boot file.
+        fs::create_dir(patch.join("assets")).unwrap();
+        fs::write(patch.join("assets/other.bin"), b"asset").unwrap();
+        assert!(scan(&patch.join("assets")).games.is_empty());
+        fs::write(patch.join("sce_sys/param.sfo"), sfo(id, "gd")).unwrap();
+        assert!(scan(&patch).games.is_empty());
+        assert!(title(&patch.join("eboot.bin")).is_none());
+        fs::write(loose.join("sce_sys/param.sfo"), sfo(id, "gd")).unwrap();
+        assert_eq!(scan(&loose).games.len(), 1);
+        let loose_boot = loose.join("eboot.bin");
+        assert_eq!(rom_discovery::inspect_file(loose_boot.to_str().unwrap(), Some("vita")).unwrap().validated_console(), Some("vita"));
+        assert_eq!(launch(&exe, &loose_boot, None).unwrap(), installed_arguments(id));
     }
 
     #[test]

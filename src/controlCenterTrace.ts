@@ -26,7 +26,12 @@ export function traceControlCenterFrames(view: Window, phase: "open" | "close", 
   let last = 0;
   let first = 0;
   const tick = (now: number) => {
-    if (!last) first = Date.now() - started;
+    if (!last) {
+      first = Date.now() - started;
+      // Item 52: the first painted frame, on the same wall clock as Rust's [home.timing] lines (home_timing.rs).
+      const epoch = Math.round((view.performance.timeOrigin + now) * 1000);
+      api.log("info", `[home.timing] ${where === "popup" ? "panel" : "main"}-first-paint-${phase} epoch_us=${epoch}`);
+    }
     else gaps.push(now - last);
     last = now;
     if (Date.now() - started < 700 && !view.closed) { view.requestAnimationFrame(tick); return; }

@@ -1,35 +1,28 @@
 //! Read local firmware and import a user-selected copy without replacing existing data.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::store::AppState;
+use crate::failure::{Code, Failure};
 use crate::emulators::emulator_ini::{exact_value, optional_exact_value, optional_windows_value, set_exact_filename, set_or_add_windows};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::Manager;
 
 const CHOOSE_FOLDER: &str = "Choose a local BIOS folder";
 const CHOOSE_FILE: &str = "Choose a local BIOS file";
 const READ_ERROR: &str = "Could not read the BIOS file";
 const COPY_ERROR: &str = "Could not import the BIOS file";
 const MISMATCH: &str = "This BIOS file does not match the emulator";
+// The folder sweep skips this one quietly, so it carries a code instead of being matched by text.
+const NOT_THIS_EMULATOR: Failure = Failure::fixed(Code::BiosMismatch, MISMATCH);
 const COLLISION: &str = "A BIOS file with this name already exists";
 const VIA_EMULATOR: &str = "Install the firmware from the emulator";
 const CLOSE_RPCS3: &str = "Close RPCS3 before installing firmware";
 const MAX_COPY: u64 = 128 * 1024 * 1024;
-
-fn copy_limit(is_xbox_disk: bool) -> u64 {
-    if is_xbox_disk {
-        // The extra byte detects growth during the file copy.
-        u64::MAX - 1
-    } else {
-        MAX_COPY
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,13 +57,6 @@ enum ImportState {
     AlreadyPresent,
     Copied,
     PendingEmulator,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum FirmwareSourceUse {
-    CopiedAndActive,
-    OriginalInUse,
 }
 
 #[derive(Default, Deserialize)]
@@ -108,8 +94,6 @@ pub struct BiosStatus {
     applies_directory: bool,
     import_state: Option<ImportState>,
     configuration_applied: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source_use: Option<FirmwareSourceUse>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,13 +109,13 @@ enum Firmware {
     DsiFirmware,
     DsiNand,
     Dreamcast,
-    XboxBoot,
-    XboxFlash,
-    XboxDisk,
     Gba,
     MgbaGba,
     MgbaGb,
     MgbaGbc,
+    SegaCdEurope,
+    SegaCdUs,
+    SegaCdJapan,
     Fds,
 }
 
@@ -176,16 +160,12 @@ impl Firmware {
             Self::DsiFirmware => ("Nintendo DSi firmware", &["dsi_firmware.bin"], &[131_072]),
             Self::DsiNand => ("Nintendo DSi NAND", &["dsi_nand.bin"], &[]),
             Self::Dreamcast => ("Dreamcast boot ROM", &["dc_boot.bin", "dc_bios.bin"], &[2_097_152]),
-            Self::XboxBoot => ("MCPX Boot ROM", &["mcpx_1.0.bin"], &[512]),
-            Self::XboxFlash => (
-                "Xbox Flash ROM",
-                &["complex_4627.bin"],
-                &[262_144, 524_288, 1_048_576],
-            ),
-            Self::XboxDisk => ("Xbox HDD (QCOW2)", &["xbox_hdd.qcow2"], &[]),
             Self::Gba | Self::MgbaGba => ("Game Boy Advance BIOS", &["gba_bios.bin"], &[16_384]),
             Self::MgbaGb => ("Game Boy BIOS", &["gb_bios.bin"], &[256]),
             Self::MgbaGbc => ("Game Boy Color BIOS", &["gbc_bios.bin"], &[2304]),
+            Self::SegaCdEurope => ("Sega CD BIOS (Europe)", &["bios_CD_E.bin"], &[131072]),
+            Self::SegaCdUs => ("Sega CD BIOS (North America)", &["bios_CD_U.bin"], &[131072]),
+            Self::SegaCdJapan => ("Sega CD BIOS (Japan)", &["bios_CD_J.bin"], &[131072]),
             Self::Fds => (
                 "Famicom Disk System BIOS",
                 &["disksys.rom", "FdsBios.bin"],
@@ -201,12 +181,15 @@ impl Firmware {
         }
     }
 
-    fn mgba_hash(self) -> Option<&'static str> {
+    fn boot_hash(self) -> Option<&'static str> {
         // Canonical boot ROM digests from Libretro's System.dat.
         match self {
             Self::MgbaGba => Some("300c20df6731a33952ded8c436f7f186d25d3492"),
             Self::MgbaGb => Some("4ed31ec6b0b175bb109c0eb5fd3d193da823339f"),
             Self::MgbaGbc => Some("1293d68bf9643bc4f36954c1e80e38f39864528d"),
+            Self::SegaCdEurope => Some("f891e0ea651e2232af0c5c4cb46a0cae2ee8f356"),
+            Self::SegaCdUs => Some("f4f315adcef9b8feb0364c21ab7f0eaf5457f3ed"),
+            Self::SegaCdJapan => Some("4846f448160059a7da0215a5df12ca160f26dd69"),
             _ => None,
         }
     }
@@ -244,24 +227,13 @@ impl Rule {
             }
             Some(Firmware::Ps2) => matches!(ext.as_str(), "bin" | "rom"),
             Some(Firmware::Ps3) => ext == "pup",
-            Some(Firmware::XboxBoot) => {
-                name.contains("mcpx") && matches!(ext.as_str(), "bin" | "rom")
-            }
-            Some(Firmware::XboxFlash) => {
-                matches!(ext.as_str(), "bin" | "rom")
-                    && (["xbox", "xemu", "complex", "cerbios"]
-                        .iter().any(|prefix| name.starts_with(prefix))
-                        || matches!(name.as_str(), "bios.bin" | "bios.rom" | "flash.bin" | "flash.rom"
-                            | "flashrom.bin" | "flashrom.rom"))
-            }
-            Some(Firmware::XboxDisk) => ext == "qcow2",
             _ => false,
         }
     }
 
     fn validate(&self, path: &Path, trusted_name: bool) -> Validation {
-        let mgba_hash = self.kind.and_then(Firmware::mgba_hash);
-        if mgba_hash.is_none() && !trusted_name && !self.matches_name(path) {
+        let boot_hash = self.kind.and_then(Firmware::boot_hash);
+        if boot_hash.is_none() && !trusted_name && !self.matches_name(path) {
             return Validation::Missing;
         }
         let Ok(file) = File::open(path) else {
@@ -274,8 +246,12 @@ impl Rule {
         if !meta.is_file() || size == 0 || !self.sizes.is_empty() && !self.sizes.contains(&size) {
             return Validation::Missing;
         }
-        if let Some(expected) = mgba_hash {
-            return if mgba_hash_matches(file.take(size + 1), size, expected) {
+        if let Some(expected) = boot_hash {
+            // System.dat identifies US v1.10. The Genesis Plus GX guide also
+            // lists the US v2.00W revision under the same runtime filename.
+            let alternate = (self.kind == Some(Firmware::SegaCdUs))
+                .then_some("5adb6c3af218c60868e6b723ec47e36bbdf5e6f0");
+            return if boot_hash_matches(file.take(size + 1), size, expected, alternate) {
                 Validation::Verified
             } else {
                 Validation::Missing
@@ -284,11 +260,6 @@ impl Rule {
         let verified = match self.kind {
             Some(Firmware::Ps3) => valid_pup(file, size),
             Some(Firmware::Ps2) => valid_ps2(file, size),
-            Some(Firmware::XboxDisk) => return match xbox_disk_is_self_contained(file, size) {
-                Some(true) => Validation::Verified,
-                Some(false) if trusted_name => Validation::Candidate,
-                _ => Validation::Missing,
-            },
             Some(Firmware::Ps1) => return ps1_validation(path, file),
             _ => return Validation::Candidate,
         };
@@ -300,7 +271,7 @@ impl Rule {
     }
 
     fn target_name(&self, source: &Path, exact: bool) -> Option<PathBuf> {
-        if self.kind == Some(Firmware::XboxDisk) || self.kind.and_then(Firmware::mgba_hash).is_some() {
+        if self.kind.and_then(Firmware::boot_hash).is_some() {
             return self
                 .names
                 .first()
@@ -322,103 +293,17 @@ impl Rule {
 }
 
 #[cfg(windows)]
-fn mgba_hash_matches(mut input: impl Read, size: u64, expected: &str) -> bool {
+fn boot_hash_matches(mut input: impl Read, size: u64, expected: &str, alternate: Option<&str>) -> bool {
     use sha1::{Digest, Sha1};
     let mut data = Vec::new();
-    input.read_to_end(&mut data).is_ok()
-        && data.len() as u64 == size
-        && format!("{:x}", Sha1::digest(&data)) == expected
+    if input.read_to_end(&mut data).is_err() || data.len() as u64 != size { return false; }
+    let actual = format!("{:x}", Sha1::digest(&data));
+    actual == expected || alternate == Some(actual.as_str())
 }
 
 #[cfg(not(windows))]
-fn mgba_hash_matches(_input: impl Read, _size: u64, _expected: &str) -> bool {
+fn boot_hash_matches(_input: impl Read, _size: u64, _expected: &str, _alternate: Option<&str>) -> bool {
     false
-}
-
-// Inspect the QCOW2 header and metadata layout without opening referenced files.
-fn xbox_disk_is_self_contained(mut file: impl Read + Seek, length: u64) -> Option<bool> {
-    let mut header = [0; 104];
-    file.read_exact(&mut header).ok()?;
-    if &header[..4] != b"QFI\xfb" { return None; }
-    let field32 = |at| u32::from_be_bytes(header[at..at + 4].try_into().unwrap());
-    let field64 = |at| u64::from_be_bytes(header[at..at + 8].try_into().unwrap());
-    let version = field32(4);
-    let cluster_bits = field32(20);
-    if !matches!(version, 2 | 3) || !(9..=21).contains(&cluster_bits) { return None; }
-    let cluster = 1u64 << cluster_bits;
-    let backing_offset = field64(8);
-    let backing_size = u64::from(field32(16));
-    let crypt = field32(32);
-    if backing_offset > 0 && (backing_size == 0 || backing_size > 1023 || backing_offset.checked_add(backing_size)? > cluster) {
-        return None;
-    }
-    let header_end = if version == 2 { 72 } else { u64::from(field32(100)) };
-    if (version == 3 && (header_end < 104 || header_end % 8 != 0 || field32(96) > 6))
-        || header_end > cluster || length < cluster || crypt > 2 {
-        return None;
-    }
-    let incompatible = if version == 3 { field64(72) } else { 0 };
-    if incompatible & !31 != 0 { return None; }
-    let compression = if header_end > 104 {
-        let mut value = [0];
-        file.read_exact(&mut value).ok()?;
-        value[0]
-    } else {
-        0
-    };
-    if compression > 1 || (compression != 0) != (incompatible & 8 != 0) { return None; }
-    let l2_entry_size = if incompatible & 16 == 0 {
-        8
-    } else if cluster_bits >= 14 {
-        16
-    } else {
-        return None;
-    };
-    let l1_bytes = u64::from(field32(36)) * 8;
-    let refcount_bytes = u64::from(field32(56)) * cluster;
-    if l1_bytes > 32 * 1024 * 1024 || !(1..=8 * 1024 * 1024).contains(&refcount_bytes) {
-        return None;
-    }
-    let virtual_size = field64(24);
-    let coverage = (l1_bytes / 8) * (cluster / l2_entry_size) * cluster;
-    if virtual_size == 0 || coverage < virtual_size { return None; }
-    let l1 = field64(40);
-    let refcounts = field64(48);
-    if [l1, refcounts].iter().any(|offset| *offset < cluster || *offset % cluster != 0) {
-        return None;
-    }
-    let l1_end = l1.checked_add(l1_bytes.div_ceil(cluster) * cluster)?;
-    let refcounts_end = refcounts.checked_add(refcount_bytes)?;
-    if l1.checked_add(l1_bytes)? > length || refcounts_end > length || (l1 < refcounts_end && refcounts < l1_end) {
-        return None;
-    }
-    let snapshots = u64::from(field32(60));
-    if snapshots != 0 {
-        let offset = field64(64);
-        let minimum_end = offset.checked_add(snapshots * 40)?;
-        if snapshots > 65536 || offset < cluster || offset % cluster != 0
-            || minimum_end > length || (offset < l1_end && l1 < minimum_end)
-            || (offset < refcounts_end && refcounts < minimum_end) {
-            return None;
-        }
-    }
-    let mut independent = backing_offset == 0 && crypt == 0 && incompatible & !16 == 0
-        && (version == 2 || field64(88) & 2 == 0);
-    let extension_end = if backing_offset == 0 { cluster } else { backing_offset };
-    let mut extensions = vec![0; extension_end.checked_sub(header_end)? as usize];
-    file.seek(SeekFrom::Start(header_end)).ok()?;
-    file.read_exact(&mut extensions).ok()?;
-    let mut cursor = 0;
-    while let Some(extension) = extensions.get(cursor..cursor + 8) {
-        let kind = u32::from_be_bytes(extension[..4].try_into().unwrap());
-        let size = u32::from_be_bytes(extension[4..].try_into().unwrap());
-        if kind == 0 { return (size == 0).then_some(independent); }
-        if matches!(kind, 0xe279_2aca | 0x0537_be77 | 0x4441_5441) { independent = false; }
-        let padded = u64::from(size).div_ceil(8) * 8;
-        if padded > (extensions.len() - cursor - 8) as u64 { return None; }
-        cursor += 8 + padded as usize;
-    }
-    (cursor == extensions.len()).then_some(independent)
 }
 
 fn valid_pup(mut file: File, size: u64) -> bool {
@@ -690,6 +575,27 @@ fn retroarch_firmware_folder(
     }
 }
 
+pub(crate) fn scummvm_system(target: &crate::emulators::BiosTarget) -> Option<PathBuf> {
+    if target.preset != "retroarch" || target.platform.as_deref() != Some("scummvm") { return None; }
+    scummvm_in(target, &crate::emulator_portable::directory().join("retroarch"))
+}
+
+fn scummvm_in(target: &crate::emulators::BiosTarget, root: &Path) -> Option<PathBuf> {
+    use crate::emulators::rom_discovery::plain_path;
+    let [flag, core, rom] = target.arguments.as_slice() else { return None; };
+    if flag != "-L" || rom != "{rom}" { return None; }
+    let exe = root.join("retroarch.exe");
+    let expected = root.join("cores/scummvm_libretro.dll");
+    if Path::new(&target.executable) != exe.as_path() || root.join(core) != expected
+        || target.core.as_deref().map(Path::new) != Some(expected.as_path())
+        || !root.ancestors().all(plain_path) || !plain_path(&root.join("cores"))
+        || ![exe, expected, root.join(".aster-package"), root.join("retroarch.cfg")].iter()
+            .all(|path| plain_path(path) && path.is_file()) { return None; }
+    if target.bios_folder.as_deref().is_some_and(|p| Path::new(p) != root.join("system").as_path()) { return None; }
+    let (system, _) = retroarch_firmware_folder(&target.executable, None, &BiosContext::default())?;
+    (system == root.join("system")).then_some(system)
+}
+
 fn core_rules(executable: &str, context: &BiosContext) -> Option<Vec<Rule>> {
     use Firmware::*;
     let parent = executable_parent(executable)?;
@@ -708,6 +614,10 @@ fn core_rules(executable: &str, context: &BiosContext) -> Option<Vec<Rule>> {
     {
         return None;
     }
+    let genesis = stem == "genesis_plus_gx_libretro";
+    if genesis && context.platform.as_deref() == Some("sega-cd") {
+        return Some([SegaCdEurope, SegaCdUs, SegaCdJapan].into_iter().map(|kind| kind.rule(Need::Conditional)).collect());
+    }
     let info_dir = std::env::var_os("LIBRETRO_DIRECTORY").map(|path| parent.join(path))
         .filter(|path| local_syntax(path))
         .or_else(|| options.get("libretro_info_path").and_then(|value| retroarch_path(&parent, value)))
@@ -724,6 +634,10 @@ fn core_rules(executable: &str, context: &BiosContext) -> Option<Vec<Rule>> {
         for index in 0..count {
             let name = info.get(&format!("firmware{index}_path"))?;
             safe_relative(name)?;
+            if genesis && matches!(context.platform.as_deref(), Some("master-system" | "mega-drive"))
+                && ["bios_CD_E.bin", "bios_CD_U.bin", "bios_CD_J.bin"].iter().any(|file| file.eq_ignore_ascii_case(name)) {
+                continue;
+            }
             let fds_file = matches!(stem.as_str(), "fceumm_libretro" | "mesen_libretro") &&
                 Path::new(name).file_name().and_then(|part| part.to_str()).is_some_and(|part| part.eq_ignore_ascii_case("disksys.rom"));
             if fds_file && context.platform.as_deref() == Some("nes") { continue; }
@@ -798,14 +712,6 @@ fn rules(preset: &str, executable: &str, context: &BiosContext, melon: Option<&M
         "pcsx2" => (Required, vec![Ps2.rule(Required)]),
         "duckstation" => (Required, vec![Ps1.rule(Required)]),
         "rpcs3" => (Required, vec![Ps3.rule(Required)]),
-        "xemu" => (
-            Required,
-            vec![
-                XboxBoot.rule(Required),
-                XboxFlash.rule(Required),
-                XboxDisk.rule(Required),
-            ],
-        ),
         "melonds" if melon.is_some_and(|profile| profile.dsi) => {
             let external = melon.is_some_and(|profile| profile.enabled);
             let mut required = vec![
@@ -847,6 +753,7 @@ fn rules(preset: &str, executable: &str, context: &BiosContext, melon: Option<&M
         "mesen" => (Conditional, vec![Fds.rule(Conditional)]),
         "retroarch" => match core_rules(executable, context) {
             Some(rules) if rules.iter().any(|rule| rule.need == Required) => (Required, rules),
+            Some(rules) if rules.iter().any(|rule| rule.need == Conditional) => (Conditional, rules),
             Some(rules) if rules.is_empty() => (Need::None, rules),
             Some(rules) => (Optional, rules),
             None => (Conditional, Vec::new()),
@@ -913,7 +820,7 @@ fn mgba_data_directory(
 }
 
 #[cfg(windows)]
-fn windows_known_directory(folder: &windows_sys::core::GUID) -> Option<PathBuf> {
+pub(crate) fn windows_known_directory(folder: &windows_sys::core::GUID) -> Option<PathBuf> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr};
     use windows_sys::Win32::{
         System::Com::CoTaskMemFree,
@@ -1153,10 +1060,6 @@ fn default_folder(preset: &str, executable: &str) -> Option<(PathBuf, FolderKind
         "duckstation" => {
             return DuckStationFirmwareConfig::read(executable).ok()??.bios_directory().ok()?;
         }
-        "xemu" => {
-            subfolder = "bios";
-            parent
-        }
         "melonds" => {
             subfolder = "bios";
             melon_config_path(executable)?.0.parent()?.to_path_buf()
@@ -1170,7 +1073,9 @@ fn default_folder(preset: &str, executable: &str) -> Option<(PathBuf, FolderKind
             if parent.join("settings.json").is_file() {
                 parent
             } else {
-                in_documents("Documents/Mesen2")?
+                // Mesen 2.2 (MesenCE) has its own folder and reads the older one only while its own has no settings.
+                in_documents("Documents/MesenCE").filter(|folder| folder.join("settings.json").is_file())
+                    .or_else(|| in_documents("Documents/Mesen2"))?
             }
         }
         _ => return None,
@@ -1178,102 +1083,10 @@ fn default_folder(preset: &str, executable: &str) -> Option<(PathBuf, FolderKind
     folder_candidate(root.join(subfolder)).map(|directory| (directory, FolderKind::Default))
 }
 
-#[derive(PartialEq, Eq)]
-struct XemuSettingsPath {
-    root: PathBuf,
-    file: PathBuf,
-}
-
-fn xemu_settings_path(
-    directory: &Path,
-    arguments: &[String],
-    appdata: impl FnOnce() -> Option<PathBuf>,
-) -> Option<XemuSettingsPath> {
-    let mut remaining = arguments.iter();
-    let mut requested = None;
-    let mut dvd = false;
-    while let Some(argument) = remaining.next() {
-        match argument.as_str() {
-            "-config_path" if requested.is_none() => {
-                requested = Some(remaining.next().filter(|path| !path.is_empty() && !path.starts_with('-'))?);
-            }
-            "-dvd_path" if !dvd => {
-                remaining.next().filter(|path| !path.is_empty() && !path.starts_with('-'))?;
-                dvd = true;
-            }
-            "-full-screen" | "--full-screen" | "-snapshot" | "--snapshot" => {}
-            // Other QEMU options can replace the firmware or disk chosen in this file.
-            _ => return None,
-        }
-    }
-    if let Some(requested) = requested {
-        if requested.contains(['{', '}']) { return None; }
-        let file = directory.join(requested);
-        let root = local(file.parent()?.to_str()?).filter(|path| path.is_dir())?;
-        let file = root.join(file.file_name()?);
-        return Some(XemuSettingsPath { root, file });
-    }
-    let portable = directory.join("xemu.toml");
-    if portable.is_file() && File::open(&portable).is_ok() {
-        return Some(XemuSettingsPath { root: directory.to_owned(), file: portable });
-    }
-    let root = local(appdata()?.to_str()?).filter(|path| path.is_dir())?;
-    let file = root.join("xemu/xemu/xemu.toml");
-    Some(XemuSettingsPath { root, file })
-}
-
-struct XemuFirmwareConfig {
-    target: XemuSettingsPath,
-    text: Option<String>,
-    files: BTreeMap<&'static str, PathBuf>,
-}
-
-impl XemuFirmwareConfig {
-    fn uses_supplied_file(&self, source: &Path) -> bool {
-        self.files.values().any(|file| file.starts_with(source))
-    }
-}
-
-fn xemu_firmware_config(executable: &str, arguments: &[String]) -> Option<XemuFirmwareConfig> {
-    let directory = executable_parent(executable)?;
-    if !Path::new(executable).file_name()?.eq_ignore_ascii_case("xemu.exe") { return None; }
-    let target = xemu_settings_path(&directory, arguments, roaming_appdata)?;
-    let text = read_firmware_config(&target.file, XEMU_CONFIG).ok()?;
-    let document = text.as_deref().unwrap_or("").parse::<toml_edit::DocumentMut>().ok()?;
-    let mut files = BTreeMap::new();
-    if let Some(sys) = document.get("sys") {
-        if let Some(settings) = sys.as_table_like()?.get("files") {
-            let settings = settings.as_table_like()?;
-            for (key, label) in [("bootrom_path", "MCPX Boot ROM"), ("flashrom_path", "Xbox Flash ROM"),
-                ("hdd_path", "Xbox HDD (QCOW2)")] {
-                if let Some(value) = settings.get(key) {
-                    let value = value.as_str()?;
-                    if value.is_empty() { continue; }
-                    let path = directory.join(value);
-                    if let Some(path) = local(path.to_str()?).filter(|path| path.is_file()) {
-                        files.insert(label, path);
-                    }
-                }
-            }
-        }
-    }
-    Some(XemuFirmwareConfig { target, text, files })
-}
-
 pub(crate) fn log_launch_firmware(
-    id: &str, preset: &str, executable: &str, args: &[String], platform: Option<&str>, managed: bool,
+    id: &str, preset: &str, executable: &str, _args: &[String], platform: Option<&str>, managed: bool,
 ) {
-    if preset == "xemu" {
-        if let Some(config) = xemu_firmware_config(executable, args) {
-            for label in ["MCPX Boot ROM", "Xbox Flash ROM", "Xbox HDD (QCOW2)"] {
-                let found = config.files.contains_key(label);
-                crate::log::emulation(if found { "INFO" } else { "WARN" }, "firmware", id,
-                    format_args!("xemu {label}: {}", if found { "found" } else { "missing" }));
-            }
-        } else {
-            crate::log::emulation("WARN", "firmware", id, format_args!("xemu native firmware settings could not be verified"));
-        }
-    } else if matches!(preset, "melonds" | "flycast" | "mgba") || !managed && matches!(preset, "pcsx2" | "duckstation") {
+    if matches!(preset, "melonds" | "flycast" | "mgba") || !managed && matches!(preset, "pcsx2" | "duckstation") {
         let context = BiosContext { platform: platform.map(str::to_owned), ..Default::default() };
         match inspect(preset, executable, None, &context) {
             Ok(status) => for entry in status.requirements {
@@ -1282,42 +1095,6 @@ pub(crate) fn log_launch_firmware(
             },
             Err(_) => crate::log::emulation("WARN", "firmware", id, format_args!("{preset} BIOS settings could not be verified")),
         }
-    }
-}
-
-pub(crate) fn prepare_xemu_first_start(
-    directory: &Path,
-    document: &mut toml_edit::DocumentMut,
-) -> Result<bool, &'static str> {
-    if document.get("general").and_then(toml_edit::Item::as_table_like)
-        .and_then(|table| table.get("show_welcome")).is_some()
-    {
-        return Ok(false);
-    }
-    let Some(files) = document.get("sys").and_then(toml_edit::Item::as_table_like)
-        .and_then(|sys| sys.get("files")).and_then(toml_edit::Item::as_table_like)
-    else { return Ok(false); };
-    for (key, kind) in [("bootrom_path", Firmware::XboxBoot),
-        ("flashrom_path", Firmware::XboxFlash), ("hdd_path", Firmware::XboxDisk)]
-    {
-        let path = files.get(key).and_then(toml_edit::Item::as_str)
-            .filter(|value| !value.is_empty())
-            .and_then(|value| local(directory.join(value).to_str()?));
-        let minimum = if kind == Firmware::XboxDisk { Validation::Verified } else { Validation::Candidate };
-        if !path.is_some_and(|path| kind.rule(Need::Required).validate(&path, true) >= minimum) {
-            return Ok(false);
-        }
-    }
-    table_at(document.as_table_mut(), "general")?.insert("show_welcome", toml_edit::value(false));
-    Ok(true)
-}
-
-fn xemu_key(kind: Option<Firmware>) -> Option<&'static str> {
-    match kind? {
-        Firmware::XboxBoot => Some("bootrom_path"),
-        Firmware::XboxFlash => Some("flashrom_path"),
-        Firmware::XboxDisk => Some("hdd_path"),
-        _ => None,
     }
 }
 
@@ -1530,11 +1307,11 @@ impl MelonConfig {
                     .text
                     .parse::<toml_edit::DocumentMut>()
                     .map_err(|_| MELONDS_CONFIG)?;
-                let ds = table_at(document.as_table_mut(), "DS").map_err(|_| MELONDS_CONFIG)?;
+                let ds = table_at(document.as_table_mut(), "DS").ok_or(MELONDS_CONFIG)?;
                 for (&key, path) in paths {
                     ds.insert(key, toml_edit::value(path_text(path)?));
                 }
-                table_at(document.as_table_mut(), "Emu").map_err(|_| MELONDS_CONFIG)?
+                table_at(document.as_table_mut(), "Emu").ok_or(MELONDS_CONFIG)?
                     .insert("ExternalBIOSEnable", toml_edit::value(true));
                 Ok(document.to_string())
             }
@@ -1961,13 +1738,8 @@ fn inspect(
         .and_then(local)
         .filter(|path| path.is_dir());
     let source_files = source.as_deref().map(candidates).unwrap_or_default();
-    let xemu = (preset == "xemu").then(|| {
-        xemu_firmware_config(executable, context.arguments.as_deref().unwrap_or_default())
-    }).flatten();
-    let xemu_unresolved = preset == "xemu" && xemu.is_none() && executable_parent(executable).is_some();
     let retroarch_unresolved = exact_names && chosen.is_none() && executable_parent(executable).is_some();
-    let configured = xemu.map(|profile| profile.files)
-        .or_else(|| melon.map(|profile| profile.files))
+    let configured = melon.map(|profile| profile.files)
         .unwrap_or_else(|| configured_files(preset, executable));
     let pcsx2_managed = pcsx2.is_some() && crate::emulators::pcsx2_video::managed(Path::new(executable)).is_some();
     let requirements: Vec<_> = rules
@@ -1989,7 +1761,7 @@ fn inspect(
                     None if executable_parent(executable).is_some() => Validation::Unresolved,
                     _ => Validation::Missing,
                 }
-            } else if xemu_unresolved || retroarch_unresolved || melon_unresolved {
+            } else if retroarch_unresolved || melon_unresolved {
                 Validation::Unresolved
             } else if let Some((_, profile)) = &pcsx2 {
                 found_in.map_or(Validation::Missing, |dir| pcsx2_bios_validation(profile, dir, rule))
@@ -2016,7 +1788,7 @@ fn inspect(
                         .max()
                         .unwrap_or(Validation::Missing)
                 };
-                if matches!(preset, "xemu" | "melonds") {
+                if preset == "melonds" {
                     if direct == Validation::Missing && placed > Validation::Missing {
                         Validation::Candidate
                     } else {
@@ -2032,7 +1804,7 @@ fn inspect(
                     .any(|file| matching_file(rule, file, exact_names));
             BiosRequirement {
                 label: rule.label.clone(),
-                found: if matches!(preset, "xemu" | "melonds") {
+                found: if preset == "melonds" {
                     direct > Validation::Missing
                 } else {
                     validation > Validation::Missing
@@ -2046,7 +1818,7 @@ fn inspect(
             }
         })
         .collect();
-    let can_import = if xemu_unresolved || retroarch_unresolved {
+    let can_import = if retroarch_unresolved {
         false
     } else if melon_requires_native {
         false
@@ -2069,11 +1841,10 @@ fn inspect(
         need,
         requirements,
         can_import,
-        firmware_via_emulator: matches!(preset, "rpcs3" | "xemu" | "melonds"),
+        firmware_via_emulator: matches!(preset, "rpcs3" | "melonds"),
         applies_directory: exact_names,
         import_state: None,
         configuration_applied: false,
-        source_use: None,
     })
 }
 
@@ -2158,21 +1929,18 @@ pub(crate) fn publish_file(from: &Path, to: &Path, replace: bool) -> io::Result<
 
 static COPY_ID: AtomicU64 = AtomicU64::new(0);
 
-fn copy_new(source: &Path, target: &Path, is_xbox_disk: bool) -> Result<ImportState, &'static str> {
+fn copy_new(source: &Path, target: &Path) -> Result<ImportState, Failure> {
     let directory = target.parent().ok_or(COPY_ERROR)?;
-    let limit = copy_limit(is_xbox_disk);
+    let limit = MAX_COPY;
     if let Some(matches) = copied_file_matches(source, target, limit)? {
         if matches {
             return Ok(ImportState::AlreadyPresent);
         }
-        return Err(COLLISION);
+        return Err(COLLISION.into());
     }
     let length = source.metadata().map_err(|_| READ_ERROR)?.len();
     if length == 0 || length > limit {
-        return Err(MISMATCH);
-    }
-    if is_xbox_disk && crate::store_game_operations::free_bytes(directory).is_some_and(|free| free < length) {
-        return Err(COPY_ERROR);
+        return Err(NOT_THIS_EMULATOR);
     }
     let id = COPY_ID.fetch_add(1, Ordering::Relaxed);
     let temp = directory.join(format!(".aster-bios-{}-{id}.tmp", std::process::id()));
@@ -2185,10 +1953,9 @@ fn copy_new(source: &Path, target: &Path, is_xbox_disk: bool) -> Result<ImportSt
         File::open(source).and_then(|file| io::copy(&mut file.take(length + 1), &mut output));
     let synced = output.sync_all();
     drop(output);
-    let result = if copied.ok() != Some(length)
+    let result: Result<ImportState, &'static str> = if copied.ok() != Some(length)
         || synced.is_err()
         || !identical(source, &temp, limit).unwrap_or(false)
-        || (is_xbox_disk && File::open(&temp).ok().and_then(|file| xbox_disk_is_self_contained(file, length)) != Some(true))
     {
         Err(COPY_ERROR)
     } else {
@@ -2203,7 +1970,7 @@ fn copy_new(source: &Path, target: &Path, is_xbox_disk: bool) -> Result<ImportSt
         }
     };
     let _ = fs::remove_file(temp);
-    result
+    result.map_err(Failure::from)
 }
 
 fn ensure_directory(root: &Path, destination: &Path) -> Result<PathBuf, &'static str> {
@@ -2228,8 +1995,6 @@ fn ensure_directory(root: &Path, destination: &Path) -> Result<PathBuf, &'static
     Ok(current)
 }
 
-const XEMU_CONFIG: &str = "Could not update the xemu firmware configuration";
-
 pub(crate) fn read_firmware_config(
     path: &Path,
     error_message: &'static str,
@@ -2253,55 +2018,11 @@ pub(crate) fn read_firmware_config(
 pub(crate) fn table_at<'a>(
     table: &'a mut dyn toml_edit::TableLike,
     key: &str,
-) -> Result<&'a mut dyn toml_edit::TableLike, &'static str> {
+) -> Option<&'a mut dyn toml_edit::TableLike> {
     table
         .entry(key)
         .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
         .as_table_like_mut()
-        .ok_or(XEMU_CONFIG)
-}
-
-fn xemu_config_patch(
-    original: Option<&str>,
-    paths: &BTreeMap<&str, PathBuf>,
-) -> Result<String, &'static str> {
-    let mut document = original
-        .unwrap_or("")
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|_| XEMU_CONFIG)?;
-    let files = table_at(table_at(document.as_table_mut(), "sys")?, "files")?;
-    for (&key, path) in paths {
-        let path = path.to_str().ok_or(XEMU_CONFIG)?;
-        files.insert(key, toml_edit::value(path));
-    }
-    Ok(document.to_string())
-}
-
-fn update_xemu_config(
-    executable: &str,
-    arguments: &[String],
-    profile: &XemuFirmwareConfig,
-    next: &str,
-) -> Result<bool, &'static str> {
-    if emulator_running("xemu.exe") {
-        return Err("Close xemu before configuring firmware");
-    }
-    let executable_directory = executable_parent(executable).ok_or(XEMU_CONFIG)?;
-    if xemu_settings_path(&executable_directory, arguments, roaming_appdata).as_ref() != Some(&profile.target) {
-        return Err(XEMU_CONFIG);
-    }
-    let config = &profile.target.file;
-    let parent = config.parent().ok_or(XEMU_CONFIG)?;
-    let parent = ensure_directory(&profile.target.root, parent).map_err(|_| XEMU_CONFIG)?;
-    let target = parent.join(config.file_name().ok_or(XEMU_CONFIG)?);
-    let original = profile.text.as_deref();
-    if fs::symlink_metadata(&target).is_ok() && !crate::emulators::rom_discovery::plain_path(&target) {
-        return Err(XEMU_CONFIG);
-    }
-    if read_firmware_config(&target, XEMU_CONFIG)?.as_deref() != original {
-        return Err(XEMU_CONFIG);
-    }
-    store_firmware_config(&target, original, next, XEMU_CONFIG)
 }
 
 pub(crate) fn store_firmware_config(
@@ -2323,7 +2044,7 @@ pub(crate) fn store_firmware_config(
             if original == Some("") {
                 File::create_new(&backup).and_then(|file| file.sync_all()).map_err(|_| error)?;
             } else {
-                copy_new(target, &backup, false).map_err(|_| error)?;
+                copy_new(target, &backup).map_err(|_| error)?;
             }
         }
         if !backup.is_file() {
@@ -2382,7 +2103,7 @@ fn emulator_running(name: &str) -> bool {
 
 pub(crate) static BIOS_IMPORT: Mutex<()> = Mutex::new(());
 
-fn install_rpcs3(executable: &str, source: &Path, status: &mut BiosStatus) -> Result<(), String> {
+fn install_rpcs3(executable: &str, source: &Path, status: &mut BiosStatus) -> Result<(), Failure> {
     let exe = local(executable)
         .filter(|path| {
             path.is_file()
@@ -2400,7 +2121,7 @@ fn install_rpcs3(executable: &str, source: &Path, status: &mut BiosStatus) -> Re
     let mut packages = files
         .iter()
         .filter(|file| matching_file(&rule, file, false));
-    let file = packages.next().ok_or(MISMATCH)?;
+    let file = packages.next().ok_or(NOT_THIS_EMULATOR)?;
     if packages.next().is_some() {
         return Err("Choose one PlayStation 3 firmware file".into());
     }
@@ -2480,6 +2201,13 @@ impl BiosSelection {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ImportFiles<'a> {
+    Manual,
+    Inbox,
+    Regional(&'a [PathBuf]),
+}
+
 fn import_file(
     preset: &str,
     executable: &str,
@@ -2487,7 +2215,7 @@ fn import_file(
     file: &str,
     context: &BiosContext,
 ) -> Result<BiosStatus, String> {
-    import_candidates(preset, executable, folder, file, context, None)
+    import_candidates(preset, executable, folder, file, context, ImportFiles::Manual).map_err(String::from)
 }
 
 fn import_candidates(
@@ -2496,8 +2224,8 @@ fn import_candidates(
     folder: Option<&str>,
     file: &str,
     context: &BiosContext,
-    regional_files: Option<&[PathBuf]>,
-) -> Result<BiosStatus, String> {
+    supplied: ImportFiles<'_>,
+) -> Result<BiosStatus, Failure> {
     let _guard = BIOS_IMPORT.lock().map_err(|_| COPY_ERROR)?;
     let pcsx2_guard = if preset == "pcsx2" {
         crate::emulators::pcsx2_video::prepare_setup(Path::new(executable))?
@@ -2536,36 +2264,42 @@ fn import_candidates(
     let exact_names = preset == "retroarch";
     let source_is_folder = source.is_dir();
     let enumerated;
-    let files = match regional_files {
-        Some(files) => files,
-        None => {
+    let regional = matches!(supplied, ImportFiles::Regional(_));
+    let files = match supplied {
+        ImportFiles::Regional(files) => files,
+        ImportFiles::Inbox | ImportFiles::Manual => {
             enumerated = if source_is_folder { candidates(&source) } else { vec![source.clone()] };
             &enumerated
         }
     };
     let mut plan: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut ambiguous = HashSet::new();
-    let mut xemu_files = BTreeMap::new();
-    let arguments = context.arguments.as_deref().unwrap_or_default();
-    let xemu = (preset == "xemu").then(|| {
-        xemu_firmware_config(executable, arguments).ok_or(XEMU_CONFIG)
-    }).transpose()?;
     let other_configured = configured_files(preset, executable);
-    let configured = xemu.as_ref().map(|profile| &profile.files)
-        .or_else(|| melon.as_ref().map(|profile| &profile.files))
+    let configured = melon.as_ref().map(|profile| &profile.files)
         .unwrap_or(&other_configured);
     let mut already_configured = false;
+    let mut recognition_budget = 256_u64 << 20;
     for file in files {
         let length = file
             .metadata()
             .map(|metadata| metadata.len())
             .unwrap_or_default();
-        for rule in rules
-            .iter()
-            .filter(|rule| rule.can_copy() && matching_file(rule, file, exact_names))
+        // The inbox has already staged matching aliases. Manual imports use the
+        // same fingerprints without copying anything until preflight succeeds.
+        let alias = if matches!(supplied, ImportFiles::Manual)
+            && !rules.iter().any(|rule| rule.can_copy() && rule.matches_name(file)
+                && (!exact_names || rule.target_name(file, true).is_some()))
         {
-            let xemu_key = (preset == "xemu").then(|| xemu_key(rule.kind)).flatten();
-            if (xemu_key.is_some() || preset == "mgba")
+            crate::retrobios::local_name(file, length, &mut recognition_budget).map(Path::new)
+        } else { None };
+        for rule in rules.iter().filter(|rule| rule.can_copy()) {
+            let name_source = match alias {
+                Some(name) if rule.matches_name(name) && (!exact_names || rule.target_name(name, true).is_some())
+                    && rule.validate(file, true) > Validation::Missing => name,
+                _ if matching_file(rule, file, exact_names) => file.as_path(),
+                _ => continue,
+            };
+            if preset == "mgba"
                 && configured
                     .get(rule.label.as_str())
                     .is_some_and(|present| rule.validate(present, true) > Validation::Missing)
@@ -2573,31 +2307,15 @@ fn import_candidates(
                 already_configured = true;
                 continue;
             }
-            let limit = copy_limit(xemu_key == Some("hdd_path"));
-            if length > limit {
+            if length > MAX_COPY {
                 continue;
             }
-            let name = rule.target_name(file, exact_names).ok_or(MISMATCH)?;
+            let name = rule.target_name(name_source, exact_names).ok_or(NOT_THIS_EMULATOR)?;
             let target = destination.join(name);
             if ambiguous.contains(&target) { continue; }
-            if let Some(key) = xemu_key {
-                if let Some(previous) = xemu_files.get(key).filter(|path| *path != &target) {
-                    // RetroBIOS also names the same flash ROM Complex_4627v1.03.bin.
-                    // Keep the canonical filename if both files contain the same ROM.
-                    let supplied = plan.get(previous).ok_or(COPY_ERROR)?;
-                    if !identical(supplied, file, limit).map_err(|_| READ_ERROR)? {
-                        return Err("Choose one BIOS file for each requirement".into());
-                    }
-                    if rule.target_name(file, true).is_none() || rule.target_name(supplied, true).is_some() {
-                        continue;
-                    }
-                    plan.remove(previous);
-                }
-                xemu_files.insert(key, target.clone());
-            }
             if let Some(previous) = plan.get(&target) {
-                if !identical(previous, file, limit).map_err(|_| READ_ERROR)? {
-                    if regional_files.is_none() { return Err(COLLISION.into()); }
+                if !identical(previous, file, MAX_COPY).map_err(|_| READ_ERROR)? {
+                    if !regional { return Err(COLLISION.into()); }
                     plan.remove(&target);
                     ambiguous.insert(target);
                 }
@@ -2606,30 +2324,17 @@ fn import_candidates(
             }
         }
     }
-    if regional_files.is_some() {
+    if regional {
         // A conflicting filename must not prevent distinct, compatible BIOSes from being copied.
-        plan.retain(|target, file| !matches!(copied_file_matches(file, target, copy_limit(false)), Ok(Some(false))));
+        plan.retain(|target, file| !matches!(copied_file_matches(file, target, MAX_COPY), Ok(Some(false))));
     }
     if plan.is_empty() {
         if already_configured {
             status.import_state = Some(ImportState::AlreadyPresent);
-            if xemu.as_ref().is_some_and(|profile| profile.uses_supplied_file(&source)) {
-                status.source_use = Some(FirmwareSourceUse::OriginalInUse);
-            }
             return Ok(status);
         }
-        return Err(MISMATCH.into());
+        return Err(NOT_THIS_EMULATOR);
     }
-    let xemu_patch = if !xemu_files.is_empty() {
-        if emulator_running("xemu.exe") {
-            return Err("Close xemu before configuring firmware".into());
-        }
-        let profile = xemu.as_ref().ok_or(XEMU_CONFIG)?;
-        Some(xemu_config_patch(profile.text.as_deref(), &xemu_files)?)
-    } else {
-        None
-    };
-
     let melon_patch = if let Some(config) = melon.as_ref() {
         let next = prepare_melon_binding(config, &destination, &plan)?;
         if next.is_some() && emulator_running("melonDS.exe") {
@@ -2640,7 +2345,7 @@ fn import_candidates(
         None
     };
 
-    let selection = if pcsx2_guard.is_some() && (plan.len() == 1 || regional_files.is_some()) {
+    let selection = if pcsx2_guard.is_some() && (plan.len() == 1 || regional) {
         let (target, supplied) = plan.iter().next().ok_or(PCSX2_FIRMWARE_CONFIG)?;
         let parent = executable_parent(executable).ok_or(PCSX2_FIRMWARE_CONFIG)?;
         let root = pcsx2_data_directory(&parent);
@@ -2665,9 +2370,8 @@ fn import_candidates(
     };
 
     // Preflight the whole folder before writing. The copy also defends against races.
-    let xbox_disk = xemu_files.get("hdd_path");
     for (target, file) in &plan {
-        if copied_file_matches(file, target, copy_limit(xbox_disk == Some(target)))? == Some(false) {
+        if copied_file_matches(file, target, MAX_COPY)? == Some(false) {
             return Err(COLLISION.into());
         }
     }
@@ -2675,7 +2379,7 @@ fn import_candidates(
     for (target, file) in plan {
         let directory = target.parent().ok_or(COPY_ERROR)?;
         let resolved = ensure_directory(&destination, directory)?;
-        if copy_new(&file, &resolved.join(target.file_name().ok_or(COPY_ERROR)?), xbox_disk == Some(&target))?
+        if copy_new(&file, &resolved.join(target.file_name().ok_or(COPY_ERROR)?))?
             == ImportState::Copied
         {
             result = ImportState::Copied;
@@ -2689,26 +2393,12 @@ fn import_candidates(
             return Err(MELONDS_CONFIG.into());
         }
         store_firmware_config(&config.path, Some(&config.text), &next, MELONDS_CONFIG)?
-    } else if let (Some(profile), Some(next)) = (xemu, xemu_patch) {
-        update_xemu_config(executable, arguments, &profile, &next)?
     } else {
         false
     };
     status = inspect(preset, executable, folder, context)?;
     status.configuration_applied = configuration_applied;
     status.import_state = Some(result);
-    if preset == "xemu" {
-        if let Some(active) = xemu_firmware_config(executable, arguments) {
-            if active.uses_supplied_file(&source) {
-                status.source_use = Some(FirmwareSourceUse::OriginalInUse);
-            } else if configuration_applied && !source_is_folder && xemu_files.len() == 1 {
-                let target = xemu_files.values().next().and_then(|path| local(path.to_str()?));
-                if target.is_some_and(|target| active.files.values().any(|path| *path == target)) {
-                    status.source_use = Some(FirmwareSourceUse::CopiedAndActive);
-                }
-            }
-        }
-    }
     Ok(status)
 }
 
@@ -2740,40 +2430,43 @@ pub(crate) fn require_managed_playstation_bios(preset: &str, executable: &Path) 
 /// Request 128: every folder of the BIOS folder (and every archive unpacked from it) is offered to one
 /// emulator in turn; files that are not this emulator's are simply not taken.
 pub(crate) fn import_from_folders(preset: &str, executable: &str, bios_folder: Option<&str>, arguments: &[String],
-    inbox: &Path, sources: &[PathBuf], files: &[PathBuf],
+    platform: Option<&str>, core: Option<&str>, inbox: &Path, sources: &[PathBuf], files: &[PathBuf],
 ) -> Option<InboxOutcome> {
-    let context = BiosContext { arguments: Some(arguments.to_vec()), ..Default::default() };
+    let context = BiosContext { arguments: Some(arguments.to_vec()), platform: platform.map(str::to_owned),
+        core: core.map(str::to_owned), ..Default::default() };
     let mut outcome = InboxOutcome { copied: false, pending_emulator: false, missing: Vec::new(), found: Vec::new(), required_missing: false };
     let first = inspect(preset, executable, bios_folder, &context).ok()?;
     if first.requirements.is_empty() || !first.can_import { return None; }
-    if matches!(preset, "duckstation" | "pcsx2") {
+    let sega_cd = preset == "retroarch" && platform == Some("sega-cd") && first.need == Need::Conditional;
+    if matches!(preset, "duckstation" | "pcsx2") || sega_cd {
         // One valid regional BIOS is enough to start the emulator. Keep importing the other
         // regions as they become available, including aliases staged in separate directories.
         if !files.is_empty() {
-            match import_candidates(preset, executable, bios_folder, inbox.to_str()?, &context, Some(files)) {
+            match import_candidates(preset, executable, bios_folder, inbox.to_str()?, &context, ImportFiles::Regional(files)) {
                 Ok(status) => {
                     outcome.copied = status.import_state == Some(ImportState::Copied);
                     outcome.pending_emulator = status.import_state == Some(ImportState::PendingEmulator);
                 }
-                Err(error) if error == MISMATCH => {}
+                Err(error) if error.is(Code::BiosMismatch) => {}
                 Err(error) => crate::log::info(&format!("bios folder: {preset} did not complete the regional BIOS import ({error})")),
             }
         }
     } else if first.requirements.iter().any(|requirement| !requirement.found) {
         for source in sources {
             let Some(text) = source.to_str() else { continue };
-            match import_file(preset, executable, bios_folder, text, &context) {
+            match import_candidates(preset, executable, bios_folder, text, &context, ImportFiles::Inbox) {
                 Ok(status) => {
                     outcome.copied |= status.import_state == Some(ImportState::Copied);
                     outcome.pending_emulator |= status.import_state == Some(ImportState::PendingEmulator);
                     if status.requirements.iter().all(|requirement| requirement.found) || outcome.pending_emulator { break; }
                 }
-                Err(error) if error == MISMATCH => {}
+                Err(error) if error.is(Code::BiosMismatch) => {}
                 Err(error) => crate::log::info(&format!("bios folder: {preset} did not take {} ({error})", source.display())),
             }
         }
     }
     let last = inspect(preset, executable, bios_folder, &context).ok()?;
+    if sega_cd { outcome.required_missing = !last.requirements.iter().any(|entry| entry.found); }
     for requirement in last.requirements {
         // The file names the player would look for, not Aster's label for them.
         let names = if requirement.filenames.is_empty() { requirement.label } else { requirement.filenames.join(", ") };
@@ -2788,7 +2481,6 @@ pub(crate) fn import_from_folders(preset: &str, executable: &str, bios_folder: O
 
 #[tauri::command]
 pub async fn import_emulator_bios(
-    app: tauri::AppHandle,
     preset: String,
     executable: String,
     folder: Option<String>,
@@ -2796,32 +2488,13 @@ pub async fn import_emulator_bios(
     context: Option<BiosContext>,
 ) -> Result<BiosStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut status = import_file(
+        Ok(import_file(
             &preset,
             &executable,
             folder.as_deref(),
             &file,
             &context.unwrap_or_default(),
-        )?;
-        if status.source_use == Some(FirmwareSourceUse::CopiedAndActive) {
-            let (profiles, mut unresolved) = crate::emulators::xemu_firmware_consumers(&app.state::<AppState>());
-            if let Some(source) = local(&file) {
-                for (binary, arguments) in profiles {
-                    match xemu_firmware_config(&binary, &arguments) {
-                        Some(profile) if profile.uses_supplied_file(&source) => {
-                            status.source_use = Some(FirmwareSourceUse::OriginalInUse);
-                            return Ok(status);
-                        }
-                        Some(_) => {}
-                        None => unresolved = true,
-                    }
-                }
-            } else {
-                unresolved = true;
-            }
-            if unresolved { status.source_use = None; }
-        }
-        Ok(status)
+        )?)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -2846,20 +2519,8 @@ pub async fn open_emulator_setup(executable: String, arguments: Option<Vec<Strin
         let _audio = crate::emulators::emulator_audio::prepare_setup(binary)?;
         let mut command = std::process::Command::new(binary);
         command.current_dir(&parent);
-        let config_pair = if binary.file_name().is_some_and(|name| name.eq_ignore_ascii_case("xemu.exe")) {
-            arguments.as_deref().and_then(|args| args.windows(2).find(|pair| pair[0] == "-config_path"))
-        } else {
-            None
-        };
-        let _xemu = if let Some(pair) = config_pair {
-            let target = xemu_settings_path(&parent, pair, roaming_appdata).ok_or(XEMU_CONFIG)?;
-            let path = target.file.into_os_string().into_string().map_err(|_| XEMU_CONFIG)?;
-            let config_args = ["-config_path".to_owned(), path];
-            command.args(&config_args);
-            crate::emulators::xemu_video::prepare(binary, &config_args, None, None, &Default::default())?.0
-        } else {
-            crate::emulators::xemu_video::prepare_setup(binary)?
-        };
+        // No emulator Aster knows takes its settings file from the profile's arguments here.
+        let _ = arguments;
         let child = command.spawn().map_err(|_| "Could not open the emulator")?;
         crate::launcher::focus_known_program(child.id());
         Ok(())
@@ -2944,6 +2605,34 @@ mod tests {
                 let _ = fs::remove_dir_all(&self.0);
             }
         }
+    }
+
+    #[test]
+    fn sky_engine_data_is_confined_to_an_unmodified_managed_system_directory() {
+        if std::env::var_os("LIBRETRO_SYSTEM_DIRECTORY").is_some() { return; }
+        let fixture = Fixture::new();
+        let exe = fixture.write("retroarch.exe", b"fixture only");
+        let core = fixture.write("cores/scummvm_libretro.dll", b"fixture only").to_string_lossy().to_string();
+        fixture.write("retroarch.cfg", b"system_directory = \":/system\"\n");
+        let mut target = crate::emulators::BiosTarget {
+            id: "sky".into(), preset: "retroarch".into(), name: "ScummVM".into(),
+            executable: exe.to_string_lossy().into_owned(), core: Some(core.clone()), platform: Some("scummvm".into()),
+            arguments: vec!["-L".into(), core, "{rom}".into()], bios_folder: None,
+        };
+        assert!(scummvm_in(&target, &fixture.0).is_none());
+        fixture.write(".aster-package", b"fixture");
+        assert_eq!(scummvm_in(&target, &fixture.0), Some(fixture.0.join("system")));
+        assert!(scummvm_in(&target, &fixture.0.join("another")).is_none());
+        target.arguments.push("--appendconfig=custom.cfg".into());
+        assert!(scummvm_in(&target, &fixture.0).is_none());
+        target.arguments.pop();
+        target.bios_folder = Some(fixture.0.join("external").to_string_lossy().into_owned());
+        assert!(scummvm_in(&target, &fixture.0).is_none());
+        target.bios_folder = None;
+        fixture.write("retroarch.cfg", b"system_directory = \":/custom\"\n");
+        assert!(scummvm_in(&target, &fixture.0).is_none());
+        fixture.write("retroarch.cfg", b"systemfiles_in_content_dir = \"true\"\n");
+        assert!(scummvm_in(&target, &fixture.0).is_none());
     }
 
     #[test]
@@ -3121,9 +2810,38 @@ mod tests {
     #[test]
     fn mgba_checks_file_contents_instead_of_the_name() {
         let expected = "a9993e364706816aba3e25717850c26c9cd0d89d";
-        assert!(mgba_hash_matches(&b"abc"[..], 3, expected));
-        assert!(!mgba_hash_matches(&b"abd"[..], 3, expected));
-        assert!(!mgba_hash_matches(&b"abc"[..], 4, expected));
+        assert!(boot_hash_matches(&b"abc"[..], 3, expected, None));
+        assert!(boot_hash_matches(&b"abc"[..], 3, "other", Some(expected)));
+        assert!(!boot_hash_matches(&b"abd"[..], 3, expected, None));
+        assert!(!boot_hash_matches(&b"abc"[..], 4, expected, None));
+    }
+
+    #[test]
+    fn sega_cd_requires_only_the_bios_for_the_discs_region() {
+        let fixture = Fixture::new();
+        let executable = fixture.write("retroarch.exe", b"fixture only");
+        let executable = executable.to_str().unwrap();
+        fixture.write("retroarch.cfg", b"system_directory = \"system\"\n");
+        let mut context = BiosContext {
+            platform: Some("sega-cd".into()), core: Some("genesis_plus_gx_libretro.dll".into()),
+            ..Default::default()
+        };
+        let report = inspect("retroarch", executable, None, &context).unwrap();
+        assert_eq!(report.need, Need::Conditional);
+        assert_eq!(report.requirements.len(), 3);
+        for (requirement, expected) in report.requirements.iter().zip(["bios_CD_E.bin", "bios_CD_U.bin", "bios_CD_J.bin"]) {
+            assert_eq!(requirement.filenames, [expected]);
+            assert_eq!(requirement.need, Need::Conditional);
+        }
+        fixture.write("info/genesis_plus_gx_libretro.info",
+            b"firmware_count=1\nfirmware0_path=\"bios_CD_J.bin\"\nfirmware0_opt=\"true\"\n");
+        let fake = fixture.write("source/bios_CD_U.bin", &vec![0; 131072]);
+        let invalid = import_file("retroarch", executable, None, fake.to_str().unwrap(), &context);
+        assert!(invalid.is_err());
+        assert!(!fixture.0.join("system/bios_CD_U.bin").exists());
+        assert_eq!(inspect("retroarch", executable, None, &context).unwrap().requirements.len(), 3);
+        context.platform = Some("mega-drive".into());
+        assert!(inspect("retroarch", executable, None, &context).unwrap().requirements.is_empty());
     }
 
     #[test]
@@ -3211,7 +2929,7 @@ mod tests {
         let japanese = fixture.write("inbox/japan/japan.bin", &firmware);
         let conflict = fixture.write("inbox/duplicates/usa.bin", &firmware);
         let sweep = |files: &[PathBuf]| {
-            import_from_folders("pcsx2", executable.to_str().unwrap(), None, &[], &fixture.0.join("inbox"), &[], files).unwrap()
+            import_from_folders("pcsx2", executable.to_str().unwrap(), None, &[], None, None, &fixture.0.join("inbox"), &[], files).unwrap()
         };
         let files = [european, japanese, conflict];
         let first = sweep(&files);
@@ -3223,169 +2941,6 @@ mod tests {
         }
         let second = sweep(&files);
         assert!(!second.copied && !second.required_missing);
-    }
-
-    #[test]
-    fn xemu_settings_location_matches_portable_roaming_and_explicit_profiles() {
-        let fixture = Fixture::new();
-        let binary = fixture.write("Xbox/xemu.exe", b"never launched");
-        let parent = executable_parent(binary.to_str().unwrap()).unwrap();
-        let legacy = fixture.write("Roaming/xemu/xemu.toml", b"# old location");
-        let roaming = local(legacy.parent().unwrap().parent().unwrap().to_str().unwrap()).unwrap();
-        let planned = xemu_settings_path(&parent, &[], || Some(roaming.clone())).unwrap();
-        assert_eq!(planned.file, roaming.join("xemu/xemu/xemu.toml"));
-        assert!(!planned.file.exists());
-
-        fixture.write("Xbox/xemu.toml", b"# portable");
-        assert_eq!(xemu_settings_path(&parent, &[], || None).unwrap().file, parent.join("xemu.toml"));
-        fixture.write("Xbox/Previous settings/Old Xbox profile.toml", b"# explicit");
-        let mut arguments = vec!["-config_path".into(), "Previous settings/Old Xbox profile.toml".into(),
-            "-dvd_path".into(), "{rom}".into()];
-        assert_eq!(xemu_settings_path(&parent, &arguments, || None).unwrap().file,
-            parent.join("Previous settings/Old Xbox profile.toml"));
-        let mut duplicate_dvd = arguments.clone();
-        duplicate_dvd.extend(["-dvd_path".into(), "another.iso".into()]);
-        assert!(xemu_settings_path(&parent, &duplicate_dvd, || None).is_none());
-        arguments.extend(["--full-screen".into(), "--snapshot".into()]);
-        assert!(xemu_settings_path(&parent, &arguments, || None).is_some());
-        arguments.extend(["-bios".into(), "Specific flash.bin".into()]);
-        assert!(xemu_settings_path(&parent, &arguments, || None).is_none());
-    }
-
-    #[test]
-    fn xemu_disk_header_distinguishes_autonomous_images_from_other_files() {
-        let version2 = xbox_disk_header_fixture(2);
-        let version3 = xbox_disk_header_fixture(3);
-        let read = |bytes: &[u8]| xbox_disk_is_self_contained(io::Cursor::new(bytes), bytes.len() as u64);
-        assert_eq!(read(&version2), Some(true));
-        assert_eq!(read(&version3), Some(true));
-
-        let mut shape = version3.clone();
-        shape[40..48].copy_from_slice(&512u64.to_be_bytes());
-        assert_eq!(read(&shape), None, "Refcount and L1 tables overlap");
-        assert_eq!(read(&version3[..1536]), None, "Missing L1 table");
-        let mut snapshots = version3.clone();
-        snapshots[60..64].copy_from_slice(&65537u32.to_be_bytes());
-        assert_eq!(read(&snapshots), None, "Snapshot count above the native limit");
-
-        let mut compression = version3.clone();
-        compression[100..104].copy_from_slice(&112u32.to_be_bytes());
-        compression[104] = 3;
-        assert_eq!(read(&compression), None, "Unknown compression type");
-
-        let mut backed = version3.clone();
-        backed[8..16].copy_from_slice(&160u64.to_be_bytes());
-        backed[16..20].copy_from_slice(&11u32.to_be_bytes());
-        backed[160..171].copy_from_slice(b"base.qcow2 ");
-        assert_eq!(read(&backed), Some(false));
-
-        let mut external = version3.clone();
-        external[72..80].copy_from_slice(&4u64.to_be_bytes());
-        assert_eq!(read(&external), Some(false));
-        external[72..80].fill(0);
-        external[104..108].copy_from_slice(&0x44415441u32.to_be_bytes());
-        external[108..112].copy_from_slice(&8u32.to_be_bytes());
-        assert_eq!(read(&external), Some(false));
-        external[108..112].copy_from_slice(&512u32.to_be_bytes());
-        assert_eq!(read(&external), None, "Extension outside the first cluster");
-    }
-
-    fn xbox_disk_header_fixture(version: u32) -> Vec<u8> {
-        let mut disk = vec![0u8; 2048];
-        disk[..4].copy_from_slice(b"QFI\xfb");
-        disk[4..8].copy_from_slice(&version.to_be_bytes());
-        disk[20..24].copy_from_slice(&9u32.to_be_bytes());
-        disk[24..32].copy_from_slice(&(1024 * 1024u64).to_be_bytes());
-        disk[36..40].copy_from_slice(&32u32.to_be_bytes());
-        disk[40..48].copy_from_slice(&1536u64.to_be_bytes());
-        disk[48..56].copy_from_slice(&512u64.to_be_bytes());
-        disk[56..60].copy_from_slice(&1u32.to_be_bytes());
-        disk[512..520].copy_from_slice(&1024u64.to_be_bytes());
-        if version == 3 {
-            disk[96..100].copy_from_slice(&4u32.to_be_bytes());
-            disk[100..104].copy_from_slice(&104u32.to_be_bytes());
-        }
-        disk
-    }
-
-    #[test]
-    fn xemu_adds_copied_firmware_and_preserves_original_configuration() {
-        let fixture = Fixture::new();
-        let exe = fixture.write("xemu.exe", b"synthetic exe, never launched");
-        let original = "# keep this comment\n[sys.files]\nbootrom_path = \"existing_mcpx.bin\"\n[ui]\nshow_menubar = false\n";
-        let config = fixture.write("xemu.toml", original.as_bytes());
-        let existing = fixture.write("existing_mcpx.bin", &[3u8; 512]);
-        let imported = fixture.write("EmuDeck/bios/mcpx_1.0.bin", &[4u8; 512]);
-        fixture.write("EmuDeck/bios/complex_4627.bin", &[5u8; 262_144]);
-        let image = fixture.write("EmuDeck/bios/xbox_hdd.qcow2", &xbox_disk_header_fixture(3));
-        let source = imported.parent().unwrap().to_str().unwrap();
-        let context = BiosContext {
-            source_folder: Some(source.into()),
-            ..Default::default()
-        };
-        let executable = exe.to_str().unwrap();
-        let initial = inspect("xemu", executable, None, &context).unwrap();
-        let bios = fixture.0.join("bios");
-        assert!(initial.can_import && !bios.exists());
-        let installed = import_file("xemu", executable, None, source, &context).unwrap();
-        assert_eq!(installed.import_state, Some(ImportState::Copied));
-        assert!(installed.configuration_applied);
-        assert!(
-            !bios.join("mcpx_1.0.bin").exists(),
-            "Keep the configured original MCPX"
-        );
-        assert_eq!(fs::read(existing).unwrap(), vec![3u8; 512]);
-        assert_eq!(
-            fs::read(bios.join("xbox_hdd.qcow2")).unwrap(),
-            fs::read(image).unwrap()
-        );
-        assert_eq!(
-            fs::read(fixture.0.join("xemu.toml.aster-original")).unwrap(),
-            original.as_bytes()
-        );
-        let edited = fs::read_to_string(config).unwrap();
-        assert!(
-            edited.contains("# keep this comment")
-                && edited.contains("show_menubar = false")
-                && edited.contains("bootrom_path = \"existing_mcpx.bin\"")
-                && edited.contains("hdd_path")
-        );
-        assert!(installed.requirements.iter().all(|rule| rule.found));
-        let repeated = import_file("xemu", executable, None, source, &context).unwrap();
-        assert_eq!(repeated.import_state, Some(ImportState::AlreadyPresent));
-        assert!(!repeated.configuration_applied);
-    }
-
-    #[test]
-    fn xemu_accepts_identical_flash_aliases_but_keeps_distinct_roms_ambiguous() {
-        let fixture = Fixture::new();
-        let executable = fixture.write("xemu.exe", b"synth, never launched");
-        let config = fixture.write("xemu.toml", b"[sys.files]\n");
-        let boot = fixture.write("input/mcpx_1.0.bin", &[4u8; 512]);
-        let alias = fixture.write("input/Complex_4627v1.03.bin", &[5u8; 262_144]);
-        let canonical = fixture.write("input/Complex_4627.bin", &[6u8; 262_144]);
-        let disk = fixture.write("input/xbox_hdd.qcow2", &xbox_disk_header_fixture(3));
-        let saturn = fixture.write("input/saturn_bios.bin", &[7u8; 524_288]);
-        let neo_geo = fixture.write("input/neocdz/uni-bioscd33.rom", &[8u8; 524_288]);
-        let directory = boot.parent().unwrap().to_string_lossy().into_owned();
-        let exe = executable.to_str().unwrap();
-        let context = BiosContext::default();
-        let error = import_file("xemu", exe, None, &directory, &context).err().unwrap();
-        assert_eq!(error, "Choose one BIOS file for each requirement");
-        assert!(!fixture.0.join("bios").exists());
-        assert_eq!(fs::read(&config).unwrap(), b"[sys.files]\n");
-
-        fs::copy(&canonical, &alias).unwrap();
-        let files = [saturn, neo_geo, boot, alias.clone(), canonical, disk];
-        let sweep = import_candidates("xemu", exe, None, &directory, &context, Some(&files)).unwrap();
-        assert!(sweep.requirements.iter().all(|rule| rule.found));
-        let active = xemu_firmware_config(exe, &[]).unwrap();
-        assert_eq!(active.files["Xbox Flash ROM"].file_name().unwrap(), "complex_4627.bin");
-        assert!(!fixture.0.join("bios/Complex_4627v1.03.bin").exists());
-        assert!(!fixture.0.join("bios/saturn_bios.bin").exists());
-        assert!(!fixture.0.join("bios/uni-bioscd33.rom").exists());
-        assert_eq!(fs::read(alias).unwrap(), vec![6u8; 262_144]);
-        assert_eq!(import_file("xemu", exe, None, &directory, &context).unwrap().import_state, Some(ImportState::AlreadyPresent));
     }
 
     #[test]

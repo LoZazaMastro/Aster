@@ -186,10 +186,45 @@ struct Session {
     renderer: Option<GameProcess>,
     /// The game runs although its window was never confirmed: the session lasts as long as the game.
     kept: bool,
+    /// Turned on by the player over a game in progress: it ends with that game, whenever the game was launched.
+    live: bool,
     submitted: bool,
 }
 
-struct Bridge<D = XboxDevice> {
+/// The pad the game sees: the Xbox One one, or the Xbox 360 one the player chose for this game.
+enum Pad {
+    One(XboxDevice),
+    Classic(crate::xbox360_pad::Pad),
+}
+
+impl Controller for Pad {
+    fn open() -> io::Result<Self> {
+        if crate::xbox360_pad::wanted() { crate::xbox360_pad::Pad::open().map(Self::Classic) } else { XboxDevice::open().map(Self::One) }
+    }
+
+    fn feedback(&self) -> Option<Rumble> {
+        match self {
+            Self::One(pad) => pad.feedback(),
+            // The 360 pad has two motors of eight bits and none in the triggers.
+            Self::Classic(pad) => pad.rumble().map(|[large, small]| [u16::from(large) * 257, u16::from(small) * 257, 0, 0]),
+        }
+    }
+
+    fn update(&mut self, input: XboxInput) -> io::Result<bool> {
+        match self {
+            Self::One(pad) => pad.update(input),
+            Self::Classic(pad) => {
+                crate::guide::note_virtual_pad_report();
+                // The low sixteen bits are XInput's own, the same on both pads.
+                let changed = pad.submit(input.buttons as u16, input.sticks, input.triggers)?;
+                crate::guide::note_virtual_pad_report();
+                Ok(changed && !input.at_rest())
+            }
+        }
+    }
+}
+
+struct Bridge<D = Pad> {
     sessions: HashMap<String, Session>,
     device: Option<D>,
     retry_after: Option<Instant>,
@@ -274,7 +309,8 @@ impl<D: Controller> Bridge<D> {
 
     fn finish(&mut self, id: &str, requested_at: Instant, waiting_only: bool) {
         let Some(session) = self.sessions.get(id) else { return; };
-        if session.requested_at != requested_at || waiting_only && (session.renderer.is_some() || session.kept) { return; }
+        let other_launch = session.requested_at != requested_at && !(session.live && !waiting_only);
+        if other_launch || waiting_only && (session.renderer.is_some() || session.kept) { return; }
         self.sessions.remove(id);
         self.settle();
     }
@@ -293,14 +329,14 @@ pub(crate) fn prepare(id: &str, requested_at: Instant, connected: bool, launch: 
     // Raw Input can see a DualSense before SDL can open it. Only discount that
     // specific fallback. Another SDL pad or an uncertain XInput slot still wins.
     let other_pad = crate::guide::sdl_pad_connected()
-        || (crate::guide::gamepad_connected() && crate::guide::guide_pad_model() != Some("dualsense"));
+        || (crate::guide::gamepad_connected() && !crate::guide::xbox_bridge_pad_connected());
     let reserve = reserve_before_launch(connected, other_pad, |slot| {
         let status = unsafe { XInputGetCapabilities(slot, XINPUT_FLAG(0), &mut XINPUT_CAPABILITIES::default()) };
         status == windows_sys::Win32::Foundation::ERROR_DEVICE_NOT_CONNECTED
     });
     let mut bridge = BRIDGE.lock().unwrap_or_else(|error| error.into_inner());
     if bridge.sessions.get(id).is_some_and(|old| old.requested_at >= requested_at) { return; }
-    bridge.sessions.insert(id.to_owned(), Session { launch, requested_at, renderer: None, kept: false, submitted: false });
+    bridge.sessions.insert(id.to_owned(), Session { launch, requested_at, renderer: None, kept: false, live: false, submitted: false });
     REQUESTED.store(true, Ordering::Release);
     // Older games enumerate XInput when they start; create the idle pad before spawning them.
     if reserve { bridge.ensure_device(Instant::now()); }
@@ -325,6 +361,28 @@ pub(crate) fn keep(id: &str, requested_at: Instant) {
     if let Some(session) = bridge.sessions.get_mut(id).filter(|session| session.requested_at == requested_at) {
         session.kept = true;
     }
+}
+
+/// The player turned the Xbox pad on over the game in progress. It lasts as long as the game, or until turned off.
+pub(crate) fn start_live(id: &str, launched_at: Instant, renderer: Option<GameProcess>) {
+    let mut bridge = BRIDGE.lock().unwrap_or_else(|error| error.into_inner());
+    if bridge.sessions.contains_key(id) { return; }
+    bridge.sessions.insert(id.to_owned(), Session {
+        launch: std::sync::Weak::new(), requested_at: launched_at, renderer, kept: true, live: true, submitted: false,
+    });
+    REQUESTED.store(true, Ordering::Release);
+    bridge.retry_after = None;
+    bridge.ensure_device(Instant::now());
+    crate::log::info(&format!("virtual Xbox pad: turned on during {id}"));
+}
+
+pub(crate) fn stop_live(id: &str) {
+    if !requested() { return; }
+    let mut bridge = BRIDGE.lock().unwrap_or_else(|error| error.into_inner());
+    if bridge.sessions.remove(id).is_none() { return; }
+    bridge.settle();
+    if bridge.sessions.is_empty() { REQUESTED.store(false, Ordering::Release); }
+    crate::log::info(&format!("virtual Xbox pad: turned off during {id}"));
 }
 
 pub(crate) fn end(id: &str, requested_at: Instant) {
@@ -356,6 +414,12 @@ fn pad_state(confirmed: bool, foreground: bool, active: bool, released: bool) ->
 pub(crate) fn update(now: Instant, foreground: Option<GameProcess>, source: Option<(u32, impl FnOnce() -> XboxInput)>) -> Rumble {
     if !requested() { return Rumble::default(); }
     let mut bridge = BRIDGE.lock().unwrap_or_else(|error| error.into_inner());
+    // A game whose window was never confirmed: it is the one in front that belongs to it.
+    if let Some(front) = foreground {
+        for (id, session) in bridge.sessions.iter_mut().filter(|(_, session)| session.kept && session.renderer.is_none()) {
+            if crate::launcher::current_game_audio_process(id, front) { session.renderer = Some(front); }
+        }
+    }
     let rumble = bridge.tick(now, foreground, source);
     if bridge.sessions.is_empty() { REQUESTED.store(false, Ordering::Release); }
     rumble
@@ -462,7 +526,7 @@ mod tests {
     }
 
     fn game(now: Instant, renderer: GameProcess) -> Session {
-        Session { launch: std::sync::Weak::new(), requested_at: now, renderer: Some(renderer), kept: false, submitted: false }
+        Session { launch: std::sync::Weak::new(), requested_at: now, renderer: Some(renderer), kept: false, live: false, submitted: false }
     }
 
     fn playing(now: Instant) -> Bridge<TestPad> {

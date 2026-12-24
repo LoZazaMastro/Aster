@@ -68,6 +68,30 @@ fn eligible(body: &[&str], device: Option<&str>) -> bool {
             })
 }
 
+/// Dolphin finds a pad by its name: the one Dolphin itself reads, learnt from its own log (pad_names).
+/// Dolphin writes the devices it finds only with its log to file and the controller log on; nothing else
+/// is turned on, so the file holds those few lines.
+fn seen_names(config: &Path, names: &[String]) -> Vec<String> {
+    const ERROR: &str = "Could not turn on Dolphin's device log";
+    let file = config.join("Logger.ini");
+    if let Ok(current) = read_firmware_config(&file, ERROR) {
+        if let Some(next) = device_log(current.as_deref().unwrap_or_default()) {
+            if store_firmware_config(&file, current.as_deref(), &next, ERROR).is_err() { crate::log::warn(ERROR); }
+        }
+    }
+    let log = config.parent().map(|user| user.join("Logs/dolphin.log")).unwrap_or_default();
+    crate::pad_names::as_seen(config, "dolphin", crate::pad_names::Log::Added(&log), names, crate::pad_names::dolphin_seen)
+}
+
+fn device_log(text: &str) -> Option<String> {
+    let mut next = text.to_owned();
+    for (group, key) in [("Options", "WriteToFile"), ("Logs", "CI")] {
+        if optional_windows_value(&next, group, key)?.is_some_and(|value| value.eq_ignore_ascii_case("true")) { continue; }
+        set_or_add_windows(&mut next, group, key, "True")?;
+    }
+    (next != text).then_some(next)
+}
+
 fn names_to_devices<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut ordinals = std::collections::HashMap::<&str, usize>::new();
     names.into_iter().map(|name| {
@@ -153,6 +177,7 @@ pub(crate) fn prepare(config: &Path) -> Result<(String, Vec<usize>), String> {
     let profiles = config.join("Profiles/GCPad");
     let profile = profiles.join(format!("{PROFILE_NAME}.ini"));
     let names: Vec<_> = crate::guide::connected_pads().into_iter().filter_map(|pad| pad.sdl_name).collect();
+    let names = seen_names(config, &names);
     let devices = names_to_devices(names.iter().map(String::as_str));
     let file = config.join("GCPadNew.ini");
     const CONFIG_ERROR: &str = "Could not update the Dolphin GameCube controller settings";
@@ -299,12 +324,13 @@ fn wii_overridden(root: &Path, rom: &Path) -> Result<bool, &'static str> {
 
 pub(crate) fn prepare_wii(binary: &Path, rom: &Path) -> Result<bool, &'static str> {
     // Every connected pad, in connection order, one Remote each: player 1 is the first pad, and so on.
-    let names: Vec<String> = crate::guide::connected_pads().into_iter().filter_map(|pad| pad.sdl_name)
-        .filter(|name| !name.is_empty() && !name.contains([':', '`', '#', ';', '\r', '\n'])).collect();
-    let devices = names_to_devices(names.iter().map(String::as_str));
     if crate::emulators::managed_binary_running(binary).map_err(|_| WII_ERROR)? { return Ok(false); }
     let root = binary.parent().ok_or(WII_ERROR)?;
     let config = root.join("User/Config");
+    let names: Vec<String> = crate::guide::connected_pads().into_iter().filter_map(|pad| pad.sdl_name).collect();
+    let names: Vec<String> = seen_names(&config, &names).into_iter()
+        .filter(|name| !name.is_empty() && !name.contains([':', '`', '#', ';', '\r', '\n'])).collect();
+    let devices = names_to_devices(names.iter().map(String::as_str));
     let main = config.join("Dolphin.ini");
     let path = config.join("WiimoteNew.ini");
     if ![&main, &path].into_iter().all(|file| file.ancestors().all(crate::emulators::rom_discovery::plain_path)) {
@@ -328,6 +354,19 @@ pub(crate) fn prepare_wii(binary: &Path, rom: &Path) -> Result<bool, &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dolphin_is_asked_to_write_the_devices_it_finds_and_nothing_more() {
+        let stock = "[Logs]\nAudio = False\nCI = False\n[Options]\nWriteToConsole = True\nWriteToFile = False\n";
+        let on = device_log(stock).unwrap();
+        assert_eq!(optional_windows_value(&on, "Logs", "CI"), Some(Some("True")));
+        assert_eq!(optional_windows_value(&on, "Options", "WriteToFile"), Some(Some("True")));
+        assert_eq!(optional_windows_value(&on, "Logs", "Audio"), Some(Some("False")));
+        assert!(device_log(&on).is_none());
+        let fresh = device_log("").unwrap();
+        assert_eq!(optional_windows_value(&fresh, "Logs", "CI"), Some(Some("True")));
+        assert_eq!(optional_windows_value(&fresh, "Options", "WriteToFile"), Some(Some("True")));
+    }
 
     #[test]
     fn the_wii_remote_takes_the_pad_and_gives_the_keyboard_back_when_it_is_gone() {

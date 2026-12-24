@@ -43,8 +43,30 @@ fn supported(state: &AppState, game: &Game) -> bool {
 pub(crate) async fn game_dualsense_default(app: AppHandle, id: String) -> bool {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        crate::find_game(&state, &id).is_some_and(|game| crate::launcher::game_dualsense_default(&game))
+        crate::find_game(&state, &id).is_some_and(|game| {
+            // The row waits for this answer: a game already looked up has it at once.
+            if crate::guide::physical_dualsense_connected() {
+                crate::dualsense_support::ensure(&app, &game, std::time::Duration::from_millis(1200));
+            }
+            crate::launcher::game_dualsense_default(&app, &game)
+        })
     }).await.unwrap_or(false)
+}
+
+/// Andrea, 22 Dec: «attivare e disattivare live il controller Xbox per DualSense», without starting the game again.
+#[tauri::command]
+pub(crate) async fn game_dualsense_live(app: AppHandle, id: String, on: bool) {
+    #[cfg(windows)]
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if !on { crate::dualsense_xbox::stop_live(&id); return; }
+        // Not running: the choice is read at its next launch.
+        if let Some((launched_at, renderer)) = crate::launcher::live_game(&id) {
+            crate::xbox360_pad::choose(&app, &id);
+            crate::dualsense_xbox::start_live(&id, launched_at, renderer);
+        }
+    }).await;
+    #[cfg(not(windows))]
+    let _ = (app, id, on);
 }
 
 #[tauri::command]
@@ -53,6 +75,19 @@ pub(crate) async fn game_launch_options_available(app: AppHandle, id: String) ->
         let state = app.state::<AppState>();
         crate::find_game(&state, &id).is_some_and(|game| supported(&state, &game))
     }).await.unwrap_or(false)
+}
+
+/// Issue #17: the arguments a local game already starts with, written in the shortcut it was added from. The
+/// Launch options field shows them while the player has typed none; what they type is added after these.
+#[tauri::command]
+pub(crate) async fn game_shortcut_arguments(app: AppHandle, id: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = crate::find_game(&app.state::<AppState>(), &id)?;
+        let Launch::Uri { uri } = &game.launch else { return None; };
+        if !local_shortcut(&game, uri) { return None; }
+        let arguments = crate::pick::shortcut(uri)?.arguments.trim().to_owned();
+        (!arguments.is_empty()).then_some(arguments)
+    }).await.ok().flatten()
 }
 
 pub(crate) fn configured(app: &AppHandle, game: &Game) -> Result<Vec<OsString>, String> {

@@ -28,12 +28,16 @@ use windows_sys::Win32::{
     },
     UI::WindowsAndMessaging::{FindWindowW, GetShellWindow, GetSystemMetrics, GetWindowThreadProcessId, PostMessageW, SM_SHUTTINGDOWN},
 };
+use crate::failure::{Code, Failure};
 
 const SHELL_UNAVAILABLE: &str = "The current Windows shell is not Explorer";
 const RECOVERY_UNAVAILABLE: &str = "Aster could not prepare desktop recovery";
 const EXPLORER_DID_NOT_EXIT: &str = "Windows would not release the Explorer desktop";
 const EXPLORER_RESTARTED: &str = "Windows restarted Explorer before Gaming Mode could start";
 const DESKTOP_NOT_RESTORED: &str = "Aster could not restore the Windows desktop";
+// How the wait for Explorer ended. Only an Explorer that held on gets the Restart Manager fallback.
+const HELD: Failure = Failure::fixed(Code::ShellExplorerHeld, EXPLORER_DID_NOT_EXIT);
+const RESTARTED: Failure = Failure::fixed(Code::ShellExplorerRestarted, EXPLORER_RESTARTED);
 
 static RECOVERY: Mutex<Option<Child>> = Mutex::new(None);
 static LIVE_SHELL: AtomicBool = AtomicBool::new(false);
@@ -265,7 +269,7 @@ fn released(shell_gone_for: Option<Duration>, process_exited: bool) -> bool {
     shell_gone_for.is_some_and(|gone| gone >= if process_exited { SETTLE } else { LINGER })
 }
 
-fn wait_for_departure(explorer: &Explorer) -> Result<(), &'static str> {
+fn wait_for_departure(explorer: &Explorer) -> Result<(), Failure> {
     // Andrea, 11 Dec: Desktop → Gaming Mode failed after 5 s with Explorer already leaving. The wait
     // demanded that the process had ended within those 5 s; when it ended late, or lingered after its
     // desktop was gone, Aster gave up and reopened the desktop it had just asked to close.
@@ -282,9 +286,9 @@ fn wait_for_departure(explorer: &Explorer) -> Result<(), &'static str> {
                 return Ok(());
             }
         } else {
-            if current != explorer.window || !explorer.is_current() { return Err(EXPLORER_RESTARTED); }
+            if current != explorer.window || !explorer.is_current() { return Err(RESTARTED); }
             gone = None;
-            if started.elapsed() >= RELEASE { return Err(EXPLORER_DID_NOT_EXIT); }
+            if started.elapsed() >= RELEASE { return Err(HELD); }
         }
         thread::sleep(Duration::from_millis(75));
     }
@@ -465,12 +469,13 @@ pub fn take_over_desktop() -> Result<(), String> {
     let started = Instant::now();
     let mut departed = if ask_explorer_to_exit(&explorer) {
         let result = wait_for_departure(&explorer);
-        crate::log::info(&format!("mode: Exit Explorer request after {} ms: {}", started.elapsed().as_millis(), result.err().unwrap_or("left")));
+        crate::log::info(&format!("mode: Exit Explorer request after {} ms: {}", started.elapsed().as_millis(),
+            result.as_ref().err().map_or("left", Failure::message)));
         result
     } else {
-        Err(EXPLORER_DID_NOT_EXIT)
+        Err(HELD)
     };
-    if departed == Err(EXPLORER_DID_NOT_EXIT) && explorer.is_current() {
+    if departed.as_ref().is_err_and(|error| error.is(Code::ShellExplorerHeld)) && explorer.is_current() {
         let status = shutdown.shutdown();
         if status != ERROR_SUCCESS {
             let app_status = shutdown.explorer_status(&explorer);
@@ -491,13 +496,13 @@ pub fn take_over_desktop() -> Result<(), String> {
         }
         Err(error) => {
             if let Err(restore) = super::open_desktop() {
-                crate::log::warn(&format!("mode: Explorer recovery after {error} failed: {restore}"));
+                crate::failure::warn(Code::ShellDesktopNotRestored, &format!("mode: Explorer recovery after {error} failed: {restore}"));
                 return Err(DESKTOP_NOT_RESTORED.into());
             }
             release_desktop_recovery();
             // Explorer was asked to leave and may still do so after the wait above ran out.
             if !explorer.exited() { reopen_desktop_after_late_exit(explorer.handle); }
-            Err(error.to_owned())
+            Err(error.into_message())
         }
     }
 }

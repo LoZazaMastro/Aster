@@ -1,12 +1,14 @@
+import { SteamFamily } from "./SteamFamily";
 import { memo, useRef, useState } from "react";
 import { isGame, isPassTitle, useStore } from "../store";
 import { t } from "../i18n";
 import type { Game } from "../types";
-import { placeholderHue } from "../util";
+import { installBarPercent, placeholderHue } from "../util";
 import { BAG_ICON, DOWNLOAD, SourceIcon } from "./Glyph";
 import { Img } from "./Img";
+import { CoverTag } from "./CoverTag";
 import { artEdge, isScalableArt, thumbSrc } from "../artLoader";
-import { isUninstalledGog, knownGogPortrait, useGogCover } from "../gogCover";
+import { gogPortraitSources, isUninstalledGog, knownGogPortrait, useGogCover } from "../gogCover";
 
 // A legacy 2:3 crop isn't an original console box. The separate square slot
 // is a display image, however, and includes manually chosen review PNGs.
@@ -21,8 +23,9 @@ export function pcCoverSources(game: Game, square: boolean, portrait?: string) {
   const squareArt = game.art.squareCover ?? [];
   if (square && squareArt.length) return [...squareArt, ...game.art.cover];
   if (square) portrait = undefined;
-  if (isUninstalledGog(game) && (portrait || squareArt.length)) {
-    return [...new Set([...(portrait ? [portrait] : []), ...game.art.cover, ...squareArt])];
+  // A portrait comes only for a GOG game still showing GOG's banner, installed or not (gogCover.ts).
+  if (portrait || (isUninstalledGog(game) && squareArt.length)) {
+    return [...new Set([...(portrait ? gogPortraitSources(portrait) : []), ...game.art.cover, ...squareArt])];
   }
   return game.art.cover;
 }
@@ -31,7 +34,8 @@ export function pcCoverSources(game: Game, square: boolean, portrait?: string) {
 export function coverPath(game: Game, square: boolean, allowOriginal = false): string | undefined {
   if (game.emulationPlatform) return emulationCoverSources(game, square)[0]
     ?? (square && allowOriginal ? emulationCoverSources(game, false)[0] : undefined);
-  return pcCoverSources(game, square)[0] ?? game.art.squareCover?.[0];
+  const portrait = !square && knownGogPortrait(game);
+  return pcCoverSources(game, square, portrait || undefined)[0] ?? game.art.squareCover?.[0];
 }
 
 /**
@@ -40,7 +44,7 @@ export function coverPath(game: Game, square: boolean, allowOriginal = false): s
  */
 export function coverPreloadSrc(game: Game, square: boolean, edge = 0, allowOriginal = false) {
   const first = coverPath(game, square, allowOriginal);
-  return first && isScalableArt(first) ? thumbSrc(first, edge || artEdge.cover()) : first ?? "";
+  return first && isScalableArt(first) ? thumbSrc(first, edge || artEdge.cover(), !square && !game.emulationPlatform && game.source !== "custom") : first ?? "";
 }
 
 export function CoverPlaceholder({ game }: { game: Pick<Game, "name"> }) {
@@ -70,7 +74,7 @@ function FittedCoverArt({ sources, game, lazy, edge, aspect, emulation }: {
     ? dimensions.src : undefined;
   return <>
     {fill && <img className="cover-image-fill" src={fill} decoding="async" alt="" draggable={false} aria-hidden="true" />}
-    <Img srcs={sources} className={"cover-img cover-img-fitted" + (flush ? " is-flush" : "") + (cropped ? " is-cropped" : "")} lazy={lazy} cacheLocalCover tilePreview edge={edge}
+    <Img srcs={sources} className={"cover-img cover-img-fitted" + (flush ? " is-flush" : "") + (cropped ? " is-cropped" : "")} lazy={lazy} cacheLocalCover tilePreview storePortrait={!emulation && aspect < 1} edge={edge}
       showLoading fallback={<CoverPlaceholder game={game} />}
       onLoad={(src, { width, height }) => { if (height) setDimensions({ src, ratio: width / height }); }} />
   </>;
@@ -83,6 +87,7 @@ function FittedCoverArt({ sources, game, lazy, edge, aspect, emulation }: {
 export const Cover = memo(function Cover({
   game,
   focused,
+  shelfFocus,
   running,
   playingDot = false,
   lazy,
@@ -104,6 +109,7 @@ export const Cover = memo(function Cover({
 }: {
   game: Game;
   focused: boolean;
+  shelfFocus?: React.RefCallback<HTMLDivElement>;
   running?: boolean;
   playingDot?: boolean;
   lazy?: boolean;
@@ -133,6 +139,7 @@ export const Cover = memo(function Cover({
   searchResult?: "buy" | "download" | "ready";
 }) {
   const install = useStore((s) => s.installs[game.id]);
+  const progress = install && installBarPercent(install);
   const pcSquare = useStore((s) => !storeArtwork && isGame(game) && s.settings?.aster?.gameCoverShape === "square");
   const search = searchResult !== undefined;
   const buy = searchResult === "buy";
@@ -163,6 +170,9 @@ export const Cover = memo(function Cover({
   </span>;
   return (
     <div className={`cover ${square ? "game-cover-square" : ""} ${isGame(game) ? "game-cover" : ""} ${focused ? "is-focused" : ""} ${game.installed ? "" : "is-uninstalled"} ${className}`} onClick={onClick && (() => onClick(game))} data-id={game.id}
+      ref={focused ? shelfFocus : undefined}
+      role={shelfFocus ? "button" : undefined} tabIndex={shelfFocus && focused ? -1 : undefined}
+      aria-label={shelfFocus ? [game.name, t(game.installed ? "Installed" : "Not installed")].join(", ") : undefined}
       data-ui-click={onClick ? "" : undefined} data-ui-context={onOptions ? "" : undefined}
       style={!square && aspect ? { "--cover-aspect": aspect } as React.CSSProperties : undefined}
       onContextMenu={onOptions && ((event) => {
@@ -171,16 +181,17 @@ export const Cover = memo(function Cover({
         onOptions(game);
       })}>
       <div className="cover-frame" ref={coverFrame}>
-        {!search && (square || emulation || isUninstalledGog(game))
+        {/* Point 199: in search too an emulated game's box is fitted, never cut to fill the square. */}
+        {(emulation || !search) && (square || emulation || isUninstalledGog(game))
           ? <FittedCoverArt key={art.join("|")} game={game} sources={art} lazy={lazy} edge={edge}
               aspect={square ? 1 : aspect ?? 2 / 3} emulation={emulation} />
-          : <Img srcs={art} className="cover-img" lazy={lazy} cacheLocalCover tilePreview edge={edge} showLoading
+          : <Img srcs={art} className="cover-img" lazy={lazy} cacheLocalCover tilePreview storePortrait={!square && !emulation && game.source !== "custom"} edge={edge} showLoading
               fallback={<CoverPlaceholder game={game} />} />}
         <div className="cover-gloss" />
         <div className="cover-shine" />
-        {install ? (
+        {install ? progress !== undefined && (
           <span className="cover-progress">
-            <span style={{ width: `${install.percent}%` }} />
+            <span style={{ width: `${progress}%` }} />
           </span>
         ) : playing ? (
           playingDot ? <span className="cover-playing-dot live-dot" role="img" aria-label={t("Playing")} />
@@ -193,10 +204,11 @@ export const Cover = memo(function Cover({
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={buy ? 1.9 : 2} strokeLinecap="round" strokeLinejoin="round">{buy ? BAG_ICON : DOWNLOAD}</svg>
           </span>
         )}
-        {!install && (showStore || showPass) && (
+        {!install && (showStore || showPass || !!(game.steamFamilyPoolSize || game.steamFamilyCopies)) && (
           <span className="cover-marks">
             {leavingWithPass && !playing && passBadge}
-            <span className={`cover-store${showPass ? " is-pass" : ""}`}>{showPass ? <><SourceIcon source="xbox" />Game Pass</> : <SourceIcon source={game.source} />}</span>
+            {!!(game.steamFamilyPoolSize || game.steamFamilyCopies) && <SteamFamily game={game} />}
+            {(showStore || showPass) && <span className={`cover-store${showPass ? " is-pass" : ""}`}>{showPass ? <><SourceIcon source="xbox" />Game Pass</> : <SourceIcon source={game.source} />}</span>}
           </span>
         )}
         {showFavorite && (
@@ -205,6 +217,7 @@ export const Cover = memo(function Cover({
           </span>
         )}
       </div>
+      {game.userTag?.trim() && <CoverTag tag={game.userTag.trim()} focused={focused} frame={coverFrame} />}
       {bottomPassBadge && !install && !playing && passBadge}
       {showName && <div className="cover-name">{game.name}</div>}
     </div>

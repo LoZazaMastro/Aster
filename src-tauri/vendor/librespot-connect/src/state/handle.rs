@@ -34,6 +34,11 @@ impl ConnectState {
         }
     }
 
+    /// The place in the list of the track before the one playing, when the playing one knows its own.
+    pub fn context_index_before_current(&self) -> Option<usize> {
+        self.current_track(|t| t.get_context_index()).and_then(|index| index.checked_sub(1))
+    }
+
     pub fn handle_set_queue(&mut self, set_queue: SetQueueCommand) {
         self.set_next_tracks(set_queue.next_tracks);
         self.set_prev_tracks(set_queue.prev_tracks);
@@ -50,8 +55,14 @@ impl ConnectState {
         }
 
         let ctx = self.get_context(ContextType::Default)?;
-        let current_track =
-            ConnectState::find_index_in_context(ctx, |t| self.current_track(|t| &t.uri) == &t.uri)?;
+        // A list can hold the same track twice: the place it was taken from says which one is playing.
+        let known = self.current_track(|t| t.get_context_index()).filter(|index| {
+            !self.shuffling_context() && ctx.tracks.get(*index).is_some_and(|c| self.current_track(|t| c.uri == t.uri))
+        });
+        let current_track = match known {
+            Some(index) => index,
+            None => ConnectState::find_index_in_context(ctx, |t| self.current_track(|t| &t.uri) == &t.uri)?,
+        };
         self.reset_playback_to_position(Some(current_track))
     }
 }

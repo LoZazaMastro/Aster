@@ -1,0 +1,90 @@
+name: Feature request
+description: Something you'd like Aster to do, or to do better
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Never write passwords, access keys or account names here.
+  - type: checkboxes
+    id: before
+    attributes:
+      label: Before you ask
+      options:
+        - label: I looked through the open and closed issues and nobody has asked for this yet.
+          required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Aster to do?
+      description: Describe it as you would use it, button by button if you can.
+      placeholder: When I choose game artwork from my PC, show a small preview of each picture next to its name.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: When did you miss it?
+      description: The moment you needed it. If another launcher or console already does it, say which one.
+      placeholder: Many of my files have similar names, so I can't tell which picture is the right one without opening it.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Aster log
+      description: |
+        It shows how Aster is set up on your PC.
+
+        1. In Aster open Settings > System.
+        2. Go down to "Need help?" and choose "Export diagnostics".
+        3. Choose the folder where you want it saved, for example Desktop.
+        4. Drag the file Aster saved there (`Aster-diagnostics-…json`) into the box below.
+      placeholder: Drag Aster-diagnostics-….json here.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of Aster?
+      options:
+        - Home and Library
+        - Starting games
+        - Stores and accounts
+        - Downloads and installs
+        - Emulation
+        - Controller
+        - Picture and sound
+        - Music or Spotify
+        - Video and streaming
+        - Control Center
+        - Friends, Discord, notifications
+        - Settings
+        - Installer or updates
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Where would you use it?
+      options:
+        - Gaming Mode
+        - Desktop Mode
+        - Both modes
+        - Initial setup
+        - Not sure
+  - type: dropdown
+    id: input
+    attributes:
+      label: What do you play with?
+      multiple: true
+      options:
+        - Xbox controller
+        - PlayStation controller (DualSense, DualShock 4)
+        - Nintendo Switch controller
+        - Steam Controller or Steam Deck controls
+        - Another controller
+        - Handheld built-in controls (ROG Ally, Legion Go, …)
+        - Keyboard and mouse
+        - TV remote

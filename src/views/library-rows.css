@@ -1,4 +1,4 @@
-.library:has(> .library-viewport) > .library-head { position: relative; z-index: 1; }
+.library[data-shows~="top-library-viewport"] > .library-head { position: relative; z-index: 1; }
 .library-viewport {
   position: relative;
   flex: 1;
@@ -9,7 +9,7 @@
   mask-image: linear-gradient(to bottom, var(--library-scroll-leading, #000) .9rem, #000 1.85rem,
     #000 calc(100% - var(--aster-catalog-fade-height)), transparent calc(100% - 4.5rem));
 }
-.library-viewport:has(.library-windowed-scroll.has-before) { --library-scroll-leading: transparent; }
+.library-viewport[data-shows~="library-windowed-scroll-has-before"][data-shows~="library-windowed-scroll-has-before"] { --library-scroll-leading: transparent; }
 .grid-scroll.library-windowed-scroll {
   block-size: 100%;
   margin: 0;
@@ -18,13 +18,15 @@
   overflow-anchor: none;
 }
 .library-scroll-range { position: relative; padding-block-end: 12rem; }
-.library-scroll-range.is-measured { block-size: calc(var(--library-grid-height) + 12rem); }
 .grid.library-windowed-grid { padding: 0; animation: none; }
 .library-scroll-range.is-measured > .library-windowed-grid {
   position: absolute;
   inset-inline: 0;
-  inset-block-start: var(--library-window-top);
 }
+/* Rows mounted ahead of the screen are ready but neither styled nor painted until they come near it: with
+   hundreds of games that work took longer than a frame at every row (21 Dec). The frame clips its own content
+   already, and its size comes from its width. */
+.library-windowed-grid .cover-frame { content-visibility: auto; }
 .library-grid-empty { padding-top: 3rem; }
 .library-windowed-grid .store-tile { aspect-ratio: var(--cover-aspect, 2 / 3); }
 html[data-fast-navigation] .library-windowed-grid .cover.is-focused .cover-frame,
@@ -43,6 +45,6 @@ html[data-fast-navigation] .library-windowed-grid .cover-img { transition-durati
 /* Sort and filter (X): the settings-style panel over the library, faded out on close. */
 .library-view-panel { position: absolute; inset: 0; z-index: 40; }
 .library-view-panel .aster-row-value .switch { display: block; }
-/* Andrea, 10 Dec: in the Nintendo 64 tab only, rows of 6 boxes instead of 7, so the wide boxes are bigger;
-   the grid keeps its width. Doubled classes outweigh the square-cover rule in styles.css. */
-.grid.grid.library-windowed-grid.library-windowed-grid[data-console="n64"] { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+/* Consoles with square boxes, or boxes on their side (emulationCovers.ts): rows of 6 instead of 7, so they
+   show larger; the grid keeps its width. Doubled classes outweigh the square-cover rule in styles.css. */
+.grid.grid.library-windowed-grid.library-windowed-grid[data-wide-boxes] { grid-template-columns: repeat(6, minmax(0, 1fr)); }

@@ -122,12 +122,12 @@
 .launch.launch-onda::after {
   animation: launch-veil var(--release) ease-out calc(var(--flight) + var(--elapsed)) backwards;
 }
-.app:has(.launch-with-flight) .details-title { visibility: hidden; }
-.app:has(.launch-onda) .details-body {
+.app[data-shows~="launch-with-flight"] .details-title { visibility: hidden; }
+.app[data-shows~="launch-onda"] .details-body {
   animation: launch-details-out 171.5ms ease-in-out both;
 }
-.app:has(.launch-with-flight) .details-body { animation-duration: 384.5ms; }
-.app:has(.launch-onda) .details { pointer-events: none; }
+.app[data-shows~="launch-with-flight"] .details-body { animation-duration: 384.5ms; }
+.app[data-shows~="launch-onda"] .details { pointer-events: none; }
 @keyframes launch-darken { from { background-color: transparent; } to { background-color: black; } }
 @keyframes launch-veil { from { opacity: 0; } to { opacity: 1; } }
 @keyframes launch-details-out {

@@ -420,7 +420,28 @@ async fn widget_script(child: &Webview, action: &str) -> Result<serde_json::Valu
     let script = format!("{}({})", source, serde_json::json!(action));
     // The full roster, guilds and DMs can exceed the normal status response budget.
     if action == "directory" { return execute_script_capped(child, script, 1_500_000).await; }
-    execute_workspace_script(child, script).await
+    let answer = execute_workspace_script(child, script).await?;
+    if answer.as_bool() == Some(false) && !action.starts_with("read-") && !action.starts_with("voice-confirm:") { missing_control(action); }
+    Ok(answer)
+}
+
+/// One line for an action whose control the Discord page did not have. Only the action is written, without the
+/// ids or the text after it, and once a minute at most for each.
+#[cfg(windows)]
+fn missing_control(action: &str) {
+    static SAID: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    let mut parts = action.split(':');
+    let first = parts.next().unwrap_or_default();
+    // Settings and friend tabs name themselves with a second fixed word; everything else has an id there.
+    let name = match (first, parts.next()) {
+        ("settings" | "friends", Some(verb)) if verb.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'-') => format!("{first}:{verb}"),
+        _ => first.to_owned(),
+    };
+    let mut said = SAID.lock().unwrap_or_else(|error| error.into_inner());
+    said.retain(|(_, at)| at.elapsed() < Duration::from_secs(60));
+    if said.iter().any(|(seen, _)| *seen == name) { return; }
+    crate::log::warn(&format!("discord page: no control for {name}"));
+    said.push((name, std::time::Instant::now()));
 }
 
 #[cfg(windows)]
@@ -545,7 +566,9 @@ pub async fn discord_conversation(app: AppHandle, caller: Webview, action: Strin
     #[cfg(windows)]
     {
         let args = serde_json::json!({ "action": action, "channel": channel, "guild": guild, "text": text, "message": message, "emoji": emoji });
-        execute_workspace_script(&child, format!("{}({args})", include_str!("discord_conversation.js"))).await
+        let answer = execute_workspace_script(&child, format!("{}({args})", include_str!("discord_conversation.js"))).await?;
+        if answer.as_bool() == Some(false) { missing_control(&action); }
+        Ok(answer)
     }
     #[cfg(not(windows))]
     { Ok(serde_json::Value::Null) }

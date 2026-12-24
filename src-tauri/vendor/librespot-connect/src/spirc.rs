@@ -930,6 +930,12 @@ impl SpircTask {
                 if loaded { return self.notify().await; }
                 return Ok(());
             }
+            // Aster: the volume changed while its web player played is the one to start again with.
+            SpircCommand::SetVolume(volume) if !self.connect_state.is_active() => {
+                self.set_volume(volume);
+                self.update_volume = false;
+                return Ok(());
+            }
             _ if !self.connect_state.is_active() => {
                 warn!("SpircCommand::{cmd:?} will be ignored while Not Active")
             }
@@ -1454,6 +1460,8 @@ impl SpircTask {
         let timestamp = self.now_ms();
         let state = &mut self.connect_state;
         state.handle_initial_transfer(&mut transfer, ctx_uri.clone());
+        self.player.emit_shuffle_changed_event(state.shuffling_context());
+        self.player.emit_repeat_changed_event(state.repeat_context(), state.repeat_track());
 
         // adjust active context, so resolve knows for which context it should set up the state
         state.active_context = if autoplay {
@@ -1534,6 +1542,13 @@ impl SpircTask {
         if let Err(why) = self.connect_state.reset_playback_to_position(None) {
             warn!("failed filling up next_track during stopping: {why}")
         }
+    }
+
+    /// Says which shuffle and repeat are in force after a change nobody asked for by name: a new
+    /// selection, a manual skip out of «repeat one», a session taken over from another device.
+    fn emit_playback_options(&self) {
+        self.player.emit_shuffle_changed_event(self.connect_state.shuffling_context());
+        self.player.emit_repeat_changed_event(self.connect_state.repeat_context(), self.connect_state.repeat_track());
     }
 
     fn handle_activate(&mut self) {
@@ -1643,6 +1658,8 @@ impl SpircTask {
             self.connect_state.set_repeat_context(options.repeat);
             self.connect_state.set_repeat_track(options.repeat_track);
         }
+
+        self.emit_playback_options();
 
         if matches!(cmd_options.context_options, Some(LoadContextOptions::Options(ref o)) if o.shuffle)
         {
@@ -1920,7 +1937,9 @@ impl SpircTask {
             }
             true
         } else {
-            self.connect_state.next_track()?.is_some()
+            let next = self.connect_state.next_track()?.is_some();
+            self.emit_playback_options();
+            next
         };
 
         if has_next_track {
@@ -1939,11 +1958,16 @@ impl SpircTask {
         // Over 3s it seeks to zero (retains previous play status)
         if self.position() < 3000 {
             let repeat_context = self.connect_state.repeat_context();
+            // Only the last few played tracks are kept. With none left, «previous» is the track before in
+            // the list, or the first one again: it never stops the music and empties the player.
+            let earlier = if self.connect_state.shuffling_context() { None } else {
+                self.connect_state.context_index_before_current()
+            };
             match self.connect_state.prev_track()? {
                 None if repeat_context => self.connect_state.reset_playback_to_position(None)?,
                 None => {
-                    self.connect_state.reset_playback_to_position(None)?;
-                    self.handle_stop()
+                    self.connect_state.reset_playback_to_position(earlier)?;
+                    self.load_track(self.connect_state.is_playing(), 0)?
                 }
                 Some(_) => self.load_track(self.connect_state.is_playing(), 0)?,
             }

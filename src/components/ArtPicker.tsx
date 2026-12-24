@@ -43,6 +43,7 @@ const LOGO = { tab: "logo", id: "logo", label: "Logo", cols: 4, ratio: 2 } as co
 const SQUARE_COVER = { tab: "square_cover", id: "square_cover", label: "Square cover", cols: 6, ratio: 1 } as const;
 const PC_GAME_KINDS: readonly KindMeta[] = [{ ...COVER, label: "Vertical cover" }, SQUARE_COVER, BACKGROUND, LOGO];
 const EMULATED_GAME_KINDS: readonly KindMeta[] = [{ ...COVER, label: "Original cover" }, SQUARE_COVER, BACKGROUND, LOGO];
+const ARCADE_GAME_KINDS: readonly KindMeta[] = [COVER, SQUARE_COVER, BACKGROUND, LOGO];
 // Andrea, 18 Dec: «sostituisci le icone … con le cover quadrate». An app is dressed with a square cover; its
 // program icon stays on the tile until one is chosen.
 const APP_KINDS: readonly KindMeta[] = [SQUARE_COVER, BACKGROUND, LOGO];
@@ -140,7 +141,9 @@ backdrop?: { current?: string;
   const app = game.kind === "app";
   const steam = game.source === "steam";
   const steamAppId = steam ? game.steamAppId ?? Number(game.sourceId) : 0;
-  const kinds = backdrop ? [BACKGROUND] : app ? APP_KINDS : game.emulationPlatform ? EMULATED_GAME_KINDS : PC_GAME_KINDS;
+  const arcade = game.emulationPlatform === "arcade" || game.emulationPlatform === "fbneo";
+  const kinds = backdrop ? [BACKGROUND] : app ? APP_KINDS : arcade ? ARCADE_GAME_KINDS
+    : game.emulationPlatform ? EMULATED_GAME_KINDS : PC_GAME_KINDS;
   const savedKinds = kinds;
   const [artTab, setArtTab] = useState<Exclude<ArtworkTab, "saved">>(
     backdrop ? "hero" : draft?.kind === "hero" || draft?.kind === "logo" || draft?.kind === "square_cover" ? draft.kind : "cover");
@@ -155,7 +158,15 @@ backdrop?: { current?: string;
   const [draftSource, setDraftSource] = useState<ArtworkProvider | "local">();
   // Andrea, 11 Dec: an emulated game has no store, so «Store and local files» isn't one of its sources.
   const emulated = !!game.emulationPlatform;
-  const chosenSource = draftSource ?? preferredArtworkSource(defaultSource);
+  // A port matched to the record of its first console is looked up there, where its boxes are.
+  const artworkPlatform = game.emulationAssociationPlatform ?? game.emulationPlatform;
+  // Andrea, 22 Dec: for emulated games only, the original cover opens on LaunchBox and the square cover on
+  // SteamGridDB, every time, whatever source Settings names for the other games.
+  const emulatedSource = !emulated ? undefined : kind === "cover" ? "launchbox" as const : kind === "square_cover" && hasSteamGridDbKey ? "steamgriddb" as const : undefined;
+  // A cover LaunchBox lacks still has to come from somewhere: the player may pick another source here. It
+  // lasts while this screen is open, so the next visit opens on the default above again.
+  const [emulatedSources, setEmulatedSources] = useState<Partial<Record<ArtKind, ArtworkProvider>>>({});
+  const chosenSource = draftSource ?? (emulated ? emulatedSources[kind] : undefined) ?? emulatedSource ?? preferredArtworkSource(defaultSource);
   const preferredSource = emulated && chosenSource === "local" ? undefined : chosenSource;
   const community = preferredSource !== "local";
   const supportsKind = (source: ArtworkProvider) => sourceSupports(source, kind) && !(draft && kind === "cover" && source === "ign");
@@ -234,7 +245,7 @@ backdrop?: { current?: string;
     provider === "steamgriddb" ? serverFilter : undefined]);
   const { gallery, more, setSentinel } = useArtworkPages(galleryKey, grid, async (cursor) => {
     if (provider !== "steamgriddb") return artworkProviderChoices(provider, kind, query, language(), product?.id, cursor,
-      game.emulationPlatform ?? (game.kind === "app" ? undefined : "windows"));
+      artworkPlatform ?? (game.kind === "app" ? undefined : "windows"));
     const filters = { ...filter, type: filter.type ?? "both" as const };
     const customQuery = query !== game.name ? query : undefined;
     return draft ? reviewArtworkChoices(game.name, kind, false, filters, customQuery, product?.id, cursor)
@@ -246,11 +257,11 @@ backdrop?: { current?: string;
     let live = true;
     setProducts([]);
     setProductNote("…");
-    void artworkProviderGames(provider, query, language(), game.emulationPlatform ?? undefined)
+    void artworkProviderGames(provider, query, language(), artworkPlatform ?? undefined)
       .then((items) => { if (live) { setProducts(items); setProductNote(items.length ? "" : t("No games found")); } })
       .catch((reason) => { if (live) setProductNote(errorText(reason)); });
     return () => { live = false; };
-  }, [panel, provider, query, game.emulationPlatform]);
+  }, [panel, provider, query, artworkPlatform]);
 
   useEffect(() => {
     if (!management || saved) return;
@@ -379,7 +390,7 @@ backdrop?: { current?: string;
     };
     // E56: each cover has its own tab, so a tab only offers to use the image for the other cover.
     return [
-      ...(kind !== "cover" ? [{ button: "x" as const, label: game.emulationPlatform ? "Force as original cover" : "Force as vertical cover", run: () => force("cover") }] : []),
+      ...(kind !== "cover" ? [{ button: "x" as const, label: arcade ? "Use as cover" : game.emulationPlatform ? "Force as original cover" : "Force as vertical cover", run: () => force("cover") }] : []),
       ...(kind !== "square_cover" ? [{ button: "y" as const, label: "Force as square cover", run: () => force("square_cover") }] : []),
     ];
   };
@@ -411,7 +422,11 @@ backdrop?: { current?: string;
     if (next === "steamgriddb" && !hasSteamGridDbKey) return openSteamGridDbSettings();
     if ((community ? provider : "local") === next) return;
     if (draft || backdrop) setDraftSource(next);
-    else {
+    else if (emulatedSource && next !== "local") {
+      // Saving it as the source of every game's covers changed nothing here: the default came first again.
+      setEmulatedSources((previous) => ({ ...previous, [kind]: next }));
+      void api.log("info", `artwork: source ${next} chosen for the ${kind} of an emulated game (default ${emulatedSource})`);
+    } else {
       const previous = useStore.getState().settings?.aster?.artworkSources;
       void patchAster({ artworkSources: { ...previous, [kind]: next } }).catch((error) => toast(errorText(error), "warn"));
     }

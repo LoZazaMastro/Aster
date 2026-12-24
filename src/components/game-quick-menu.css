@@ -61,17 +61,19 @@
   gap: clamp(10px, 1.05vw, 18px);
   min-height: max(46px, 4rem);
 }
-/* A row's explanation, shown for the row under the focus or the pointer. Space kept, no jump. */
+/* A row's explanation opens right under its row while the focus or the pointer is on it. Closed, it takes
+   no room at all: the negative margin gives back the gap the list would leave for it. */
 .game-property-note {
-  grid-column: -2;
-  min-height: calc(2lh + .3rem);
-  margin: 0;
+  display: grid;
+  grid-template-rows: 0fr;
+  margin-top: calc(-1 * clamp(8px, .9vw, 18px));
   opacity: 0;
-  translate: 0 .25rem;
-  transition: opacity var(--ui-dur-base) var(--ui-ease-out), translate var(--ui-dur-base) var(--ui-ease-out);
+  transition: grid-template-rows var(--ui-dur-base) var(--ui-ease-out), opacity var(--ui-dur-base) var(--ui-ease-out);
 }
-.game-property-note.is-shown { opacity: 1; translate: 0 0; }
-@media (prefers-reduced-motion: reduce) { .game-property-note { translate: none; } }
+.game-property-note > p { min-height: 0; margin: 0; overflow: hidden; padding-inline: max(7px, .7rem); }
+.game-property-note.is-shown { grid-template-rows: 1fr; opacity: 1; }
+.game-property-note.is-shown > p { padding-block: max(5px, .4rem) max(2px, .15rem); }
+@media (prefers-reduced-motion: reduce) { .game-property-note { transition: none; } }
 .game-launch-options-control { display: grid; min-width: 0; gap: max(6px, .45rem); }
 .game-launch-options-control .setup-input {
   width: 100%;
@@ -80,6 +82,12 @@
   font-size: max(12px, 1.12rem);
   transition-property: background-color, border-color, color;
 }
+/* «Game language»: Settings' dropdown laid out like the text fields above it, label over a full-width field. */
+.game-launch-options-control > .setup-news-region-row.setup-input-row {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: max(6px, .45rem);
+}
+.game-launch-options-control .settings-label-with-icon { display: inline-flex; align-items: center; gap: max(6px, .55rem); }
 .game-menu .game-launch-options-control .setup-input:is(.is-focused, :focus) {
   outline: none;
   box-shadow: 0 0 0 .18rem var(--accent), var(--ui-focus-halo);

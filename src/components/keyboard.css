@@ -242,7 +242,7 @@
   width: min(67rem, calc(100% - max(28px, 7rem)));
   margin: auto auto max(42px, 6.4rem);
 }
-.app:has(.aster-text-prompt, .aster-search-keyboard) > .hintbar,
+.app:is([data-shows~="aster-text-prompt"], [data-shows~="aster-search-keyboard"]) > .hintbar,
 .cc-fullscreen:has(.aster-text-prompt) .cc-control-band .hintbar {
   max-width: calc(100% - 1.4rem);
   justify-content: flex-end;
@@ -251,7 +251,7 @@
   font-size: max(11px, 1.12rem);
 }
 /* The ending group is positioned at the right edge. Give the starting group its own space. */
-.app:has(.aster-text-prompt, .aster-search-keyboard) > .hintbar[data-fit][data-has-start] { justify-content: flex-start; }
+.app:is([data-shows~="aster-text-prompt"], [data-shows~="aster-search-keyboard"]) > .hintbar[data-fit][data-has-start] { justify-content: flex-start; }
 .cc-fullscreen:has(.aster-text-prompt) .cc-control-band .hintbar {
   grid-column: 1 / -1;
   justify-self: end;

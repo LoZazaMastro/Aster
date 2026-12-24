@@ -2,13 +2,16 @@ import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { toSrc } from "../api";
 import { artEdge, hasFailed, isDecoded, isLocalArt, loadImage, Priority, thumbSrc } from "../artLoader";
+import { carriesFailure } from "../failureCodes";
 import { useScrollFocus } from "../hooks";
 import { musicFolders } from "../homeMedia";
 import { t } from "../i18n";
 import { useInput } from "../input";
 import { requestLocalTrackCover } from "../nowPlaying";
 import { useServiceLinks } from "../serviceLinks";
+import { playlistCover, spotifyCardPictures } from "../spotifyCatalog";
 import type { SpotifyLibraryKind } from "../spotifyConnect";
+import { spotifyPlaybackMessage } from "../spotifyConnect";
 import { toast, useStore } from "../store";
 import { AsterIcon } from "./AsterIcon";
 import { AsterLoader } from "./AsterLoader";
@@ -19,14 +22,15 @@ import { MusicTransportIcon } from "./MusicTransportIcon";
 import { PanelRowButton } from "./PanelList";
 import { SetupScroll } from "./SetupScroll";
 import { kindLabels, kinds, loadMusicFolders, musicCatalog, openMusicCollection, playMusicItem, playMusicTracks, rememberedMusicCollection,
-  rememberedSpotifyLibrary, spotifyLibrary, type MusicItem, type MusicPage, type MusicSource } from "./controlCenterMusicCatalog";
+  rememberedSpotifyLibrary, rememberedYouTubeLibrary, spotifyLibrary, youtubeLibrary, type MusicItem, type MusicPage, type MusicSource } from "./controlCenterMusicCatalog";
 
-export type MusicSourceEntry = { id: MusicSource; label: string; icon: "music" | "spotify" };
+export type MusicSourceEntry = { id: MusicSource; label: string; icon: "music" | "spotify" | "youtubeMusic" };
 
 /** The categories each source's library offers, in the order LB/RB walk them. */
 const categories: Record<MusicSource, SpotifyLibraryKind[]> = {
   local: ["tracks", "albums", "artists"],
   spotify: ["playlists", "albums", "artists", "tracks"],
+  youtubeMusic: ["playlists", "albums", "artists", "tracks"],
 };
 /** Rows drawn at a time: more follow as the list scrolls towards its end. */
 const STEP = 100;
@@ -53,6 +57,9 @@ const localCovers = new Map<string, string | null>();
 
 /** The row's picture; `undefined` while a local track's cover has not been read yet. */
 function artOf(item: MusicItem): string | null | undefined {
+  if (item.kind === "playlist" && item.collection) {
+    return playlistCover(item.art, spotifyCardPictures("playlist:" + item.collection.id)?.square, item.collection.coverById) ?? null;
+  }
   if (item.art) return item.art;
   const path = item.kind !== "artist" ? item.local?.path : undefined;
   return path ? localCovers.get(path) : null;
@@ -180,7 +187,7 @@ function ListScroll({ viewport, scroll, label, more, hasMore, loadingMore, child
   useLayoutEffect(() => {
     const node = own.current;
     if (!node) return;
-    if (scroll) node.scrollTop = scroll;
+    if (scroll) node.scrollTo({ top: scroll, behavior: "instant" });
     viewport.current = node;
     return () => { if (viewport.current === node) viewport.current = null; };
     // Once, as the list mounts.
@@ -221,14 +228,16 @@ export function ControlCenterMusicLibrary({ sources, source, selectSource, back,
   const prefs = useStore((state) => state.settings?.aster);
   const spotifyLinked = useServiceLinks((state) => state.spotifyProfile || state.spotifyWeb);
   const folderKey = JSON.stringify(musicFolders(prefs).map((folder) => folder.path));
-  const local = useRef<{ key: string; data: Promise<MusicItem[]> } | null>(null);
-  const [chosen, setChosen] = useState<Record<MusicSource, SpotifyLibraryKind>>({ local: "tracks", spotify: "playlists" });
-  const [trails, setTrails] = useState<Record<MusicSource, Frame[]>>({ local: [], spotify: [] });
+  const local = useRef<{ key: string; data: ReturnType<typeof loadMusicFolders> } | null>(null);
+  const [chosen, setChosen] = useState<Record<MusicSource, SpotifyLibraryKind>>({ local: "tracks", spotify: "playlists", youtubeMusic: "playlists" });
+  const [trails, setTrails] = useState<Record<MusicSource, Frame[]>>({ local: [], spotify: [], youtubeMusic: [] });
   const category = chosen[source];
   const trail = trails[source];
   const opened = trail.at(-1)?.item;
   const [view, setView] = useState<View>();
   const [revision, setRevision] = useState(0);
+  const localRevision = useRef(0);
+  const sameScan = () => source !== "local" || revision === localRevision.current;
   /** A level that could not be read is asked again with A. */
   const [attempt, setAttempt] = useState(0);
   const [limit, setLimit] = useState(STEP);
@@ -253,7 +262,7 @@ export function ControlCenterMusicLibrary({ sources, source, selectSource, back,
   const live = active && present;
   const sourceIndex = Math.max(0, sources.findIndex(({ id }) => id === source));
 
-  const base = source === "local" ? `local|${folderKey}|${revision}` : `spotify|${spotifyLinked}`;
+  const base = source === "local" ? `local|${folderKey}|${revision}` : source === "spotify" ? `spotify|${spotifyLinked}` : source;
   const keyFor = (frames: Frame[], kind = category) => frames.length ? `${base}|open|${frames.map(({ item }) => item.id).join(">")}` : `${base}|${kind}`;
   const levelKey = keyFor(trail);
 
@@ -267,19 +276,26 @@ export function ControlCenterMusicLibrary({ sources, source, selectSource, back,
 
   /** A level's list: a category of the library, or an opened collection. */
   const loadLevel = (item: MusicItem | undefined, kind: SpotifyLibraryKind, isLive: () => boolean = () => true, progress?: (page: MusicPage) => void) =>
-    item ? openMusicCollection(source, item)
+    item ? openMusicCollection(source, item, isLive, progress)
       : source === "spotify" && spotifyLinked ? spotifyLibrary(kind, isLive, progress)
+        : source === "youtubeMusic" ? youtubeLibrary(kind, isLive, progress)
         : musicCatalog(source, "library", "", kind, undefined, getLocal);
   const knownLevel = (key: string, item: MusicItem | undefined, kind: SpotifyLibraryKind) => pages.current.get(key)
-    ?? (item ? rememberedMusicCollection(source, item) : source === "spotify" && spotifyLinked ? rememberedSpotifyLibrary(kind) : undefined);
+    ?? (item ? rememberedMusicCollection(source, item) : source === "spotify" && spotifyLinked ? rememberedSpotifyLibrary(kind) : source === "youtubeMusic" ? rememberedYouTubeLibrary(kind) : undefined);
   const rowsOf = (page: MusicPage, item: MusicItem | undefined): Row[] => withActions(page.items, item);
 
-  useEffect(() => {
-    if (source !== "local") return;
-    const refresh = () => { local.current = null; setRevision((n) => n + 1); };
+  useLayoutEffect(() => {
+    const refresh = () => {
+      local.current = null;
+      for (const key of pages.current.keys()) if (key.startsWith("local|")) pages.current.delete(key);
+      // A local trail holds the previous scan's tracks and artist portraits.
+      setTrails(old => old.local.length ? { ...old, local: [] } : old);
+      setRevision(++localRevision.current);
+    };
+    if (local.current && local.current.key !== folderKey) refresh();
     window.addEventListener("aster:music-library-refreshed", refresh);
     return () => window.removeEventListener("aster:music-library-refreshed", refresh);
-  }, [source]);
+  }, [folderKey]);
 
   // The level to show: from what is known at once (with its first pictures decoded) or once read.
   useEffect(() => {
@@ -288,42 +304,59 @@ export function ControlCenterMusicLibrary({ sources, source, selectSource, back,
     const kind = category;
     const back = restore.current?.key === levelKey ? restore.current : undefined;
     restore.current = undefined;
-    const current = () => request.current === version;
+    const current = () => request.current === version && sameScan();
+    const known = knownLevel(levelKey, item, kind);
+    // Showing a remembered page can fill the visit cache synchronously.
+    const needsRead = !pages.current.has(levelKey) || known?.loading || known?.incomplete;
     let committed = false;
+    let latest: MusicPage | undefined;
+    const loader = known ? 0 : window.setTimeout(() => {
+      if (current() && !committed) setView({ key: levelKey + "|loading", rows: [] });
+    }, 140);
+
     const commit = (page: MusicPage) => {
       if (!current()) return;
-      committed = true;
-      // A list that could not be read, or came back empty, is not kept: going back to it, or A,
-      // asks again.
       if (!page.message && page.items.length) pages.current.set(levelKey, page);
+      if (committed) {
+        setView(old => old?.key === levelKey ? { ...old, page, rows: rowsOf(page, item) } : old);
+        return;
+      }
+      committed = true;
+      window.clearTimeout(loader);
       setView({ key: levelKey, page, rows: rowsOf(page, item), scroll: back?.scroll });
       setSelection(back?.selection);
       setLimit(back?.limit ?? STEP);
       setLoadingMore(false);
     };
-    // The list as it is now read: the rows change in place, the selection stays on its row.
+
+    let waitingForArt = false;
     const refresh = (page: MusicPage) => {
       if (!current()) return;
-      if (!committed) return show(page);
-      // A reading that came back empty never takes the place of a list already shown.
-      if (!page.items.length && !page.loading && pages.current.get(levelKey)?.items.length) return;
-      pages.current.set(levelKey, page);
-      setView((old) => old?.key === levelKey ? { ...old, page, rows: rowsOf(page, item) } : old);
-    };
-    const show = (page: MusicPage) => {
+      // Preserve usable rows if a refresh returns empty. Never leave a finished read spinning.
+      if (!page.items.length && latest?.items.length) {
+        if (page.loading) return;
+        latest = { ...latest, loading: false };
+        commit(latest);
+        pages.current.delete(levelKey);
+        return;
+      }
+      latest = page;
+      if (committed) return commit(page);
       const list = rowsOf(page, item);
-      const first = firstRows(list, Math.max(0, list.findIndex((row) => row.id === back?.selection)));
+      const first = firstRows(list, Math.max(0, list.findIndex(row => row.id === back?.selection)));
       if (artReady(first)) return commit(page);
-      void withTimeout(prepareArt(first, Priority.now), ART_WAIT).then(() => { if (!committed) commit(page); });
+      // One bounded wait per visit. A newer result may arrive before the first images decode.
+      if (waitingForArt) return;
+      waitingForArt = true;
+      const reveal = () => { if (!committed && latest) commit(latest); };
+      void withTimeout(prepareArt(first, Priority.now), ART_WAIT).then(reveal, reveal);
     };
-    const known = knownLevel(levelKey, item, kind);
-    const loader = known ? 0 : window.setTimeout(() => { if (current()) setView({ key: levelKey + "|loading", rows: [] }); }, 140);
-    if (known) show(known);
-    // Read again unless this visit read it already: a remembered Spotify list is refreshed.
-    if (!known || !pages.current.has(levelKey) || known.loading) {
+
+    if (known) refresh(known);
+    if (needsRead) {
       void loadLevel(item, kind, current, refresh).then(refresh, (reason) => {
-        if (!current() || committed) return;
-        commit({ items: [], message: String(reason).includes("not-connected") ? "Not connected" : String(reason).includes("signed-out") ? "Spotify signed you out: link it again in Settings" : LOAD_FAILED });
+        refresh({ items: [], message: carriesFailure(String(reason), "spotify.not_connected") ? "Not connected"
+          : carriesFailure(String(reason), "spotify.signed_out") ? "Spotify signed you out: link it again in Settings" : LOAD_FAILED });
       });
     }
     return () => { ++request.current; window.clearTimeout(loader); };
@@ -344,6 +377,7 @@ export function ControlCenterMusicLibrary({ sources, source, selectSource, back,
       const known = pages.current.get(key);
       if (known) { void prepareArt(firstRows(withActions(known.items), 0), Priority.preload); continue; }
       void loadLevel(undefined, kind).then((page) => {
+        if (!sameScan()) return;
         // An empty list read ahead is not kept: opening the category reads it again.
         if (!pages.current.has(key) && page.items.length && !page.message) pages.current.set(key, page);
         void prepareArt(firstRows(withActions(page.items), 0), Priority.preload);
@@ -363,10 +397,11 @@ export function ControlCenterMusicLibrary({ sources, source, selectSource, back,
       if (readingAhead.current) return;
       readingAhead.current = true;
       void openMusicCollection(source, current).then((page) => {
+        if (!sameScan()) return;
         if (!pages.current.has(key) && page.items.length) pages.current.set(key, page);
         void prepareArt(firstRows(rowsOf(page, current), 0), Priority.preload);
       }, () => {}).finally(() => { readingAhead.current = false; });
-    }, source === "spotify" ? 450 : 150);
+    }, source === "local" ? 150 : 450);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, current?.id, shownKey]);
@@ -434,6 +469,16 @@ export function ControlCenterMusicLibrary({ sources, source, selectSource, back,
   }
 
   function run(work: () => Promise<void>) {
+    // The receiver confirms playback asynchronously. Another Spotify choice can
+    // replace a slow load without waiting for the first song to start.
+    if (source === "spotify") {
+      void work().catch((error) => toast(spotifyPlaybackMessage(error), "warn"));
+      return;
+    }
+    if (source === "youtubeMusic") {
+      void work().catch(() => toast(t("Could not open YouTube Music"), "warn"));
+      return;
+    }
     if (playing.current) return;
     playing.current = true;
     void work().catch(() => toast(t("Could not control playback"), "warn")).finally(() => { playing.current = false; });
@@ -459,6 +504,12 @@ export function ControlCenterMusicLibrary({ sources, source, selectSource, back,
   useInput((action) => {
     if (action === "b") return up();
     const list = categories[source];
+    // L2 / R2: the source before and after, as far as the first and the last.
+    if ((action === "lt" || action === "rt") && sources.length > 1) {
+      const next = sources[sources.findIndex(({ id }) => id === source) + (action === "lt" ? -1 : 1)];
+      if (!next) return "edge";
+      return changeSource(next.id);
+    }
     if (action === "lb" || action === "rb") {
       // Categories change only at the top: inside a collection, B goes back first.
       if (trail.length) return "edge";

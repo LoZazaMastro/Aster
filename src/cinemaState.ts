@@ -224,7 +224,7 @@ export function watchCinemaDownloadCompletions() {
   return () => { active = false; unlisten?.(); };
 }
 /** Downloads still on their way, for the pill in the top bar; `openDownloads` asks the Stremio tab for its Downloads page. */
-export const useCinemaDownloadActivity = create<{ jobs: CinemaDownload[]; openDownloads: number }>(() => ({ jobs: [], openDownloads: 0 }));
+export const useCinemaDownloadActivity = create<{ jobs: CinemaDownload[]; openDownloads: number; confirmedAt: number }>(() => ({ jobs: [], openDownloads: 0, confirmedAt: 0 }));
 const inProgress = (job: CinemaDownload) => !job.transient && (job.status === "queued" || job.status === "resolving" || job.status === "downloading");
 /** What the top bar calls a download: the film, or the series with its season and episode. */
 export function cinemaDownloadName(job: CinemaDownload) {
@@ -242,11 +242,14 @@ async function refreshCinemaDownloadActivity() {
   activityTimer = undefined;
   if (!activityWatchers) return;
   const revision = ++activityRevision;
-  let active: CinemaDownload[] = useCinemaDownloadActivity.getState().jobs;
-  try { active = (await cinemaDownloadJobs()).filter((job) => inProgress(job) || !job.transient && job.status === "paused"); }
+  let { jobs: active, confirmedAt } = useCinemaDownloadActivity.getState();
+  try {
+    active = (await cinemaDownloadJobs()).filter((job) => inProgress(job) || !job.transient && job.status === "paused");
+    confirmedAt = performance.now();
+  }
   catch (error) { console.warn("Cinema download activity", error); }
   if (!activityWatchers || revision !== activityRevision) return;
-  useCinemaDownloadActivity.setState({ jobs: active });
+  useCinemaDownloadActivity.setState({ jobs: active, confirmedAt });
   window.clearTimeout(activityTimer);
   // Nothing on its way: a slow look is enough, since starting or resuming a download refreshes at once.
   activityTimer = window.setTimeout(() => void refreshCinemaDownloadActivity(), active.some(inProgress) ? 1500 : 20000);

@@ -304,6 +304,102 @@ mod controls {
     }
 }
 
+/// Sleep, never hibernation, with the power plan and the wake timers as they are. Windows answers only
+/// once the PC is awake again, so this returns after the sleep.
+#[cfg(windows)]
+fn sleep() -> Result<(), String> {
+    crate::log::info("power: sleep asked from Aster");
+    if unsafe { windows_sys::Win32::System::Power::SetSuspendState(false, false, false) } {
+        return Ok(());
+    }
+    crate::log::warn(&format!("power: Windows refused to sleep ({})", std::io::Error::last_os_error()));
+    Err("Windows could not put the PC to sleep".into())
+}
+
+#[cfg(not(windows))]
+fn sleep() -> Result<(), String> {
+    Err("Windows could not put the PC to sleep".into())
+}
+
+/// Whether one of Aster's own windows is the one in front. Empty while no window is, as on the lock screen.
+#[cfg(windows)]
+fn aster_in_front() -> Option<bool> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.is_null() { return None; }
+        let mut pid = 0;
+        GetWindowThreadProcessId(front, &mut pid);
+        Some(pid == std::process::id())
+    }
+}
+
+#[cfg(windows)]
+static WAKING: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+#[cfg(windows)]
+static IN_FRONT_AT_SLEEP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Follows the PC going to sleep and waking, whoever asked for the sleep (Aster's menu, the power button, a
+/// laptop's lid). Aster in front when the PC went to sleep is in front again when it wakes; a game or another
+/// program in front is left where it was.
+#[cfg(windows)]
+pub fn watch_sleep(app: &AppHandle) {
+    use windows_sys::Win32::System::Power::{PowerRegisterSuspendResumeNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS};
+    use windows_sys::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
+    if WAKING.set(app.clone()).is_err() { return; }
+    // Windows reads these for as long as it reports to Aster: until Aster closes.
+    let report = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(sleep_changed), Context: std::ptr::null_mut() }));
+    let mut registration = std::ptr::null_mut();
+    let error = unsafe { PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, (report as *mut DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS).cast(), &mut registration) };
+    if error != 0 { crate::log::warn(&format!("power: sleep and wake are not followed (error {error})")); }
+}
+
+#[cfg(not(windows))]
+pub fn watch_sleep(_: &AppHandle) {}
+
+#[cfg(windows)]
+unsafe extern "system" fn sleep_changed(_context: *const core::ffi::c_void, kind: u32, _setting: *const core::ffi::c_void) -> u32 {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND};
+    if kind == PBT_APMSUSPEND {
+        let front = aster_in_front() == Some(true);
+        IN_FRONT_AT_SLEEP.store(front, Ordering::Release);
+        crate::log::info(&format!("power: the PC is going to sleep, Aster in front={front}"));
+    } else if kind == PBT_APMRESUMEAUTOMATIC {
+        let front = IN_FRONT_AT_SLEEP.swap(false, Ordering::AcqRel);
+        crate::log::info(&format!("power: the PC is awake, Aster was in front={front}"));
+        // Windows waits for this report to return: the window is looked after from a thread of its own.
+        if front { let _ = std::thread::Builder::new().name("Aster wake".into()).spawn(return_after_wake); }
+    }
+    0
+}
+
+/// After a wake Windows can leave no window in front, or show its lock screen first. Aster waits for a window
+/// to be in front again and comes forward only when that window is not its own. It starts nothing.
+#[cfg(windows)]
+fn return_after_wake() {
+    use std::time::{Duration, Instant};
+    let Some(app) = WAKING.get() else { return };
+    let woke = Instant::now();
+    std::thread::sleep(Duration::from_millis(1500));
+    let front = loop {
+        if let Some(front) = aster_in_front() { break Some(front); }
+        // Nobody signed in again: Windows puts the window back itself at the next sign-in.
+        if woke.elapsed() > Duration::from_secs(600) { break None; }
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    let game = unsafe { crate::launcher::foreground_is_tracked_game(windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()) };
+    match front {
+        Some(true) => crate::log::info("power: Aster is in front after the wake"),
+        Some(false) if game => crate::log::info("power: a game is in front after the wake, left there"),
+        Some(false) => {
+            crate::launcher::to_front(app);
+            crate::log::info("power: Aster brought back in front after the wake");
+        }
+        None => crate::log::info("power: no window in front ten minutes after the wake, nothing done"),
+    }
+}
+
 pub fn action(app: &AppHandle, action: &str) -> Result<(), String> {
     use crate::gaming_mode::{self, ModeRequest};
     let shutdown = |args: &[&str]| {
@@ -317,6 +413,7 @@ pub fn action(app: &AppHandle, action: &str) -> Result<(), String> {
         command.args(args).spawn().map(|_| ()).map_err(|e| e.to_string())
     };
     match action {
+        "sleep" => sleep(),
         "shutdown" => shutdown(&["/s", "/t", "0"]),
         "restart" => shutdown(&["/r", "/t", "0"]),
         "desktop" => gaming_mode::switch(app, ModeRequest::Desktop),

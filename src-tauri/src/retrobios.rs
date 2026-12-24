@@ -1,4 +1,6 @@
-//! Match local BIOS copies against RetroBIOS metadata and fetch pinned xemu system files.
+//! Match local BIOS copies against RetroBIOS metadata and fetch pinned system files.
+pub(crate) mod catalog;
+mod fetch;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -43,13 +45,20 @@ fn read_exact_file(path: &Path, size: u64) -> Option<Vec<u8>> {
 fn stage(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let folder = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
-    let temp = folder.join(".aster-firmware.part");
-    let result = (|| {
-        let mut file = fs::File::create(&temp)?;
+    if !folder.ancestors().all(crate::emulators::rom_discovery::plain_path) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut nonce = [0; 8];
+    getrandom::getrandom(&mut nonce).map_err(|_| std::io::ErrorKind::Other)?;
+    let temp = folder.join(format!(".aster-firmware-{:016x}.part", u64::from_le_bytes(nonce)));
+    let file = fs::File::create_new(&temp)?;
+    let stage_path = temp.clone();
+    let result = (move || {
+        let mut file = file;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temp, path)
+        crate::emulator_bios::publish_file(&stage_path, path, false)
     })();
     if result.is_err() { let _ = fs::remove_file(temp); }
     result
@@ -86,6 +95,24 @@ pub(crate) fn stage_aliases(files: &[PathBuf], cache: &Path) -> Vec<PathBuf> {
         }
     }
     ready.into_iter().collect()
+}
+
+/// A manual import can point at a single renamed file, outside the shared BIOS
+/// folder. Return a destination name only for a complete catalogue match.
+pub(crate) fn local_name(path: &Path, size: u64, budget: &mut u64) -> Option<&'static str> {
+    let catalogue = CATALOGUE.as_ref()?;
+    if !(1..=8 << 20).contains(&size) || !catalogue.files.iter().any(|entry| entry.size == size) {
+        return None;
+    }
+    *budget = budget.checked_sub(size)?;
+    let hash = digest(&read_exact_file(path, size)?);
+    unique_name(catalogue, size, &hash)
+}
+
+fn unique_name<'a>(catalogue: &'a Catalogue, size: u64, hash: &str) -> Option<&'a str> {
+    let mut matched = catalogue.files.iter().filter(|entry| entry.size == size && entry.sha256 == hash);
+    let name = &matched.next()?.name;
+    (basename(name) && matched.all(|other| other.name == *name)).then_some(name.as_str())
 }
 
 pub(crate) fn matches_named_file(path: &Path, name: &str) -> bool {
@@ -132,12 +159,14 @@ fn asset_host(url: &reqwest::Url) -> bool {
     url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
         && url.port().is_none()
         && matches!(url.host_str(), Some("github.com" | "release-assets.githubusercontent.com" |
-            "objects.githubusercontent.com" | "www.mirrorservice.org"))
+            "objects.githubusercontent.com"))
 }
 
 fn package_source(url: &reqwest::Url, version: &str, filename: &str) -> bool {
     match filename {
-        "xbox_hdd.qcow2" => asset_host(url),
+        "xbox_hdd.qcow2" => asset_host(url) && url.host_str() == Some("github.com")
+            && url.query().is_none() && url.fragment().is_none()
+            && url.path() == format!("/xemu-project/xemu-dashboard/releases/download/{version}/{filename}"),
         "mcpx_1.0.bin" | "Complex_4627.bin" => {
             url.scheme() == "https" && url.host_str() == Some("raw.githubusercontent.com")
                 && url.username().is_empty() && url.password().is_none() && url.port().is_none()
@@ -159,11 +188,13 @@ pub(crate) fn package_path(folder: &Path, package: &Package) -> Option<PathBuf> 
 pub(crate) async fn download(folder: &Path, package: &Package) -> Result<(), &'static str> {
     if package_path(folder, package).is_some() { return Ok(()); }
     let pin = package_pin(package).ok_or("Firmware source is not pinned")?;
-    let version = pin.version.clone();
+
     let filename = package.filename;
     let client = reqwest::Client::builder().https_only(true).user_agent("Aster/0.1")
         .timeout(Duration::from_secs(60)).redirect(reqwest::redirect::Policy::custom(move |redirect| {
-            if redirect.previous().len() >= 4 || !package_source(redirect.url(), &version, filename) {
+            if redirect.previous().len() >= 4 || filename != "xbox_hdd.qcow2"
+                || !asset_host(redirect.url()) || !matches!(redirect.url().host_str(),
+                    Some("release-assets.githubusercontent.com" | "objects.githubusercontent.com")) {
                 return redirect.error("Unexpected firmware redirect");
             }
             redirect.follow()
@@ -187,6 +218,20 @@ pub(crate) async fn download(folder: &Path, package: &Package) -> Result<(), &'s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_alias_requires_one_safe_name_for_the_exact_bytes() {
+        let hash = digest(b"synthetic firmware");
+        let entry = |name: &str| Identity { name: name.into(), size: 18, sha256: hash.clone() };
+        let mut catalogue = Catalogue { files: vec![entry("example.bin")] };
+        assert_eq!(unique_name(&catalogue, 18, &hash), Some("example.bin"));
+        assert_eq!(unique_name(&catalogue, 17, &hash), None);
+        assert_eq!(unique_name(&catalogue, 18, &digest(b"synthetic firmwarE")), None);
+        catalogue.files.push(entry("other.bin"));
+        assert_eq!(unique_name(&catalogue, 18, &hash), None);
+        catalogue.files = vec![entry("../outside.bin")];
+        assert_eq!(unique_name(&catalogue, 18, &hash), None);
+    }
 
     #[test]
     fn only_known_https_hosts_can_serve_the_pin() {

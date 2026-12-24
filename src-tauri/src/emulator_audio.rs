@@ -43,6 +43,8 @@ pub(super) fn supported(profile: &Profile) -> &'static [AudioLayout] {
         "dolphin" if managed_emulator(binary, "dolphin", "Dolphin.exe", "portable.txt")
             && !super::dolphin_uses_explicit_profile(supplied()) => TWO,
         "cemu" if file_profile(binary, FileFormat::Cemu).is_some() => TWO,
+        // xbased mixes stereo or 5.1 (its `audio` option), set on the command line at each launch.
+        "xbased" if super::xbased_setup::managed(binary).is_some() && !super::xbased_setup::own_configuration(supplied()) => TWO,
         "rpcs3" if file_profile(binary, FileFormat::Rpcs3).is_some() && !explicit_rpcs3(supplied()) => THREE,
         _ => &[],
     }
@@ -119,13 +121,15 @@ fn file_profile(binary: &Path, format: FileFormat) -> Option<AudioFile> {
     })
 }
 
+pub(super) const CEMU_DEFAULT: &str = "<content><check_update>false</check_update><Graphic><api>1</api></Graphic><Audio><TVChannels>1</TVChannels></Audio></content>\n";
+
 fn initialize_cemu(configuration: &Path) -> Result<(), &'static str> {
     // Cemu opens Getting Started when the portable settings file is absent.
     // Keep its first-run Vulkan and stereo defaults, and let Aster manage updates.
     if read_firmware_config(configuration, SETUP_ERROR)?.is_none() {
         write_emulator_config(
             configuration, None,
-            "<content><check_update>false</check_update><Graphic><api>1</api></Graphic><Audio><TVChannels>1</TVChannels></Audio></content>\n",
+            CEMU_DEFAULT,
             SETUP_ERROR,
         )?;
     }
@@ -265,7 +269,10 @@ pub(super) fn prepare_file(binary: &Path, preset: &str, args: &[String], layout:
     if matches!(format, FileFormat::Cemu) {
         initialize_cemu(&file.configuration)?;
         if let Some(portable) = file.configuration.parent() {
-            if let Err(error) = super::emulator_motion::prepare_cemu(portable) {
+            let sdl3 = binary.parent().zip(binary.file_name().and_then(|name| name.to_str()))
+                .is_some_and(|(folder, program)| super::emulator_motion::uses_sdl3(folder, program));
+            if sdl3 { crate::log::info("cemu: built with SDL 3, pads named its way"); }
+            if let Err(error) = super::emulator_motion::prepare_cemu(portable, sdl3) {
                 crate::log::warn(error);
             }
         }

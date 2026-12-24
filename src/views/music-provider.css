@@ -329,6 +329,7 @@ html:not([data-pointer-navigation]) .music-provider :is(.spotify-shelf, .music-p
 /* The album backdrop (blurred cover) is shared with the local albums: music-big-picture.css. */
 /* Track rows: identical height whatever the title contains or whether the row is selected. */
 .music-provider .spotify-track-list > .music-provider-item.is-track-result {
+  padding-inline: clamp(16px, 1.65rem, 42px);
   box-sizing: border-box;
   height: clamp(56px, 4.9rem, 120px);
   min-height: 0;
@@ -443,7 +444,7 @@ html:not([data-pointer-navigation]) .spotify-browse .gp-rail[data-home-shelf] .h
 .spotify-track-list .music-provider-item > .spotify-track-number {
   grid-row: 1 / span 2;
   width: clamp(38px, 3.4rem, 82px);
-  text-align: center;
+  text-align: start;
   color: var(--ink-2);
   font-size: max(14px, 1.3rem);
   font-weight: 560;

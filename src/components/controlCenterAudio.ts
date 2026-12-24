@@ -4,6 +4,8 @@ import { connectSpeakerOutput, readSpeakerLevels } from "../speakerCalibration";
 
 export type Layout = 2 | 6 | 8;
 export type TestSound = "Tone" | "Pulse" | "Chime";
+/** The one test failure the panel shows as it is; it carries `code: "audio.layout_unsupported"`. */
+export const LAYOUT_UNSUPPORTED = "The current device cannot output this speaker layout";
 
 export const SPEAKERS: Record<Layout, string[]> = {
   2: ["Front left", "Front right"],
@@ -77,7 +79,7 @@ export async function playSpeakerTest(layout: Layout, channels: number[], volume
 
   const output = audio.destination;
   const outputChannels = supportedOutput(output.maxChannelCount, format);
-  if (outputChannels < layout) throw Error("The current device cannot output this speaker layout");
+  if (outputChannels < layout) throw Object.assign(Error(LAYOUT_UNSUPPORTED), { code: "audio.layout_unsupported" });
   // Keep the speaker stream on the device's supported surround format, even for a stereo test.
   // On HDMI this also avoids switching formats when the test layout changes.
   if (output.channelCount !== outputChannels) output.channelCount = outputChannels;

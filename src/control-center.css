@@ -17,10 +17,13 @@ html.aster-control-center-window, html.aster-control-center-window body,
 .game-veil { position: absolute; inset: 0; z-index: 57; background: var(--ui-canvas); opacity: 0; visibility: hidden; pointer-events: none;
   transition: opacity .24s var(--ui-ease-out), visibility 0s .24s; }
 .game-veil.is-on { opacity: 1; visibility: visible; transition: none; }
+/* Home shortcuts sit above the veil. Reveal them with the scene, never alone
+   on the first frame after a game exits. Panel hints live in their own slot. */
+.app > .game-veil.is-on ~ .hintbar { visibility: hidden; animation: none; }
 /* A launch has its own curtain underneath: the veil does not fade over it. */
 .game-veil.is-cut { transition: none; }
 /* Once the center is opaque, skip painting the covered views and hero until its exit fade. */
-.app:is(:has(> .cc-fullscreen[data-covers-background]), :has(> .game-veil.is-on):has(> .cc-fullscreen))
+.app:is([data-shows~="top-cc-fullscreen-data-covers-background"][data-shows~="top-cc-fullscreen-data-covers-background"], :has(> .game-veil.is-on):has(> .cc-fullscreen))
   > .aster-scene:not([data-dashboard-preview]) > :is(.bg, .view) { content-visibility: hidden; }
 
 .cc-fullscreen .cc {
@@ -292,7 +295,7 @@ html.aster-control-center-window, html.aster-control-center-window body,
   opacity: 1;
   visibility: visible;
 }
-.app:has(.cc-fullscreen) > .hintbar { display: none; }
+.app[data-shows~="cc-fullscreen"] > .hintbar { display: none; }
 .cc-hint-slot, .cc-hint-reserve { display: grid; min-width: 0; }
 .cc-hint-slot { grid-column: 2; grid-template-columns: minmax(0, 1fr); flex: 1; }
 .cc-control-band > .cc-hint-slot:only-child { grid-column: 1 / -1; }

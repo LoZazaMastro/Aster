@@ -1,0 +1,55 @@
+.details-actions .details-command[data-details-action="hltb"] {
+  padding-block: 0;
+}
+.details-option > .playtime-label[data-expanded] {
+  grid-template-columns: minmax(0, 1fr);
+  opacity: 1;
+}
+.details-option > .playtime-label[data-expanded] > span { margin-inline-start: .68rem; }
+.playtime-width {
+  display: grid;
+  align-items: center;
+  /* Match the clear space inside the H's 24-unit viewBox. */
+  box-sizing: content-box;
+  padding-inline-end: calc(max(14px, 1.45rem) * 5.55 / 24);
+  transition: width .32s var(--ease);
+}
+.playtime-value {
+  display: grid;
+  width: max-content;
+  text-align: start;
+  line-height: 1;
+  font-size: max(7.5px, .69rem);
+  font-weight: 550;
+  gap: .09rem;
+}
+.playtime-value strong {
+  font-size: max(12px, 1.3875rem);
+  font-weight: 525;
+  letter-spacing: -.02em;
+}
+.playtime-label[data-cycle] .playtime-value {
+  animation: playtime-cycle 4s ease both infinite;
+}
+@keyframes playtime-cycle {
+  0%, 100% { opacity: 0; }
+  7%, 94% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .playtime-label[data-cycle] .playtime-value { animation: none; }
+  .playtime-width { transition: none; }
+}
+.playtime-card .keyflow-steps:empty { display: none; }
+.playtime-list { margin: 0; }
+.playtime-list > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1.5rem;
+  padding-block: .72rem;
+  font-size: 1.25rem;
+  font-weight: 550;
+}
+.playtime-list > div + div { border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
+.playtime-list dd { margin: 0; text-align: end; }
+.playtime-list strong { font-size: 1.55rem; font-weight: 750; }

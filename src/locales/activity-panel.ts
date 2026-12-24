@@ -18,6 +18,14 @@ const entries = [
   ["Steam didn't take {count} updates", "Steam non ha accettato {count} aggiornamenti", "Steam n’a pas pris {count} mises à jour", "Steam hat {count} Updates nicht übernommen", "Steam no aceptó {count} actualizaciones", "Steam не принял обновлений: {count}"],
   ["Couldn't resume {name}: {error}", "Impossibile riprendere {name}: {error}", "Impossible de reprendre {name} : {error}", "{name} konnte nicht fortgesetzt werden: {error}", "No se pudo reanudar {name}: {error}", "Не удалось продолжить {name}: {error}"],
   ["Steam scheduled it for {date}", "Steam l’ha programmato per {date}", "Steam l’a programmée pour le {date}", "Von Steam geplant für {date}", "Steam la programó para el {date}", "Steam запланировал на {date}"],
+  ["Paused while a game is running", "In pausa durante il gioco", "En pause pendant qu’un jeu est en cours", "Pausiert, solange ein Spiel läuft", "En pausa mientras hay un juego en curso", "Приостановлено, пока идёт игра"],
+  ["No progress while a game is running", "Download fermo durante il gioco", "Aucune progression pendant qu’un jeu est en cours", "Kein Fortschritt, solange ein Spiel läuft", "Sin avance mientras hay un juego en curso", "Нет прогресса, пока идёт игра"],
+  // The step a download or a move is really at (util.ts installLabel, gameMove.ts).
+  ["Verifying files…", "Verifica dei file…", "Vérification des fichiers…", "Dateien werden geprüft…", "Verificando archivos…", "Проверка файлов…"],
+  ["Verifying files… {percent}%", "Verifica dei file… {percent}%", "Vérification des fichiers… {percent} %", "Dateien werden geprüft… {percent} %", "Verificando archivos… {percent} %", "Проверка файлов… {percent}%"],
+  ["Waiting to retry · {time}", "In attesa di riprovare · {time}", "En attente d’un nouvel essai · {time}", "Warten auf neuen Versuch · {time}", "Esperando para reintentar · {time}", "Ожидание повтора · {time}"],
+  ["Retrying…", "Nuovo tentativo…", "Nouvel essai…", "Neuer Versuch…", "Reintentando…", "Повторная попытка…"],
+  ["File in use · retrying in {time}", "File in uso · nuovo tentativo tra {time}", "Fichier utilisé · nouvel essai dans {time}", "Datei wird verwendet · neuer Versuch in {time}", "Archivo en uso · reintento en {time}", "Файл занят · повтор через {time}"],
 ] as const;
 
 export const activityPanelStrings = Object.fromEntries(["it", "fr", "de", "es", "ru"].map((language, index) => [

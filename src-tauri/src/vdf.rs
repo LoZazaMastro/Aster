@@ -47,7 +47,7 @@ enum Token {
     Text(String),
 }
 
-fn tokenize(src: &str) -> Vec<Token> {
+fn tokenize(src: &str, strict: bool) -> Option<Vec<Token>> {
     let mut out = Vec::new();
     let mut chars = src.chars().peekable();
     while let Some(c) = chars.next() {
@@ -64,20 +64,29 @@ fn tokenize(src: &str) -> Vec<Token> {
             }
             '"' => {
                 let mut s = String::new();
+                let mut closed = false;
                 while let Some(c) = chars.next() {
                     match c {
-                        '"' => break,
+                        '"' => {
+                            closed = true;
+                            break;
+                        }
                         '\\' => match chars.next() {
                             Some('n') => s.push('\n'),
                             Some('t') => s.push('\t'),
+                            Some(c) if strict && c != '"' && c != '\\' => return None,
                             Some(other) => s.push(other),
                             None => break,
                         },
                         other => s.push(other),
                     }
                 }
+                if strict && !closed {
+                    return None;
+                }
                 out.push(Token::Text(s));
             }
+            _ if strict => return None,
             first => {
                 let mut s = String::from(first);
                 while let Some(&c) = chars.peek() {
@@ -94,7 +103,7 @@ fn tokenize(src: &str) -> Vec<Token> {
             }
         }
     }
-    out
+    Some(out)
 }
 
 fn parse_obj(tokens: &mut std::iter::Peekable<std::vec::IntoIter<Token>>) -> Vec<(String, Vdf)> {
@@ -118,13 +127,51 @@ fn parse_obj(tokens: &mut std::iter::Peekable<std::vec::IntoIter<Token>>) -> Vec
 }
 
 pub fn parse(src: &str) -> Vdf {
-    let mut tokens = tokenize(src).into_iter().peekable();
+    let mut tokens = tokenize(src, false).unwrap_or_default().into_iter().peekable();
     Vdf::Obj(parse_obj(&mut tokens))
+}
+
+/// Steam writes quoted ACF keys and values. Reject any input the regular
+/// library reader would need to recover from before trusting a cancellation.
+#[cfg(any(windows, test))]
+pub(crate) fn parse_strict(src: &str) -> Option<Vdf> {
+    if src.contains('\0') { return None; }
+    let tokens = tokenize(src, true)?;
+    let mut depth = 0;
+    let mut needs_value = false;
+    for token in &tokens {
+        match token {
+            Token::Text(_) => needs_value = !needs_value,
+            Token::Open if needs_value && depth < 64 => {
+                depth += 1;
+                needs_value = false;
+            }
+            Token::Close if depth > 0 && !needs_value => depth -= 1,
+            _ => return None,
+        }
+    }
+    if needs_value || depth != 0 || tokens.is_empty() { return None; }
+    Some(Vdf::Obj(parse_obj(&mut tokens.into_iter().peekable())))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_acf_does_not_recover_incomplete_or_anonymous_fields() {
+        for text in [
+            "", "{}", r#""a" { "b" }"#, r#""a" { "b" "c" "#,
+            r#""a" "unterminated"#, r#""a" { {} }"#, r#""a" "b" }"#,
+            r#""a" "\bad""#, "a b", "\"a\" \"\0\"",
+        ] {
+            assert!(parse_strict(text).is_none(), "{text:?}");
+        }
+        let valid = parse_strict(r#""a" { "b" "c:\\games" "d" {} }"#).unwrap();
+        assert_eq!(valid.path(&["a", "b"]).unwrap().as_str(), Some(r"c:\games"));
+        assert_eq!(parse("a b").str("a"), Some("b"));
+        assert_eq!(parse(r#""a" "unterminated"#).str("a"), Some("unterminated"));
+    }
 
     #[test]
     fn parses_nested_and_escapes() {

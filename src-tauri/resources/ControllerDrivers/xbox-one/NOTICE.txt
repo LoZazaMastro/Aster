@@ -1,0 +1,10 @@
+VibeshineVhfGamepad.cat
+
+The catalog of the libvirtualgamepad VHF gamepad driver, version 0.1.0.92, as built and
+signed for Vibepollo through SignPath Foundation. Redistributed unmodified.
+
+  Vibepollo          https://github.com/Nonary/Vibepollo          GPL-3.0
+  libvirtualgamepad  https://github.com/Nonary/libvirtualgamepad  MIT, see LICENSE.txt
+
+The driver itself (VibeshineVhfGamepad.dll) and its INF are not in this folder: they are
+downloaded from libvirtualgamepad's own release v0.1.0-beta.10 when the driver is installed.

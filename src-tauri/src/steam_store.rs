@@ -103,6 +103,19 @@ async fn items(ids: &[u32], language: &str) -> Option<Vec<Value>> {
     Some(found)
 }
 
+/// What the publisher declares about controllers (55-56 DualShock, 57-58 DualSense over cable and Bluetooth).
+/// Empty for an app without a page. None if Steam couldn't be reached.
+pub(crate) async fn controller_categories(appid: u32) -> Option<Vec<u32>> {
+    let query = json!({
+        "ids": [{ "appid": appid }],
+        "context": { "language": "english", "country_code": "US" },
+        "data_request": { "include_basic_info": true },
+    });
+    let answer = get_json(client().get(ITEMS).query(&[("input_json", query.to_string())])).await?;
+    Some(answer.pointer("/response/store_items/0/categories/controller_categoryids").and_then(Value::as_array)
+        .into_iter().flatten().filter_map(|id| id.as_u64().map(|id| id as u32)).collect())
+}
+
 fn appid_of(item: &Value) -> Option<u32> {
     item.get("appid")?.as_u64().map(|id| id as u32)
 }
@@ -155,6 +168,18 @@ pub async fn official_artwork(appid: u32, language: &str) -> Result<Art, String>
         .find(|item| appid_of(item) == Some(appid))
         .map(|item| official_art_of(&item, appid))
         .unwrap_or_default())
+}
+
+/// Name and header art of these apps (a game's DLC) in `language`, from the same public item data.
+/// Apps the store has no page for are left out. None if Steam couldn't be reached.
+pub async fn names_and_headers(ids: &[u32], language: &str) -> Option<HashMap<u32, (String, Option<String>)>> {
+    if ids.is_empty() { return Some(HashMap::new()); }
+    Some(items(ids, language).await?.iter().filter_map(|item| {
+        let name = item.get("name")?.as_str()?.trim();
+        if name.is_empty() { return None; }
+        let header = item.get("assets").and_then(|assets| asset_urls(assets, &["header"]).into_iter().next());
+        Some((appid_of(item)?, (name.to_owned(), header)))
+    }).collect())
 }
 
 /// The genres among an item's tags, the ones players tag it with most first.

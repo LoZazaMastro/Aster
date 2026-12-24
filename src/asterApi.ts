@@ -7,7 +7,8 @@ import { folderPreview, previewFolderRequest } from "./folderPreview";
 import type { ArtworkKeyField, ArtworkOption, ArtworkPage, ArtworkProduct, ArtworkProvider, ExternalArtworkProvider } from "./artworkFilters";
 import { useServiceLinks } from "./serviceLinks";
 import { stremioMock } from "./stremioMockGate";
-import { announceSpotifyPlaying, reconcileSpotifySession, withdrawSpotifyPlaying } from "./spotifyNowPlaying";
+import { playbackReply } from "./spotifyConnect";
+import { announceSpotifyPlaying, beginSpotifyReport, spotifyTrackStarting, withdrawSpotifyPlaying } from "./spotifyNowPlaying";
 
 export async function invoke<T>(command: string, args: Record<string, unknown> = {}) {
   return (await import("@tauri-apps/api/core")).invoke<T>(command, args);
@@ -24,14 +25,30 @@ export const gameDualSenseDefault = (id: string) => isTauri
   ? invoke<boolean>("game_dualsense_default", { id })
   : Promise.resolve(false);
 
+/** The game in progress sees the DualSense as an Xbox pad, or not, from now on. Nothing happens if it isn't running. */
+export const gameDualSenseLive = (id: string, on: boolean) => isTauri
+  ? invoke<void>("game_dualsense_live", { id, on })
+  : Promise.resolve();
+
 export const gameLaunchOptionsAvailable = (game: Game) => isTauri
   ? invoke<boolean>("game_launch_options_available", { id: game.id })
   : Promise.resolve(game.kind !== "app" && (game.source === "steam" || game.source === "custom"));
 
+/** Arguments written in the shortcut a local game was added from. */
+export const gameShortcutArguments = (id: string) => isTauri
+  ? invoke<string | null>("game_shortcut_arguments", { id })
+  : Promise.resolve(null);
+
 // The dashboard and its nested Control Center share one native presentation.
 let guide: { id: number; finished: boolean } | undefined;
-export function presentGuide(requestId: number) {
+let pendingGuideExit: { owner: typeof guide } | undefined;
+
+export function trackGuidePresentation(requestId: number) {
   guide = { id: requestId, finished: false };
+}
+
+export function presentGuide(requestId: number) {
+  trackGuidePresentation(requestId);
   return isTauri ? invoke<boolean>("guide_present", { requestId }) : Promise.resolve(false);
 }
 
@@ -43,11 +60,16 @@ export async function restoreGuide(restoreForeground = true, requestId?: number)
 }
 
 export function beginGuideExit() {
+  // Home and the menu (Back, widget actions) share the same native return.
+  // A new presentation is immediately actionable, even before an old IPC reply.
   const owner = guide;
+  if (pendingGuideExit && pendingGuideExit.owner === owner) return;
+  const pending = pendingGuideExit = { owner };
   const id = owner && !owner.finished ? owner.id : undefined;
-  const current = () => guide === owner;
+  const current = () => guide === owner && pendingGuideExit === pending;
   return {
     current,
+    finish: () => { if (pendingGuideExit === pending) pendingGuideExit = undefined; },
     restore: (foreground: boolean) => restoreGuide(foreground, id),
     // Never retry an unscoped command. Even if a new request has yet to reach
     // the WebView, the native thread checks this specific id before restoring.
@@ -57,7 +79,9 @@ export function beginGuideExit() {
 
 export type Track = {
   title: string; artist: string; path: string; album?: string; albumArtist?: string; cover?: string | null;
-  year?: number | null; trackNumber?: number; discNumber?: number; durationSeconds?: number;
+  year?: number | null; trackNumber?: number; discNumber?: number; durationSeconds?: number; bpm?: number | null;
+  /** ReplayGain from the tags, in dB. */
+  trackGain?: number; albumGain?: number;
   artistPortrait?: string | null; artistPortraitSource?: string | null; artistPortraits?: Record<string, string>; artistBackgrounds?: Record<string, string>; artistMbid?: string;
   /** Every credited artist ("A feat. B" → ["A", "B"]), one spelling per artist across the library. */
   artists?: string[];
@@ -75,13 +99,15 @@ export type Track = {
 };
 export type MusicAlbumCover = { albumId: string; cover: string };
 export type MusicArtistBio = { description: string; source: string; language: string };
+export const getMusicAlbumAbout = (album: string, artist: string, language: string) => isTauri
+  ? invoke<MusicArtistBio | null>("music_album_about", { album, artist, language }) : Promise.resolve(null);
 export const getMusicArtistBio = (artist: string, language: string, mbid?: string) => isTauri
   ? invoke<MusicArtistBio | null>("music_artist_bio", { artist, language, mbid })
   : Promise.resolve(null);
 
 export type MusicScanProgress = {
   scanId: string;
-  phase: "files" | "tags" | "portraits" | "portraitsWaiting" | "ready" | "partial";
+  phase: "files" | "tags" | "albums" | "library" | "portraits" | "portraitsWaiting" | "ready" | "partial";
   checked: number;
   total?: number | null;
   partial?: boolean;
@@ -102,6 +128,11 @@ export const musicLibrary = (folder: string, enrichArtists = false, scanId?: str
   // Sample library for the browser preview on mock data.
   : import.meta.env.DEV ? import("./mockMusic").then(({ mockMusicLibrary }) => mockMusicLibrary(folder)) : Promise.resolve([]);
 
+/** Asked once the saved library is on screen: the folder is listed again and only new or changed files are
+ *  read. The new library, or `null` when nothing changed (or the folder was already read in this session). */
+export const checkMusicLibrary = (folder: string, scanId: string) => isTauri ? invoke<Track[] | null>("music_library_check", { folder, scanId })
+  : Promise.resolve(null);
+
 export const cancelMusicScan = (scanId: string) => isTauri ? invoke<boolean>("cancel_music_scan", { scanId }) : Promise.resolve(true);
 
 export type LocalPlaylist = { id: string; title: string; paths: string[] };
@@ -110,7 +141,10 @@ export const musicPlaylists = (folder: string) => isTauri
 
 export type YouTubeResult = { id: string; title: string; uploader?: string | null; duration?: number | null };
 export const searchYouTubeAudio = (query: string) => invoke<YouTubeResult[]>("search_youtube_audio", { query });
-export const resolveYouTubeAudio = (id: string) => invoke<{ id: string; title: string; url: string }>("resolve_youtube_audio", { id }).catch(async error => (await import("./youtubeTool")).reportExtractorFailure(error));
+/** `fresh`: the address given last time could not be played, so the kept one is not reused. */
+export const resolveYouTubeAudio = (id: string, fresh = false) => invoke<{ id: string; title: string; url: string }>("resolve_youtube_audio", { id, fresh }).catch(async error => (await import("./youtubeTool")).reportExtractorFailure(error));
+/** Gets the slow first steps of a YouTube preview going while a music panel is open. */
+export const warmYouTubeAudio = () => isTauri ? invoke<void>("warm_youtube_audio").catch(() => undefined) : Promise.resolve();
 export type ThemeDownloadProgress = { requestId: string; received: number; total: number | null; elapsedMs?: number; phase: "downloading" | "processing" | "saving" };
 export async function onThemeDownloadProgress(cb: (progress: ThemeDownloadProgress) => void) {
   if (!isTauri) return () => {};
@@ -162,7 +196,9 @@ export const musicCover = (path: string): Promise<string | null> =>
 
 export type MediaSession = {
   app: string; title: string; artist: string; playing: boolean; album?: string; cover?: string | null;
-  elapsed?: number; duration?: number;
+  elapsed?: number; duration?: number; uri?: string;
+  /** Between two tracks, or loading the first: silent for a moment, not paused. */
+  starting?: boolean;
 };
 type PlaybackProvider = "spotify" | "spotifyConnect" | "spotifyDesktop" | "youtubeMusic";
 
@@ -174,6 +210,9 @@ export function playbackProvider(media: MediaSession | null, provider?: "spotify
 
 export async function mediaSession(action?: "toggle" | "next" | "previous" | "pause" | "play", includeCover = false, provider?: PlaybackProvider) {
   if (!isTauri) return null;
+  // Connect treats a toggle during LoadingPlay as a pause. A second press on
+  // Play should simply read the load already in progress, without restarting it.
+  if (provider === "spotifyConnect" && (action === "toggle" || action === "play") && spotifyTrackStarting()) action = undefined;
   const args = { action: action ?? null, includeCover };
   const system = (scope?: "spotify") => invoke<MediaSession>("aster_media_session", { ...args, provider: scope });
   if (provider === "spotifyDesktop") return system("spotify");
@@ -187,21 +226,25 @@ export async function mediaSession(action?: "toggle" | "next" | "previous" | "pa
       if (action) return mediaSession(action, includeCover, "youtubeMusic");
       return youtube;
     }
+    if (youtube?.starting && !action) return youtube;
   }
   if (!provider && action) return system();
 
   // Play and pause show on the press; a track chosen a moment ago shows at once. Both last
   // until Spotify Connect reports them.
-  const toggling = action === "toggle" || action === "play" || action === "pause";
-  if (toggling && provider === "spotifyConnect") announceSpotifyPlaying(action);
-  const receiver = reconcileSpotifySession(await invoke<MediaSession | null>("spotify_connect_media", args).catch((error) => {
-    if (toggling && provider === "spotifyConnect") withdrawSpotifyPlaying();
+  const toggling = provider === "spotifyConnect" && (action === "toggle" || action === "play" || action === "pause") ? action : undefined;
+  const pending = toggling ? announceSpotifyPlaying(toggling) : undefined;
+  const reconcile = beginSpotifyReport();
+  const report = playbackReply(invoke<MediaSession | null>("spotify_connect_media", args), 6_000,
+    action ? () => api.log("warn", "Spotify Connect: control reply timeout") : undefined);
+  const receiver = reconcile(await report.catch((error) => {
+    if (pending) withdrawSpotifyPlaying(pending);
     if (provider === "spotifyConnect" || error === "playback") throw error;
     return null;
   }));
   if (provider === "spotifyConnect") return receiver;
   if (provider === "spotify") return receiver ?? system("spotify");
-  if (receiver?.playing) return receiver;
+  if (receiver?.playing || receiver?.starting) return receiver;
 
   const current = await system().catch((error) => {
     if (!receiver) throw error;
@@ -258,8 +301,9 @@ export const searchEmulationMetadata = (platform: string, query: string) =>
 export const emulationAssociationMetadata = (platform: string, databaseId: number, region?: string | null) =>
   invoke<NonNullable<import("./emulationCatalog").EmulationRom["metadata"]>>("emulation_association_metadata", { platform, databaseId, region: region ?? null });
 
-export const setEmulatedGameAssociation = (id: string, databaseId: number | null) =>
-  invoke<Game[]>("emulation_set_game_association", { id, databaseId });
+/** `platform` names the console of the record when it is not the game's own; the game keeps its emulator. */
+export const setEmulatedGameAssociation = (id: string, databaseId: number | null, platform?: string) =>
+  invoke<Game[]>("emulation_set_game_association", { id, databaseId, platform: platform ?? null });
 
 export async function searchGameAssociations(query: string): Promise<GameAssociation[]> {
   if (isTauri) return invoke<GameAssociation[]>("search_game_associations", { query });
@@ -341,7 +385,8 @@ export const setLinkedGameFolderExclusion = (id: string, path: string, kind: Lin
 export type ExternalStore = "epic" | "gog" | "amazon" | "itch" | "battlenet" | "ea" | "ubisoft";
 export const openEaLibrary = () => invoke<void>("open_ea_library");
 
-export type CloudSaveOutcome = "synced" | "unchanged" | "conflict" | "unavailable" | "busy" | "running";
+/** "canceled": both copies changed and the player went back from the choice, so nothing was written. */
+export type CloudSaveOutcome = "synced" | "unchanged" | "conflict" | "unavailable" | "busy" | "running" | "canceled";
 
 export const cloudSavesAvailable = (id: string) => isTauri
   ? invoke<boolean>("cloud_saves_available", { id }) : Promise.resolve(false);
@@ -349,7 +394,9 @@ export const cloudSavesAvailable = (id: string) => isTauri
 export const syncCloudSaves = (id: string) => invoke<CloudSaveOutcome>("sync_cloud_saves", { id });
 
 export const linkStoreCatalog = (provider: ExternalStore, fromPlaynite = false) => invoke<ExternalStoreStatus>("link_store_catalog", { provider, fromPlaynite });
-export type ExternalStoreStatus = { galaxyAvailable?: boolean; galaxyLinked?: boolean; available: boolean; connected: boolean; games: number };
+export type ExternalStoreStatus = { galaxyAvailable?: boolean; galaxyLinked?: boolean; available: boolean; connected: boolean; games: number;
+  /** Ubisoft only: the account signed in to Aster for its own installs. */
+  installAccount?: string };
 
 export const amazonGamesClientAvailable = () => isTauri
   ? invoke<boolean>("amazon_games_client_available")
@@ -362,6 +409,10 @@ export const linkEpicLibrary = () => invoke<ExternalStoreStatus>("link_epic_libr
 export const linkAmazonLibrary = () => invoke<ExternalStoreStatus>("link_amazon_library");
 
 export const linkGogGalaxy = () => invoke<ExternalStoreStatus>("link_gog_galaxy");
+
+export const linkUbisoftAccount = () => invoke<ExternalStoreStatus>("link_ubisoft_account");
+
+export const ubisoftSignOut = () => invoke<ExternalStoreStatus>("ubisoft_sign_out");
 
 export const externalStoreStatus = (provider: ExternalStore): Promise<ExternalStoreStatus> => isTauri
   ? invoke<ExternalStoreStatus>("external_store_status", { provider })

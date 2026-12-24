@@ -1,12 +1,17 @@
+import { useShelfFocus } from "../useShelfFocus";
+import { sampleHomeMotion, stopHomeMotionSample } from "../diagnostics";
 import { shelf } from "../homeGames";
 import { scheduleWhenGameIdle } from "../gameIdle";
 import { CancelIcon } from "../components/ShortcutGlyph";
-import { AnimatePresence, motion, useIsPresent, useReducedMotion, type Variants } from "motion/react";
-import { useLayoutEffect, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { AnimatePresence, MotionConfig, motion, useIsPresent, useReducedMotion, type Variants } from "motion/react";
+import { ShellGuideContext } from "../components/FirstVisitGuide";
+import { useContext, useLayoutEffect, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Cover } from "../components/Cover";
 import { backgroundSources, preloadBackground } from "../components/Background";
 import { artEdge, cancelPreloads, prepareThumbnails, Priority } from "../artLoader";
-import { DOWNLOAD, Glyph, SourceIcon, useFaceLabels } from "../components/Glyph";
+import { DOWNLOAD, Glyph, MOVE_ICON, SourceIcon, useFaceLabels } from "../components/Glyph";
+import { cancelGameMove, useGameMove } from "../gameMove";
+import { useCountdown } from "../countdown";
 import { GamePassMark } from "../components/GamePassMark";
 import { GameName } from "../components/GameName";
 import { useHomeGameTheme } from "../components/GameTheme";
@@ -25,7 +30,7 @@ import { mergeGameMetadata } from "../components/GameMetadataEditor";
 import { markHomeHandoff, releaseDepartingHero } from "../heroHandoff";
 import { warmLibraryCovers } from "./Library";
 import { useLayoutChanges } from "../layoutChanges";
-import { installLabel, lastPlayed, playedTime } from "../util";
+import { installBarPercent, installLabel, lastPlayed, playedTime } from "../util";
 
 
 /** Card geometry in rem; mirrors .shelf .cover in CSS. */
@@ -37,8 +42,9 @@ const FOCUS_SCALE = 1.32;
 type Button = "quit" | "progress" | "cancel";
 
 // A running game has no close button here: it's closed from the Control Center.
-const buttonsFor = (game: Game | undefined, _running: boolean): Button[] =>
-  game && !game.installed ? ["progress", "cancel"] : [];
+// A game moving to another folder shows «Moving…» with the X beside it, the way a download does.
+const buttonsFor = (game: Game | undefined, done: boolean, moving = false): Button[] =>
+  game && moving ? ["progress", "cancel"] : game && !game.installed ? (done ? ["progress"] : ["progress", "cancel"]) : [];
 
 const heroVariants: Variants = {
   enter: { opacity: 0 },
@@ -63,7 +69,9 @@ function Hero({ game, running, zone, btn, armed, onPress }: { game: Game; runnin
   const gamePass = useStore(() => isPassTitle(game));
   const install = useStore((s) => s.installs[game.id]);
   const closing = useStore((s) => s.closing.includes(game.id));
-  const buttons = buttonsFor(game, running);
+  const move = useGameMove(game.id);
+  useCountdown(install?.phase === "retrying" ? install.retryAt : undefined);
+  const buttons = buttonsFor(game, install?.state === "done", !!move);
   // What the game's page shows in its header shows here too: asked for once the game stays a moment.
   const metadata = useStore((s) => s.settings?.aster?.gameMetadata?.[game.id]);
   const info = mergeGameMetadata(useHeroGameInfo(game) ?? null, metadata);
@@ -102,15 +110,15 @@ function Hero({ game, running, zone, btn, armed, onPress }: { game: Game; runnin
         {buttons.map((b, n) => (
           <button
             key={b}
-            className={`btn ${b === "progress" ? "btn-play" : b === "quit" && (armed || closing) ? "btn-pill" : "btn-round"} ${b === "progress" ? "has-progress" : ""} ${(b === "cancel" && install?.state === "canceling") || (b === "quit" && closing) ? "is-busy" : ""} ${zone === "hub" && n === btn ? "is-focused" : ""} ${b === "quit" && armed ? "is-armed" : ""}`}
+            className={`btn ${b === "progress" ? "btn-play" : b === "quit" && (armed || closing) ? "btn-pill" : "btn-round"} ${b === "progress" ? "has-progress" : ""} ${(b === "cancel" && (move ? move.stopping : install?.state === "canceling")) || (b === "quit" && closing) ? "is-busy" : ""} ${zone === "hub" && n === btn ? "is-focused" : ""} ${b === "quit" && armed ? "is-armed" : ""}`}
             aria-label={b === "quit" ? t("Close game") : b === "cancel" ? t("Cancel") : undefined}
-            style={b === "progress" ? ({ "--progress": (install?.percent ?? 100) / 100 } as React.CSSProperties) : undefined}
+            style={b === "progress" ? ({ "--progress": (move ? move.percent : install ? installBarPercent(install) ?? 0 : 100) / 100 } as React.CSSProperties) : undefined}
             onClick={() => onPress(b)}
           >
             {b === "progress" ? (
               <>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">{DOWNLOAD}</svg>
-                {install ? installLabel(install) : t("Installed")}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">{move ? MOVE_ICON : DOWNLOAD}</svg>
+                {move ? move.label : install ? installLabel(install) : t("Installed")}
               </>
             ) : (
               <>
@@ -127,9 +135,9 @@ function Hero({ game, running, zone, btn, armed, onPress }: { game: Game; runnin
 
 /** The last card of the shelf: the whole library, a press away (Andrea, 16 Dec: «Libreria» only, no count). */
 const LIBRARY_KEY = "library";
-function LibraryCard({ focused, onClick }: { focused: boolean; onClick: () => void }) {
+function LibraryCard({ focused, onClick, shelfFocus }: { shelfFocus: React.RefCallback<HTMLDivElement>; focused: boolean; onClick: () => void }) {
   return (
-    <div className={`cover library-card ${focused ? "is-focused" : ""}`} data-ui-click="" onClick={onClick}>
+    <div className={`cover library-card ${focused ? "is-focused" : ""}`} role="button" aria-label={t("Library")} ref={focused ? shelfFocus : undefined} tabIndex={focused ? -1 : undefined} data-ui-click="" onClick={onClick}>
       <div className="cover-frame">
         <div className="library-card-inner">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -145,13 +153,14 @@ function LibraryCard({ focused, onClick }: { focused: boolean; onClick: () => vo
   );
 }
 
-export function Home({ active }: { active: boolean }) {
+export function Home({ active, measureMotion = active }: { active: boolean; measureMotion?: boolean }) {
   const games = useStore((s) => s.games);
   const loaded = useStore((s) => s.loaded);
   const square = useStore((s) => s.settings?.aster?.gameCoverShape === "square");
   const running = useStore((s) => s.running);
   const pins = useStore(s => s.settings?.aster?.homePinnedGames);
   const pinAdded = useStore(s => s.settings?.aster?.homePinAddedAt);
+  const removed = useStore(s => s.settings?.aster?.homeRemovedAt);
   const sources = useStore(s => s.settings?.sources);
   const catalog = useStore((s) => s.catalog);
   const storeGames = useStore((s) => s.storeGames);
@@ -159,14 +168,20 @@ export function Home({ active }: { active: boolean }) {
   const installing = useStore((s) => Object.keys(s.installs).join());
   // Games on their way open the shelf, as tiles that fill up. Once a scan finds one in the
   // library, that copy takes its place.
-  const list = useMemo(() => shelf(games, running, new Set(installing.split(",")), catalog, pins, sources, pinAdded, storeGames),
-    [games, running, installing, catalog, pins, sources, pinAdded, storeGames]);
+  const list = useMemo(() => shelf(games, running, new Set(installing.split(",")), catalog, pins, sources, pinAdded, storeGames, removed),
+    [games, running, installing, catalog, pins, sources, pinAdded, storeGames, removed]);
   const rem = useRem();
-  const reduceMotion = useReducedMotion();
   const aspects = useEmulationCoverAspects(!square && games.some((game) => !!game.emulationPlatform));
 
   // Focus follows a game, not a slot: the shelf reorders when something gets played.
   const [wantKey, setFocusKey] = useState<string | null>(null);
+  // Home can remain active behind the welcome screen or a running game.
+  const visibleHome = active && measureMotion;
+  useEffect(() => {
+    if (!visibleHome) return;
+    sampleHomeMotion("show");
+    return stopHomeMotionSample;
+  }, [visibleHome]);
   const shelfWheel = useRef({ delta: 0, at: 0 });
   const shelfMove = useRef({ at: -Infinity, interval: Infinity });
   const lastVisibleFirst = useRef<string | undefined>(undefined);
@@ -193,9 +208,15 @@ export function Home({ active }: { active: boolean }) {
   const [zone, setZone] = useState<"rail" | "hub">("rail");
   const [btn, setBtn] = useState(0);
 
+  const setupOpen = useStore(s => s.setupStep !== null);
+  const shellGuide = useContext(ShellGuideContext);
+  const shelfFocus = useShelfFocus(active && zone === "rail" && !setupOpen && !shellGuide);
   const keyAt = (i: number) => (i >= list.length ? LIBRARY_KEY : list[i].id);
   const found = focusKey === LIBRARY_KEY ? list.length : list.findIndex((entry) => entry.id === focusKey);
-  const c = found >= 0 ? found : 0;
+  // A game that leaves the row (removed from Home, uninstalled) hands the focus to the one now in its place.
+  const lastIndex = useRef(0);
+  const c = found >= 0 ? found : focusKey ? Math.min(lastIndex.current, list.length) : 0;
+  lastIndex.current = c;
   const game = list[c];
   useHomeGameTheme(game?.id ?? null);
   const heroGame = useSettled(game, 70);
@@ -204,7 +225,9 @@ export function Home({ active }: { active: boolean }) {
   const showing = useRef<{ id: string | null; n: number }>({ id: null, n: 0 });
   if (heroGame && heroGame.id !== showing.current.id) showing.current = { id: heroGame.id, n: showing.current.n + 1 };
   const isRunning = !!game && running.some((r) => r.id === game.id);
-  const buttons = buttonsFor(game, isRunning);
+  const done = useStore(s => !!game && s.installs[game.id]?.state === "done");
+  const moving = !!useGameMove(game?.id);
+  const buttons = buttonsFor(game, done, moving);
   const onItsWay = !!game && !game.installed;
   // Closing asks twice: the first press turns the button into "Press A again", the second
   // closes the game, and the button says so until it's gone.
@@ -271,7 +294,7 @@ export function Home({ active }: { active: boolean }) {
     setZone("rail");
     if (i !== c) setDir(i > c ? 1 : -1);
     setFocusKey(g.id);
-    openGameMenu(g);
+    openGameMenu(g, true);
   });
   const coverClick = useHandler((g: Game) => {
     const i = list.findIndex((item) => item.id === g.id);
@@ -286,7 +309,10 @@ export function Home({ active }: { active: boolean }) {
     if (!game) return;
     if (b !== "quit") setArmed(false);
     if (b === "progress") openFromHero(game);
-    if (b === "cancel") askCancel(game);
+    if (b === "cancel") {
+      if (moving) cancelGameMove(game.id);
+      else askCancel(game);
+    }
     if (b === "quit") {
       if (closing) return;
       if (!armed) return setArmed(true);
@@ -300,6 +326,7 @@ export function Home({ active }: { active: boolean }) {
     if (next < 0 || next > list.length) return "edge" as const;
     const now = performance.now();
     shelfMove.current = { at: now, interval: now - shelfMove.current.at };
+    if (visibleHome) sampleHomeMotion();
     setDir(d);
     setFocusKey(keyAt(next));
   };
@@ -310,7 +337,7 @@ export function Home({ active }: { active: boolean }) {
         if (a === "a") return void refreshInstalledLibrary();
         return false;
       }
-      if (a === "menu" && game) return openGameMenu(game);
+      if (a === "menu" && game) return openGameMenu(game, true);
       if (zone === "hub") {
         if (a !== "a") setArmed(false);
         switch (a) {
@@ -396,7 +423,7 @@ export function Home({ active }: { active: boolean }) {
   }
   const extra = widthOf(list[c]) * (scale - 1) * rem;
   const xOf = (i: number) => starts[i] - starts[c] + (i > c ? extra : 0);
-  const shelfMotion = reduceMotion ? { duration: 0 } : performance.now() - shelfMove.current.at < 140
+  const shelfMotion = performance.now() - shelfMove.current.at < 140
     ? { type: "spring" as const, ...railSpringAt(shelfMove.current.interval) } : spring.rail;
 
   return (
@@ -425,6 +452,7 @@ export function Home({ active }: { active: boolean }) {
       </AnimatePresence>
       </div>
 
+      <MotionConfig reducedMotion="never">
       <div className="shelf" data-dir={dir > 0 ? "r" : "l"} onWheel={(event) => {
         if (!active || event.ctrlKey) return;
         const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
@@ -462,7 +490,7 @@ export function Home({ active }: { active: boolean }) {
               animate={{ x: xOf(i), scale: focused ? scale : 1, opacity }}
               transition={shelfMotion}
             >
-              <Cover
+              <Cover shelfFocus={shelfFocus}
                 game={g}
                 focused={focused && zone === "rail"}
                 running={running.some((r) => r.id === g.id)}
@@ -487,7 +515,7 @@ export function Home({ active }: { active: boolean }) {
           return (
             <motion.div key={LIBRARY_KEY} className="shelf-slot" initial={false}
               animate={{ x: xOf(i), scale: focused ? scale : 1, opacity }} transition={shelfMotion}>
-              <LibraryCard focused={focused && zone === "rail"} onClick={() => {
+              <LibraryCard shelfFocus={shelfFocus} focused={focused && zone === "rail"} onClick={() => {
                 setZone("rail");
                 if (!focused) {
                   setDir(1);
@@ -499,6 +527,7 @@ export function Home({ active }: { active: boolean }) {
           );
         })()}
       </div>
+      </MotionConfig>
     </main>
   );
 }

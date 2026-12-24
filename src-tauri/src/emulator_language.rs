@@ -74,6 +74,11 @@ pub(super) fn configure_arguments(preset: &str, root: &Path, platform: Option<&s
             let Some(value) = position(language, &["ja", "en", "de", "fr", "es", "it"]) else { return };
             vec!["-config".into(), format!("config:Dreamcast.Language={value}")]
         }
+        // The console language the games read, with the Xbox's own numbers (no Russian on the Xbox).
+        "xbased" if !explicit(&["lang"]) => {
+            let Some(value) = position(language, &["en", "ja", "de", "fr", "es", "it", "ko", "zh", "pt"]) else { return };
+            vec![format!("lang={}", value + 1)]
+        }
         "mame" if !explicit(&["language", "lang", "languagepath", "langpath"]) => {
             let names = ["English", "German", "French", "Italian", "Spanish", "Russian", "Japanese", "Korean", "Dutch", "Portuguese"];
             names.get(position(language, &["en", "de", "fr", "it", "es", "ru", "ja", "ko", "nl", "pt"]).unwrap_or(usize::MAX))

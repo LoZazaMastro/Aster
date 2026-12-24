@@ -55,7 +55,7 @@
   /* Flat: the album only tints the canvas, no spotlight. */
   background: color-mix(in oklab, var(--music-collection-tint) 9%, var(--ui-canvas));
 }
-.app.aster-light:has(> .aster-scene > .view.is-active .music-bp-collection-backdrop) > .aster-scene > .topbar::before { background: none; }
+.app.aster-light[data-shows~="top-aster-scene-view-is-active-music-bp-collection-backdrop"][data-shows~="top-aster-scene-view-is-active-music-bp-collection-backdrop"][data-shows~="top-aster-scene-view-is-active-music-bp-collection-backdrop"][data-shows~="top-aster-scene-view-is-active-music-bp-collection-backdrop"] > .aster-scene > .topbar::before { background: none; }
 /* Albums, local and Spotify alike: the cover blurred behind the page, fading softly into it. */
 :is(.music-bp-collection-backdrop[data-backdrop="cover"] .music-bp-artist-background, .spotify-home-backdrop .music-home-hero-art[data-backdrop="cover"]) img {
   filter: blur(56px) saturate(1.35);
@@ -111,7 +111,11 @@
 .music-bp-artist-bio[data-expanded="true"] { grid-template-rows: 1fr; margin-block-end: 0; }
 .music-bp-artist-bio > div { min-block-size: 0; overflow: hidden; }
 .music-bp-artist-description { margin: 0; max-width: 54ch; line-height: 1.4; }
-@media (prefers-reduced-motion: reduce) { .music-bp-artist-bio { transition: none; } }
+.music-bp-bio-viewport { max-height: 5.6em; max-height: 4lh; overflow: clip; }
+.music-bp-artist-description .music-bp-bio-viewport > p { margin: 0; font: inherit; color: inherit; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) {
+  .music-bp-bio-viewport { overflow: hidden auto; scrollbar-width: thin; }
+  .music-bp-artist-bio { transition: none; } }
 .music-bp-collection-actions { display: flex; flex-wrap: wrap; align-items: center; column-gap: clamp(18px, 2.4rem, 64px); row-gap: .4rem; margin-top: clamp(6px, .9rem, 22px); }
 /* One icon-and-label action style for local music, Spotify and YouTube Music. */
 .music-bp :is(.music-bp-detail-action, .music-bp-artist .setup-action, .spotify-feature-actions .setup-action) {
@@ -148,7 +152,8 @@ html[data-pointer-navigation] .music-bp :is(.music-bp-detail-action, .music-bp-a
 }
 .music-bp :is(.music-bp-detail-action, .music-bp-artist .setup-action, .spotify-feature-actions .setup-action)[aria-pressed="true"] { color: var(--ink); }
 .music-bp[data-collection] .music-bp-library-grid { padding-inline: 0; }
-.music-bp-track-number { width: 2.2ch; flex: none; text-align: center; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.music-bp .music-bp-command:has(.music-bp-track-number, .music-bp-art) { padding-inline: clamp(16px, 1.65rem, 42px); }
+.music-bp-track-number { width: 2.2ch; flex: none; text-align: start; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .music-bp-art {
   position: relative;
   display: grid;

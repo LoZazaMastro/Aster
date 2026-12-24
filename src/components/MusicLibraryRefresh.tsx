@@ -26,6 +26,7 @@ export function startMusicLibraryRefresh(id: MusicBatch, folders: MusicFolder[],
 
     const report = (progress?: MusicScanProgress) => update({
       data: { ...data, progress },
+      downloading: progress?.phase === "portraits",
       done: position + (progress?.total && ["portraits", "portraitsWaiting", "ready", "partial"].includes(progress.phase)
         ? Math.min(1, progress.checked / progress.total) : 0),
       total: paths.length,

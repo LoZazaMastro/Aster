@@ -2,8 +2,9 @@ import { useEffect, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { achievementSource } from "./achievementLinks";
 import { api, isTauri } from "./api";
+import { withDeadline } from "./deadline";
 import { errorText, locale } from "./i18n";
-import { gameById, isCatalog, isStoreItem, useStore } from "./store";
+import { gameById, isCatalog, isStoreItem, recordSteamAchievementRead, steamAchievementSession, useStore } from "./store";
 import type { Achievement, Details, Game } from "./types";
 
 /**
@@ -16,6 +17,7 @@ const asking = new Map<string, { revision: number; requestId: number; request: P
 const listeners = new Set<() => void>();
 let version = 0;
 let detailsRequestId = 0;
+const DETAILS_DEADLINE_MS = 60_000;
 const keyOf = (id: string) => `${id}|${locale()}`;
 const currentRevision = (id: string) => useStore.getState().gameAssociationRevisions[id] ?? 0;
 const editorialFields = ["description", "developers", "publishers", "releaseDate", "genres", "features", "metacritic", "userScore", "logo"] as const;
@@ -70,7 +72,7 @@ export function fetchGameInfo(id: string, maxAgeMs = Infinity): Promise<Details 
   const pending = asking.get(key);
   if (pending?.revision === revision) return pending.request;
   const requestId = ++detailsRequestId;
-  const request = api.getDetails(id, requestId).then((result) => {
+  const settle = (result: Details | null) => {
     if (revision !== currentRevision(id)) return null;
     const previous = cache.get(key);
     const partial = partials.get(key);
@@ -101,7 +103,17 @@ export function fetchGameInfo(id: string, maxAgeMs = Infinity): Promise<Details 
     }
     changed();
     return details;
-  }).finally(() => { if (asking.get(key)?.request === request) asking.delete(key); });
+  };
+  // A page still being put together after a minute is settled with what has already arrived, so the
+  // game is never left «being asked» for good. The late answer, if it comes, still fills the page.
+  const live = api.getDetails(id, requestId);
+  const request: Promise<Details | null> = withDeadline(live.then((result) => ({ result })), DETAILS_DEADLINE_MS, () => null)
+    .then((answer) => {
+      if (answer) return settle(answer.result);
+      void live.then(settle, () => undefined);
+      return settle(null);
+    })
+    .finally(() => { if (asking.get(key)?.request === request) asking.delete(key); });
   asking.set(key, { revision, requestId, request });
   return request;
 }
@@ -123,6 +135,14 @@ type EmulatedAchievementRead = { request: Promise<AchievementRead>; expires: num
 const emulatedAchievementReads = new Map<string, EmulatedAchievementRead>();
 const epicAchievementReads = new Map<string, Promise<AchievementRead>>();
 const epicPersonalReads = new Map<string, Promise<Achievement[]>>();
+const steamAchievementReads = new Map<string, Promise<AchievementRead>>();
+
+/** A Steam game's last list kept on this PC, to show at once while Steam is asked again. Never a
+ *  confirmed reading: it doesn't change the game's counts. */
+export function readSavedAchievements(id: string, source: Game["source"]): Promise<Achievement[] | null> {
+  if (source !== "steam") return Promise.resolve(null);
+  return api.getCachedAchievements(id).then((list) => list?.length ? list : null, () => null);
+}
 
 export function readAchievementList(id: string, source: Game["source"], allowPublicCatalog: boolean, refresh = false): Promise<AchievementRead> {
   const game = gameById(id);
@@ -137,6 +157,15 @@ export function readAchievementList(id: string, source: Game["source"], allowPub
     void item.request.then((result) => { item.expires = Date.now() + (result.error ? 15_000 : 60_000); });
     emulatedAchievementReads.set(key, item);
     return item.request;
+  }
+  if (source === "steam") {
+    // The Home hero, the page and the Guide can ask for one game together: one read answers them all.
+    const active = steamAchievementReads.get(id);
+    if (active) return active;
+    const request: Promise<AchievementRead> = loadAchievementList(id, api.getAchievements(id), false)
+      .finally(() => { if (steamAchievementReads.get(id) === request) steamAchievementReads.delete(id); });
+    steamAchievementReads.set(id, request);
+    return request;
   }
   if (source !== "epic") return loadAchievementList(id, api.getAchievements(id), false);
   const key = `${id}|${allowPublicCatalog}`;
@@ -165,20 +194,31 @@ async function loadAchievementList(id: string, personal: Promise<Achievement[]>,
   }
 }
 
-/** Keep the summary in sync when a fresh Epic or emulator reading replaces the first one. */
+/** Only confirmed personal readings can replace an existing achievement total. */
 export function rememberAchievements(id: string, list: Achievement[]) {
   if (!list.length) return;
   const unlocked = list.filter((achievement) => achievement.unlocked).length;
   const progress = { unlocked, total: list.length, percent: Math.round(100 * unlocked / list.length) };
   useStore.setState((state) => ({
-    games: state.games.map((item) => item.id === id && (!item.achievements?.total ||
-      (item.source === "epic" || emulatedAchievements(item)) &&
-        (item.achievements.unlocked !== unlocked || item.achievements.total !== list.length))
-      ? { ...item, achievements: progress } : item),
+    games: state.games.map((item) => {
+      if (item.id !== id) return item;
+      if (item.source === "steam") recordSteamAchievementRead(id);
+      if (!item.achievements?.total) return { ...item, achievements: progress };
+      if (item.source !== "steam" && item.source !== "epic" && !emulatedAchievements(item)) return item;
+      return item.achievements.unlocked === unlocked && item.achievements.total === list.length
+        ? item : { ...item, achievements: progress };
+    }),
   }));
 }
 
 const achievementsAsked = new Set<string>();
+let steamRequests: { session: number; asked: Set<string> } | undefined;
+
+function askedFor(session: number | undefined) {
+  if (session === undefined) return achievementsAsked;
+  if (steamRequests?.session !== session) steamRequests = { session, asked: new Set() };
+  return steamRequests.asked;
+}
 
 /**
  * The hero's game, once it has stayed there a moment: its details and its achievements are asked
@@ -186,21 +226,25 @@ const achievementsAsked = new Set<string>();
  */
 export function useHeroGameInfo(game: Game, enabled = true): Details | null | undefined {
   const id = game.id;
+  const steamSession = useStore(() => game.source === "steam" ? steamAchievementSession() : undefined);
   const revision = useStore((state) => state.gameAssociationRevisions[id] ?? 0);
   useSyncExternalStore(subscribe, () => version);
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || (steamSession !== undefined && steamSession !== steamAchievementSession())) return;
     const needsInfo = cachedGameInfo(id) === undefined;
     const emulated = emulatedAchievements(game);
-    const needsAchievements = (emulated || !achievementsAsked.has(id)) && canLoadAchievements(game);
+    const asked = askedFor(steamSession);
+    const needsAchievements = (emulated || !asked.has(id)) && canLoadAchievements(game);
     if (!needsInfo && !needsAchievements) return;
     let idle = 0;
     const timer = window.setTimeout(() => {
       const run = () => {
         if (needsInfo) void fetchGameInfo(id).catch(() => {});
-        if (needsAchievements && (emulated || !achievementsAsked.has(id))) {
-          achievementsAsked.add(id);
+        if (steamSession !== undefined && steamSession !== steamAchievementSession()) return;
+        if (needsAchievements && (emulated || !asked.has(id))) {
+          asked.add(id);
           void readAchievementList(id, game.source, false).then((result) => {
+            if (steamSession !== undefined && steamSession !== steamAchievementSession()) return;
             if (revision === currentRevision(id) && result.list && !result.catalogOnly) rememberAchievements(id, result.list);
           });
         }
@@ -212,13 +256,13 @@ export function useHeroGameInfo(game: Game, enabled = true): Details | null | un
       if (idle) window.cancelIdleCallback?.(idle);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, enabled, revision]);
+  }, [id, enabled, revision, steamSession]);
   return cachedGameInfo(id);
 }
 
 /** The page asked for them itself. */
-export function markAchievementsAsked(id: string) {
-  achievementsAsked.add(id);
+export function markAchievementsAsked(id: string, steamSession?: number) {
+  if (steamSession === undefined || steamSession === steamAchievementSession()) askedFor(steamSession).add(id);
 }
 
 function subscribe(listener: () => void) {

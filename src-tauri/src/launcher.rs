@@ -21,6 +21,12 @@ mod browser_window;
 #[cfg(windows)]
 mod package_kind;
 #[cfg(windows)]
+#[path = "launcher_signals.rs"]
+mod signals;
+
+#[cfg(all(test, windows))]
+mod game_dialog_private_test;
+#[cfg(windows)]
 #[path = "launcher_windows.rs"]
 pub(crate) mod launch_windows;
 
@@ -133,6 +139,7 @@ struct GameExitWatch {
     launched_at: Instant,
     process: crate::audio_devices::GameProcess,
     exited_at: Option<Instant>,
+    exit_code: Option<u32>,
     surface_confirmed: bool,
 }
 
@@ -140,6 +147,65 @@ struct GameExitWatch {
 static GAME_EXITS: LazyLock<Mutex<HashMap<String, GameExitWatch>>> = LazyLock::new(Default::default);
 #[cfg(windows)]
 static TRACKER_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
+
+// A completed launch curtain no longer has a ticket. Match only a live,
+// confirmed renderer or its panel, never the most recently played game.
+#[cfg(windows)]
+pub(crate) fn diagnostic_game_start() -> Result<Option<Instant>, ()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let window = unsafe { GetForegroundWindow() };
+    let pid = window_owner(window);
+    // A blur may briefly leave no foreground HWND. Keep the panel's bound
+    // renderer as evidence, but never override a conflicting live renderer.
+    let panel = crate::guide::diagnostic_panel_game()?;
+    let matched = {
+        let watches = GAME_EXITS.try_lock().map_err(|_| ())?;
+        match_live_game(watches.values(), pid, panel)?
+    };
+    if let Some((_, process)) = matched {
+        if crate::launch_curtain::live_process_creation(process.pid) != Some(process.created) { return Err(()); }
+    }
+    if unsafe { GetForegroundWindow() } != window || window_owner(window) != pid
+        || crate::guide::diagnostic_panel_game()? != panel { return Err(()); }
+    Ok(matched.map(|(start, _)| start))
+}
+
+#[cfg(windows)]
+#[test]
+fn post_launch_timeline_requires_a_single_live_renderer() {
+    use crate::audio_devices::GameProcess;
+    let now = Instant::now();
+    let game = GameProcess { pid: 40, created: 12 };
+    let watch = || GameExitWatch { hosted: None, launched_at: now, process: game,
+        exited_at: None, exit_code: None, surface_confirmed: true };
+    let mut entry = watch();
+    let find = |row: &GameExitWatch, pid, panel| match_live_game(std::iter::once(row), pid, panel).ok().flatten().map(|p| p.0);
+    assert_eq!(find(&entry, 40, None), Some(now));
+    assert_eq!(find(&entry, 50, None), None);
+    assert_eq!(find(&entry, 50, Some(game)), Some(now));
+    assert_eq!(find(&entry, 50, Some(GameProcess { pid: 40, created: 13 })), None);
+    assert!(match_live_game([&entry, &watch()].into_iter(), 40, None).is_err());
+    assert_eq!(find(&entry, 0, Some(game)), Some(now));
+    let other = GameExitWatch { process: GameProcess { pid: 70, created: 13 }, ..watch() };
+    assert!(match_live_game([&entry, &other].into_iter(), 70, Some(game)).is_err());
+    assert!(match_live_game([&other].into_iter(), 70, Some(game)).is_err());
+    assert!(match_live_game([&entry].into_iter(), 50, None).unwrap().is_none());
+    entry.surface_confirmed = false;
+    assert_eq!(find(&entry, 40, None), None);
+    entry.surface_confirmed = true;
+    entry.exited_at = Some(now);
+    assert_eq!(find(&entry, 40, None), None);
+}
+
+#[cfg(windows)]
+fn match_live_game<'a>(watches: impl Iterator<Item = &'a GameExitWatch>, pid: u32,
+    panel: Option<crate::audio_devices::GameProcess>) -> Result<Option<(Instant, crate::audio_devices::GameProcess)>, ()> {
+    let mut matching = watches.filter(|w| w.surface_confirmed && w.exited_at.is_none()
+        && (w.process.pid == pid || panel == Some(w.process)));
+    let Some(game) = matching.next() else { return Ok(None) };
+    if matching.next().is_some() || panel.is_some_and(|p| p != game.process) { return Err(()); }
+    Ok(Some((game.launched_at, game.process)))
+}
 
 #[cfg(windows)]
 pub(crate) fn remember_hosted_frame(id: &str, launched_at: Instant, frame: isize, host: u32, game: crate::audio_devices::GameProcess) {
@@ -175,7 +241,7 @@ fn hosted_candidate(watches: &HashMap<String, GameExitWatch>, handle: isize)
 fn hosted_candidate_needs_one_live_confirmed_launch() {
     let now = Instant::now();
     let watch = |pid| GameExitWatch { hosted: Some((302, 81, 900)), launched_at: now,
-        process: crate::audio_devices::GameProcess { pid, created: 24 }, exited_at: None, surface_confirmed: true };
+        process: crate::audio_devices::GameProcess { pid, created: 24 }, exited_at: None, exit_code: None, surface_confirmed: true };
     let mut watches = HashMap::from([(String::from("first"), watch(42))]);
     assert!(hosted_candidate(&watches, 301).is_none());
     assert_eq!(hosted_candidate(&watches, 302).unwrap().3.pid, 42);
@@ -212,6 +278,13 @@ pub(crate) fn watch_game_exit(id: &str, launched_at: Instant, pid: u32, created:
     watch_process_exit(id, launched_at, crate::audio_devices::GameProcess { pid, created }, true);
 }
 
+// A renderer behind Home may exit before the reveal. Reuse its process
+// handle if it is later presented, without handing it the controller yet.
+#[cfg(windows)]
+pub(crate) fn observe_pending_renderer(id: &str, launched_at: Instant, process: crate::audio_devices::GameProcess) {
+    watch_process_exit(id, launched_at, process, false);
+}
+
 #[cfg(windows)]
 fn watch_process_exit(id: &str, launched_at: Instant, process: crate::audio_devices::GameProcess, surface_confirmed: bool) {
     {
@@ -224,26 +297,35 @@ fn watch_process_exit(id: &str, launched_at: Instant, process: crate::audio_devi
                     watch.surface_confirmed |= surface_confirmed;
                     let still_running = watch.exited_at.is_none();
                     drop(watches);
-                    if surface_confirmed && still_running { crate::dualsense_xbox::confirm(id, launched_at, process); }
+                    if surface_confirmed && still_running {
+                        crate::dualsense_xbox::confirm(id, launched_at, process);
+                        crate::exit_cover::follow(id, process);
+                    }
                     if restore { game_return::game_exited(id, launched_at); }
                     return;
                 }
                 if !surface_confirmed || (watch.surface_confirmed && watch.exited_at.is_none()) { return; }
             }
         }
-        watches.insert(id.to_owned(), GameExitWatch { hosted: None, launched_at, process, exited_at: None, surface_confirmed });
+        watches.insert(id.to_owned(), GameExitWatch { hosted: None, launched_at, process, exited_at: None, exit_code: None, surface_confirmed });
     }
-    if surface_confirmed { crate::dualsense_xbox::confirm(id, launched_at, process); }
+    if surface_confirmed {
+        crate::dualsense_xbox::confirm(id, launched_at, process);
+        // Its quit (a window leaving fullscreen before it closes) is hidden under a cover.
+        crate::exit_cover::follow(id, process);
+    }
     let id = id.to_owned();
     let _ = std::thread::Builder::new().name("Aster game exit".into()).spawn(move || {
-        if !crate::launch_curtain::wait_for_game_exit(process.pid, process.created) { return; }
+        let Some(exit) = crate::launch_curtain::game_exit(process.pid, process.created) else { return; };
         let mut watches = GAME_EXITS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(watch) = watches.get_mut(&id).filter(|watch| watch.launched_at == launched_at && watch.process == process)
             else { return; };
         watch.exited_at = Some(Instant::now());
+        watch.exit_code = exit.code;
         let surface_confirmed = watch.surface_confirmed;
         drop(watches);
-        crate::log::info(&format!("game process exited {id} pid={} surface_confirmed={surface_confirmed}", process.pid));
+        let code = exit.code.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into());
+        crate::log::info(&format!("game process exited {id} pid={} surface_confirmed={surface_confirmed} exit_code={code}", process.pid));
         if surface_confirmed {
             crate::dualsense_xbox::end(&id, launched_at);
             game_return::game_exited(&id, launched_at);
@@ -259,6 +341,13 @@ fn watch_process_exit(id: &str, launched_at: Instant, process: crate::audio_devi
 fn observed_game_exit(id: &str, launched_at: Option<Instant>) -> Option<Instant> {
     GAME_EXITS.lock().unwrap_or_else(|e| e.into_inner()).get(id).filter(|watch| Some(watch.launched_at) == launched_at)
         .and_then(|watch| watch.exited_at)
+}
+
+/// Whether the exited process of this launch was the game's confirmed window.
+#[cfg(windows)]
+fn observed_exit_confirmed(id: &str, launched_at: Option<Instant>) -> bool {
+    GAME_EXITS.lock().unwrap_or_else(|e| e.into_inner()).get(id).filter(|watch| Some(watch.launched_at) == launched_at)
+        .is_some_and(|watch| watch.exited_at.is_some() && watch.surface_confirmed)
 }
 
 #[cfg(windows)]
@@ -320,6 +409,14 @@ fn confirmed_launch_surface(id: &str, launched_at: Instant, pid: u32) -> bool {
             && watch.process.pid == pid && watch.exited_at.is_none())
         .map(|watch| watch.process);
     process.is_some_and(|process| crate::launch_curtain::live_process_creation(pid) == Some(process.created))
+}
+
+/// A running game: when Aster launched it (now, for one started elsewhere) and its window's process, once known.
+#[cfg(windows)]
+pub(crate) fn live_game(id: &str) -> Option<(Instant, Option<crate::audio_devices::GameProcess>)> {
+    let watched = GAME_EXITS.lock().unwrap_or_else(|e| e.into_inner()).get(id).filter(|watch| watch.exited_at.is_none())
+        .map(|watch| (watch.launched_at, watch.surface_confirmed.then_some(watch.process)));
+    watched.or_else(|| (!game_audio_processes(id).is_empty()).then(|| (Instant::now(), None)))
 }
 
 #[cfg(windows)]
@@ -474,7 +571,7 @@ fn owners_of(matched: &[&Target], claimed: Option<&str>, path: Option<&str>) -> 
 }
 
 /// The processes the tracker last saw for a game, or the one Aster just started for it.
-fn known_pids(id: &str) -> Option<HashSet<u32>> {
+pub(crate) fn known_pids(id: &str) -> Option<HashSet<u32>> {
     let seen = PIDS.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned();
     if seen.as_ref().is_some_and(|pids| !pids.is_empty()) { return seen; }
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|p| p.id == id).and_then(|p| p.pid)
@@ -496,6 +593,92 @@ fn polls_before_ending(running_for: Duration) -> u32 {
     if running_for < RESTART_WINDOW { GRACE_POLLS } else { 1 }
 }
 
+/// EA, Ubisoft, Rockstar and Steam may close a title and start it again before the real game
+/// appears (RHI documents HDR and resolution coming back too early because of it). For this long
+/// after Aster launched a game, a gap in its processes is taken as a relaunch, not as the end.
+const RELAUNCH_WINDOW: Duration = Duration::from_secs(180);
+/// Polls a game Aster launched may be missing inside that window: about 30 seconds.
+const RELAUNCH_POLLS: u32 = 10;
+/// While Steam still reports the game as running, its processes may be gone for up to a minute.
+const STEAM_HOLD_POLLS: u32 = 20;
+
+/// How many polls a session may miss before it ends. `launched_for` is how long after Aster's
+/// launch request the processes went missing; `steam` is None for a game that is not Steam's,
+/// otherwise whether Steam's RunningAppID still names it. For a Steam game Steam is the judge,
+/// so a title refused at launch still ends at the usual pace and the launch window learns it.
+fn missing_polls_allowed(running_for: Duration, launched_for: Option<Duration>, steam: Option<bool>) -> u32 {
+    let base = polls_before_ending(running_for);
+    match steam {
+        Some(true) => base.max(STEAM_HOLD_POLLS),
+        Some(false) => base,
+        None if launched_for.is_some_and(|since| since < RELAUNCH_WINDOW) => base.max(RELAUNCH_POLLS),
+        None => base,
+    }
+}
+
+/// After a launched game's first process exits, the processes under its folder that were born
+/// after that exit belong to the relaunch and keep the session; the older ones (a crash reporter,
+/// a helper left behind) are retired as before. Each candidate is (pid, creation time).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn split_relaunched(candidates: impl IntoIterator<Item = (u32, Option<u64>)>, exited_at: u64, relaunching: bool)
+    -> (HashSet<u32>, HashSet<u32>) {
+    let mut keep = HashSet::new();
+    let mut retire = HashSet::new();
+    for (pid, created) in candidates {
+        if relaunching && created.is_some_and(|created| created > exited_at) { keep.insert(pid); } else { retire.insert(pid); }
+    }
+    (keep, retire)
+}
+
+/// A moment of this run as a Windows FILETIME, the unit process creation times are kept in.
+#[cfg(windows)]
+fn filetime_at(at: Instant) -> u64 {
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default()
+        .saturating_sub(at.elapsed());
+    (unix.as_secs() + 11_644_473_600) * 10_000_000 + u64::from(unix.subsec_nanos()) / 100
+}
+
+/// The Steam app id Steam says it is running right now, 0 for none.
+#[cfg(windows)]
+fn steam_running_app() -> Option<u32> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam").ok()
+        .and_then(|key| key.get_value::<u32, _>("RunningAppID").ok())
+}
+
+#[test]
+fn a_publisher_relaunch_does_not_end_the_session() {
+    let young = Duration::from_secs(10);
+    // Deathloop on Epic, 21 Dec: the processes were gone for three polls ten seconds in.
+    assert_eq!(polls_before_ending(young), GRACE_POLLS);
+    assert_eq!(missing_polls_allowed(young, Some(Duration::from_secs(34)), None), RELAUNCH_POLLS);
+    // Started outside Aster: nothing says a relaunch is coming.
+    assert_eq!(missing_polls_allowed(young, None, None), GRACE_POLLS);
+    // Long after the launch the usual grace is back, and a game played for a while ends at once.
+    assert_eq!(missing_polls_allowed(young, Some(RELAUNCH_WINDOW), None), GRACE_POLLS);
+    assert_eq!(missing_polls_allowed(RESTART_WINDOW, Some(RELAUNCH_WINDOW), None), 1);
+    // Steam: held while RunningAppID still names the game, the old pace once Steam lets it go.
+    assert_eq!(missing_polls_allowed(young, Some(young), Some(true)), STEAM_HOLD_POLLS);
+    assert_eq!(missing_polls_allowed(RESTART_WINDOW, None, Some(true)), STEAM_HOLD_POLLS);
+    assert_eq!(missing_polls_allowed(young, Some(young), Some(false)), GRACE_POLLS);
+    // A whole relaunch sequence, poll by poll: stub gone, nine empty polls, then the real game.
+    let allowed = missing_polls_allowed(young, Some(Duration::from_secs(20)), None);
+    assert!((1..=9).all(|misses| misses < allowed));
+    assert!(30 / POLL.as_secs() as u32 <= allowed);
+}
+
+#[test]
+fn processes_born_after_the_exit_belong_to_the_relaunch() {
+    let exit = 1_000;
+    let (keep, retire) = split_relaunched([(10, Some(900)), (11, Some(1_200)), (12, None)], exit, true);
+    assert_eq!(keep, HashSet::from([11]));
+    assert_eq!(retire, HashSet::from([10, 12]));
+    // Outside the relaunch window every leftover is retired, as before.
+    let (keep, retire) = split_relaunched([(10, Some(900)), (11, Some(1_200))], exit, false);
+    assert!(keep.is_empty());
+    assert_eq!(retire, HashSet::from([10, 11]));
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SkippedLaunch { Superseded, Running }
@@ -504,6 +687,26 @@ pub enum SkippedLaunch { Superseded, Running }
 fn skip_reason(current: bool, detected: bool) -> Option<SkippedLaunch> {
     if !current { Some(SkippedLaunch::Superseded) }
     else { detected.then_some(SkippedLaunch::Running) }
+}
+
+#[cfg(windows)]
+pub(crate) fn resume_steam_launch(game: &Game, options: &[std::ffi::OsString], requested_at: Instant) -> Result<(), String> {
+    let Launch::Uri { uri } = &game.launch else { return Err("Invalid Steam game".into()) };
+    let id = crate::launch_arguments::steam_id(game, uri).ok_or("Invalid Steam game")?;
+    if game.id != format!("steam:{id}") { return Err("Invalid Steam game".into()); }
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    let launch = pending.as_mut().filter(|p| p.id == game.id && p.requested_at == requested_at)
+        .ok_or("Launch expired")?;
+    let client = crate::library::steam::steam_client().ok_or("Steam game unavailable")?;
+    if options.is_empty() {
+        crate::steam_update_client::open_silently(&client, uri)?;
+    } else {
+        let (mut command, _) = crate::launch_arguments::uri_command(game, uri)?.ok_or("Invalid Steam game")?;
+        command.args(options);
+        crate::steam_update_client::spawn_silently(&mut command)?;
+    }
+    launch.at = Instant::now();
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -533,6 +736,11 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
         return Ok(Some(skip_launch(app, &game.id, reason, timing.as_ref())));
     }
     #[cfg(windows)]
+    if matches!(&game.launch, Launch::Uri { uri } if is_partner_stub(uri)) {
+        crate::log::info("launch: Xbox partner placeholder needs its installed store entry");
+        return Err("This game isn't installed".into());
+    }
+    #[cfg(windows)]
     crate::game_resources::release();
     if PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(Pending::checking_emulator_dialog) {
         return Err(EMULATOR_START_PENDING.into());
@@ -548,7 +756,7 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
         }
     }
     let mut resolved = crate::emulators::game_for_launch(app, game).map_err(|error| {
-        crate::log::emulation("ERROR", "launch", &game.id, format_args!("preparation failed: {error}"));
+        crate::log::emulation("ERROR", "launch", &game.id, format_args!("[{}] preparation failed: {error}", crate::failure::Code::LaunchPreparationFailed));
         error
     })?;
     let mut video_cleanup = resolved.as_mut().and_then(|launch| launch.video_cleanup.take());
@@ -625,7 +833,7 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
     if game.is_app() { crate::window_swipe::expect(app); }
     #[cfg(windows)]
     let curtain = if game.is_app() { None } else {
-        let Some(guard) = crate::launch_curtain::begin(app, &game.id,
+        let Some(mut guard) = crate::launch_curtain::begin(app, &game.id,
             curtain_hold_ms.is_some() || resolved.is_some(), requested_at, timing) else {
             // A newer preparation won the last race between PENDING and ACTIVE.
             gave_up(&mut PENDING.lock().unwrap_or_else(|e| e.into_inner()), &game.id, requested_at, earlier);
@@ -633,6 +841,7 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
             if let Some(cleanup) = video_cleanup.take() { cleanup(); }
             return Ok(Some(SkippedLaunch::Superseded));
         };
+        if game.source == "steam" { guard.steam_options = extra.clone(); }
         Some(guard)
     };
     {
@@ -648,12 +857,25 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
         let enabled = state.user.lock().unwrap_or_else(|error| error.into_inner()).settings.aster.as_ref()
             .and_then(|prefs| prefs.get("gameDualSenseAsXbox")).and_then(|games| games.get(&game.id))
             .and_then(serde_json::Value::as_bool);
-        if let Some(guard) = curtain.as_ref().filter(|_| enabled.unwrap_or_else(|| game_dualsense_default(game))) {
-            crate::dualsense_xbox::prepare(&game.id, requested_at, crate::guide::physical_dualsense_connected(),
+        // Steam handles its own controller. Outside Steam we can reuse the Xbox
+        // bridge, if already available, without installing a device or a driver.
+        let steam_controller = crate::guide::steam_controller_connected()
+            && !game.source.eq_ignore_ascii_case("steam") && !crate::guide::physical_dualsense_connected();
+        let bridged = steam_controller || crate::guide::xbox_bridge_pad_connected();
+        // The player's own choice first; without one, a DualSense the game can't read becomes an Xbox pad.
+        let automatic = enabled.is_none() && crate::guide::physical_dualsense_connected();
+        if automatic { crate::dualsense_support::ensure(app, game, Duration::from_millis(2500)); }
+        let wanted = enabled.unwrap_or_else(|| game_store_app(game) || automatic && crate::dualsense_support::needs_xbox_pad(app, game));
+        if automatic { crate::log::info(&format!("input/dualsense-as-xbox game={} automatic={wanted}", game.id)); }
+        if let Some(guard) = curtain.as_ref().filter(|_| steam_controller || wanted) {
+            crate::xbox360_pad::choose(app, &game.id);
+            crate::dualsense_xbox::prepare(&game.id, requested_at, bridged,
                 std::sync::Arc::downgrade(&guard.pad_lifetime));
         }
     }
     #[cfg(windows)]
+    #[cfg(windows)]
+    launch_windows::end_after_game();
     let mut launcher_windows = (!game.is_app()).then(|| launch_windows::Snapshot::take(game)).flatten();
     #[cfg(windows)]
     let mut spawned_process = None;
@@ -663,6 +885,14 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
     let started: Result<Option<u32>, String> = (|| Ok(if game.managed_install {
         crate::store_game_operations::launch(app, game, &extra)?
     } else { match &game.launch {
+        // Installed without the Steam window while Steam was open: that Steam doesn't know the
+        // game until it restarts, so the game's own program starts beside it (aurelia_steam.rs).
+        #[cfg(windows)]
+        Launch::Uri { uri } if crate::aurelia_steam::waiting_for_steam(game, uri) => {
+            let child = crate::aurelia_steam::start_directly(game, uri, &extra)?;
+            spawned_process = child_identity(&child);
+            Some(child.id())
+        }
         // A shortcut to a program runs that program, as the shortcut would. Through the shell,
         // Windows first asks whether to run a program downloaded from the internet, like an
         // emulator from its site, and from Aster that question fails with code 5 (#34).
@@ -678,17 +908,31 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
                         .ok_or("Launch options are unavailable for this shortcut")?, true)
                 }
             };
-            let child = command.args(&extra).spawn().map_err(|error| format!("Couldn't start the game: {error}"))?;
+            command.args(&extra);
+            #[cfg(windows)]
+            let child = if crate::launch_arguments::steam_id(game, uri).is_some() {
+                crate::steam_update_client::spawn_silently(&mut command)?
+            } else {
+                spawn_for(game, &mut command).map_err(|error| format!("Couldn't start the game: {error}"))?
+            };
+            #[cfg(not(windows))]
+            let child = command.spawn().map_err(|error| format!("Couldn't start the game: {error}"))?;
             #[cfg(windows)]
             if track { spawned_process = child_identity(&child); }
             track.then(|| child.id())
         }
         #[cfg(windows)]
         Launch::Uri { uri } if crate::launch_arguments::steam_id(game, uri).is_some() => {
-            // Let Steam handle its login and per-game launch choices without opening the Library.
-            if let Some(client) = crate::library::steam::steam_client() {
-                std::process::Command::new(client).args(["-silent", uri]).spawn()
-                    .map_err(|error| format!("Couldn't start Steam: {error}"))?;
+            // A running client can launch a ready local game directly. Cold starts,
+            // custom arguments and games with a choice still use their original route.
+            let direct = if let Some(guard) = curtain.as_ref() {
+                crate::steam_update_client::play::from_library(&app.state::<AppState>(), game, uri, guard.ticket())?
+            } else { false };
+            if direct {
+                crate::log::info("Steam: waiting for game after Library request");
+            } else if let Some(client) = crate::library::steam::steam_client() {
+                crate::log::info("Steam: launching through the client shortcut");
+                crate::steam_update_client::open_silently(&client, uri)?;
             } else { open_uri(uri)?; }
             None
         }
@@ -725,15 +969,15 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
             if let Some(windows) = launcher_windows.as_mut() { windows.record_dispatched_process(process); }
             None
         }
-        Launch::Uri { uri } => match shortcut_command(uri, true).map(|mut cmd| (cmd.get_program().to_string_lossy().to_string(), cmd.spawn())) {
-            Some((program, Ok(child))) => {
-                crate::log::info(&format!("launch {}: its shortcut runs {program}", game.id));
+        Launch::Uri { uri } => match shortcut_command(uri, true).map(|mut cmd| spawn_for(game, &mut cmd)) {
+            Some(Ok(child)) => {
+                crate::log::info(&format!("launch {}: shortcut process started", game.id));
                 #[cfg(windows)]
                 { spawned_process = child_identity(&child); }
                 Some(child.id())
             }
-            Some((program, Err(e))) => {
-                crate::log::info(&format!("launch {}: {program} didn't start by itself ({e}), so through the shell", game.id));
+            Some(Err(e)) => {
+                crate::log::info(&format!("launch {}: shortcut process failed ({:?}), trying shell", game.id, e.raw_os_error()));
                 open_uri(uri)?;
                 None
             }
@@ -742,7 +986,7 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
                 None
             }
         },
-        Launch::Exe { path, args, cwd } => {
+        Launch::Exe { path, args, cwd } => 'executable: {
             let mut cmd = std::process::Command::new(path);
             #[cfg(windows)]
             {
@@ -768,13 +1012,40 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
             if let Some(dir) = cwd.as_deref().or_else(|| Path::new(path).parent().and_then(Path::to_str)) {
                 cmd.current_dir(dir);
             }
-            let mut child = cmd.spawn().map_err(|error| {
+            // An emulator (resolved) keeps its own start: it goes fullscreen by itself.
+            let started = if resolved.is_none() { spawn_for(game, &mut cmd) } else { cmd.spawn() };
+            #[cfg(windows)]
+            if resolved.is_none() && Path::new(path).is_absolute()
+                && Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                && started.as_ref().is_err_and(|e| e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_ELEVATION_REQUIRED as i32)) {
+                // A failed CreateProcess with 740 created no process. Only this error
+                // can request consent, and Windows owns the prompt and its desktop.
+                let owner = app.get_window("main").and_then(|window| window.hwnd().ok()).map_or(0, |h| h.0 as isize);
+                let mut parameters = battle_net_exec_argument(&game.source, path, args)
+                    .map(|raw| vec![raw]).unwrap_or_else(|| args.iter().map(|s| quote_shell_arg(s)).collect());
+                parameters.extend(extra.iter().map(|s| quote_shell_arg(&s.to_string_lossy())));
+                let dir = cwd.as_deref().or_else(|| Path::new(path).parent().and_then(Path::to_str));
+                crate::diagnostics::record_window_event("elevation-request");
+                let process = dispatch_shell(path, owner, true, ticket, Some((parameters.join(" "), dir)))?;
+                spawned_process = process.map(|(pid, created)| crate::audio_devices::GameProcess { pid, created });
+                break 'executable process.map(|(pid, _)| pid);
+            }
+            let mut child = started.map_err(|error| {
                 if resolved.is_some() {
                     crate::log::emulation("ERROR", "launch", &game.id, format_args!(
-                        "spawn failed os_error={:?}", error.raw_os_error()));
+                        "[{}] spawn failed os_error={:?}", crate::failure::Code::LaunchFailed, error.raw_os_error()));
                 }
+                #[cfg(windows)]
+                if let Some(refused) = error.raw_os_error().and_then(refused_start) { return refused.to_owned(); }
                 format!("Couldn't start {path}: {error}")
             })?;
+            #[cfg(windows)]
+            if resolved.is_some() && Path::new(path).file_name().is_some_and(|name| name.eq_ignore_ascii_case("rpcs3.exe"))
+                && rpcs3_without_vulkan(&mut child, Path::new(path), &game.id, requested_at) {
+                let _ = child.kill();
+                let _ = child.wait();
+                child = cmd.spawn().map_err(|error| format!("Couldn't start {path}: {error}"))?;
+            }
             let pid = child.id();
             #[cfg(windows)]
             { spawned_process = child_identity(&child); }
@@ -841,7 +1112,7 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
     if game.site.is_some() {
         crate::log::info(&format!("launch {} as website", game.id));
     } else if resolved.is_none() {
-        crate::log::info(&format!("launch {} via {:?}", game.id, game.launch));
+        crate::log::info(&crate::diagnostics::launch_summary(&game.id, &game.launch));
     }
 
     // Capture the Galaxy client process before excluding it from the game's renderer PID.
@@ -867,6 +1138,20 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
             app_return::begin(app, game, pid, spawned_process.map(|process| process.created), reserved)
         });
     #[cfg(windows)]
+    if game.is_app() && !package && game.site.is_none() {
+        if let (Some(process), Some(serial), Some(owner)) = (spawned_process, return_ticket,
+            app.get_window("main").and_then(|window| window.hwnd().ok())) {
+            bring_started_app_forward(process.pid, process.created, owner.0 as isize, None, Some(serial));
+        }
+    }
+    #[cfg(windows)]
+    if let Some(guard) = curtain.as_ref() {
+        crate::diagnostics::launch_timeline::Clock::new(guard.ticket(), requested_at)
+            .dispatched(&game.id, std::time::Instant::now());
+    }
+    #[cfg(windows)]
+    crate::diagnostics::record_window_event(if game.is_app() { "app-dispatched" } else { "game-dispatched" });
+    #[cfg(windows)]
     let direct_exit_process = pid.filter(|_| resolved.is_some() && game.emulation_platform.as_deref() == Some("3ds")
         && matches!(&game.launch, Launch::Exe { path, .. } if file_name(path).eq_ignore_ascii_case("azahar.exe")))
         .and_then(|pid| crate::launch_curtain::live_process_creation(pid)
@@ -885,11 +1170,24 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
             launched(&mut app.state::<AppState>().running.lock().unwrap_or_else(|e| e.into_inner()), &waiting.id, now());
         }
     }
+    // Issue #16: a local game's executable can be a launcher. What it goes on to start is followed
+    // from here, so the game it starts is the game (game_process.rs).
+    #[cfg(windows)]
+    if let (Some(process), Launch::Exe { path, .. }) = (spawned_process, &game.launch) {
+        if resolved.is_none() && game.source == "custom" && !game.source_id.starts_with("emu-")
+            && !game.is_app() && game.site.is_none() {
+            crate::game_process::follow(&game.id, process.pid, process.created, path);
+        }
+    }
     #[cfg(windows)]
     if let Some(curtain) = curtain {
         let limit = if trackable { DETECT_WINDOW } else { Duration::from_secs(8) };
+        // Vita3K's SDL launch has no generic Win32 error watcher. Preserve the
+        // original child identity for the launch curtain's process check only.
+        let watched_child = dialog_process.or_else(|| spawned_process.filter(|_| resolved.is_some()
+            && game.emulation_platform.as_deref() == Some("vita")));
         crate::launch_curtain::watch(app.clone(), game.clone(), pid, limit, curtain_hold_ms, curtain, launcher_windows, return_ticket,
-            dialog_process.map(|process| (process.pid, process.created)));
+            watched_child.map(|process| (process.pid, process.created)));
     }
     #[cfg(windows)]
     if let Some(process) = dialog_process {
@@ -943,13 +1241,227 @@ pub(crate) fn restore_cursor_for_main_window(hwnd: windows_sys::Win32::Foundatio
         if GetClipCursor(&mut clip) == 0 { return; }
         let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        if clip.left != left || clip.top != top || clip.right != left + GetSystemMetrics(SM_CXVIRTUALSCREEN) ||
-            clip.bottom != top + GetSystemMetrics(SM_CYVIRTUALSCREEN) {
+        let desktop = [left, top, left + GetSystemMetrics(SM_CXVIRTUALSCREEN), top + GetSystemMetrics(SM_CYVIRTUALSCREEN)];
+        if cursor_confined([clip.left, clip.top, clip.right, clip.bottom], desktop) {
             if GetForegroundWindow() == hwnd && ClipCursor(std::ptr::null()) != 0 {
                 crate::log::info("Aster released a cursor restriction when it returned to the foreground");
             }
         }
     }
+}
+
+/// The cursor is held inside a part of the desktop (a game confines it to its window).
+fn cursor_confined(clip: [i32; 4], desktop: [i32; 4]) -> bool {
+    clip != desktop
+}
+
+/// Andrea, 21 Dec: «se esco da un gioco e vado su un'altra finestra manualmente, il mouse non lo posso
+/// muovere». A game confines the cursor to its window and keeps it confined when another window takes
+/// the front without Alt+Tab (Window Management, Aster's Home): the mouse then stays stuck in the old
+/// game rectangle. A window that just came to the front from a game Aster runs, and isn't that game,
+/// gets the whole desktop back. Alt+Tab already does this in Windows.
+#[cfg(windows)]
+pub(crate) fn free_cursor_after_game(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ClipCursor, GetClipCursor, GetForegroundWindow, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+    unsafe {
+        if hwnd.is_null() || GetForegroundWindow() != hwnd || foreground_is_tracked_game(hwnd) { return; }
+        let mut clip: RECT = std::mem::zeroed();
+        if GetClipCursor(&mut clip) == 0 { return; }
+        let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let desktop = [left, top, left + GetSystemMetrics(SM_CXVIRTUALSCREEN), top + GetSystemMetrics(SM_CYVIRTUALSCREEN)];
+        if cursor_confined([clip.left, clip.top, clip.right, clip.bottom], desktop)
+            && GetForegroundWindow() == hwnd && ClipCursor(std::ptr::null()) != 0 {
+            crate::log::info("cursor: a game's restriction released for the window now in front");
+        }
+    }
+}
+
+/// Who set the cursor restriction Aster sees now: the process in front when that rectangle first
+/// appeared, with its creation time so a reused PID never counts as the same program.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct ClipOwner {
+    rect: [i32; 4],
+    pid: u32,
+    created: Option<u64>,
+    /// How many checks in a row another process has been in front while the restriction stayed.
+    elsewhere: u8,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClipVerdict { Keep, Release(&'static str) }
+
+/// Checks in a row (250 ms apart) another program must hold the front before a restriction left
+/// by a program behind it is lifted: Alt+Tab and the Home panel pass through faster than that.
+const CLIP_ELSEWHERE_CHECKS: u8 = 4;
+
+/// One watchdog step. `alive` tells whether the owner still runs as the same process.
+/// `own` is Aster's PID: Aster never confines the cursor, and its own return to the front is
+/// handled by `restore_cursor_for_main_window`. `front_matches` says the window in front has
+/// exactly the restricted rectangle as its client area, the sign of the program that set it.
+#[allow(clippy::too_many_arguments)]
+fn clip_verdict(owner: &mut Option<ClipOwner>, clip: Option<[i32; 4]>, front_pid: u32, own: u32, front_matches: bool,
+    front_created: impl FnOnce() -> Option<u64>, alive: impl FnOnce(u32, Option<u64>) -> bool) -> ClipVerdict {
+    let Some(rect) = clip else { *owner = None; return ClipVerdict::Keep; };
+    let foreign = front_pid != 0 && front_pid != own;
+    match owner {
+        Some(current) if current.rect == rect => {
+            if !alive(current.pid, current.created) {
+                *owner = None;
+                return ClipVerdict::Release("its program has ended");
+            }
+            if !foreign { return ClipVerdict::Keep; }
+            if front_pid != current.pid && front_matches {
+                // A launcher's process handed the same rectangle to its game.
+                *owner = Some(ClipOwner { rect, pid: front_pid, created: front_created(), elsewhere: 0 });
+            } else if front_pid != current.pid {
+                current.elsewhere = current.elsewhere.saturating_add(1);
+                if current.elsewhere >= CLIP_ELSEWHERE_CHECKS {
+                    *owner = None;
+                    return ClipVerdict::Release("its program is no longer in front");
+                }
+            } else {
+                current.elsewhere = 0;
+            }
+            ClipVerdict::Keep
+        }
+        _ => {
+            *owner = foreign.then(|| ClipOwner { rect, pid: front_pid, created: front_created(), elsewhere: 0 });
+            ClipVerdict::Keep
+        }
+    }
+}
+
+/// Watchdog, every 250 ms on Aster's cursor timer: a restriction whose program ended (killed from
+/// Window Management, crashed, closed without letting go) or that a program behind another window
+/// keeps, frees the whole desktop again and gives the pointer a fresh shape.
+#[cfg(windows)]
+pub(crate) fn watch_cursor_clip() {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250)) { return; }
+        *last = Some(std::time::Instant::now());
+    }
+    watch_cursor_clip_now();
+}
+
+#[cfg(windows)]
+static CLIP_OWNER: Mutex<Option<ClipOwner>> = Mutex::new(None);
+
+#[cfg(windows)]
+fn watch_cursor_clip_now() {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ClipCursor, GetClipCursor, GetForegroundWindow, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+    unsafe {
+        let mut clip: RECT = std::mem::zeroed();
+        if GetClipCursor(&mut clip) == 0 { return; }
+        let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let desktop = [left, top, left + GetSystemMetrics(SM_CXVIRTUALSCREEN), top + GetSystemMetrics(SM_CYVIRTUALSCREEN)];
+        let rect = [clip.left, clip.top, clip.right, clip.bottom];
+        let front = GetForegroundWindow();
+        let front_pid = window_owner(front);
+        let front_matches = {
+            use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen, UI::WindowsAndMessaging::GetClientRect};
+            let mut client: RECT = std::mem::zeroed();
+            let mut corner = POINT::default();
+            !front.is_null() && GetClientRect(front, &mut client) != 0 && ClientToScreen(front, &mut corner) != 0
+                && [corner.x, corner.y, corner.x + client.right, corner.y + client.bottom] == rect
+        };
+        let mut owner = CLIP_OWNER.lock().unwrap_or_else(|e| e.into_inner());
+        let verdict = clip_verdict(&mut owner, cursor_confined(rect, desktop).then_some(rect), front_pid,
+            std::process::id(), front_matches,
+            || crate::launch_curtain::live_process_creation(front_pid),
+            // A process Aster can't read the start time of is never taken for ended.
+            |pid, created| created.is_none_or(|born| crate::launch_curtain::live_process_creation(pid) == Some(born)));
+        drop(owner);
+        if let ClipVerdict::Release(why) = verdict {
+            if ClipCursor(std::ptr::null()) != 0 {
+                crate::log::info(&format!("cursor: released a restriction because {why}"));
+                crate::native_cursor::refresh_pointer();
+            }
+        }
+    }
+}
+
+/// After a program was ended from Window Management or a game session ended: once the process is
+/// gone, free any restriction it left and give Windows' pointer a fresh shape and position. A game
+/// killed in fullscreen can leave the pointer's picture frozen on screen while the real pointer
+/// moves unseen; reloading the pointer scheme draws it again.
+#[cfg(windows)]
+pub(crate) fn free_cursor_after_close() {
+    let _ = std::thread::Builder::new().name("cursor-after-close".into()).spawn(|| {
+        for wait in [400u64, 1200, 3000] {
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+                let front = GetForegroundWindow();
+                if foreground_is_tracked_game(front) { return; }
+                // A session can also end on missed polls while its game still runs in front: the
+                // watchdog, not this, decides about another program's restriction.
+                if window_owner(front) == std::process::id() { restore_cursor_for_main_window(front); }
+            }
+            watch_cursor_clip_now();
+            crate::native_cursor::refresh_pointer();
+        }
+    });
+}
+
+#[test]
+fn a_restriction_is_freed_only_when_its_program_is_gone_or_behind() {
+    const ASTER: u32 = 1;
+    let game = [0, 0, 1920, 1080];
+    let step = |owner: &mut Option<ClipOwner>, clip, front, matches, alive: bool|
+        clip_verdict(owner, clip, front, ASTER, matches, || Some(u64::from(front)), |_, _| alive);
+    let mut owner = None;
+    // A new restriction belongs to the program in front, never to Aster.
+    assert_eq!(step(&mut owner, Some(game), ASTER, false, true), ClipVerdict::Keep);
+    assert!(owner.is_none());
+    assert_eq!(step(&mut owner, Some(game), 10, true, true), ClipVerdict::Keep);
+    assert_eq!(owner.map(|o| (o.pid, o.created)), Some((10, Some(10))));
+    // The game in front keeps it as long as it likes, and Aster over it changes nothing here.
+    for _ in 0..20 { assert_eq!(step(&mut owner, Some(game), 10, true, true), ClipVerdict::Keep); }
+    for _ in 0..20 { assert_eq!(step(&mut owner, Some(game), ASTER, false, true), ClipVerdict::Keep); }
+    // A short visit elsewhere (Alt+Tab, an overlay) does not free it.
+    for _ in 0..CLIP_ELSEWHERE_CHECKS - 1 { assert_eq!(step(&mut owner, Some(game), 20, false, true), ClipVerdict::Keep); }
+    assert_eq!(step(&mut owner, Some(game), 10, true, true), ClipVerdict::Keep);
+    // Another program in front for a second frees it.
+    for _ in 0..CLIP_ELSEWHERE_CHECKS - 1 { step(&mut owner, Some(game), 20, false, true); }
+    assert!(matches!(step(&mut owner, Some(game), 20, false, true), ClipVerdict::Release(_)));
+    // A launcher hands the rectangle to its game: the game becomes the owner, nothing is freed.
+    let mut owner = None;
+    step(&mut owner, Some(game), 10, false, true);
+    for _ in 0..10 { assert_eq!(step(&mut owner, Some(game), 30, true, true), ClipVerdict::Keep); }
+    assert_eq!(owner.map(|o| o.pid), Some(30));
+    // A program that ended frees it at the next check, even with Aster in front.
+    assert!(matches!(step(&mut owner, Some(game), ASTER, false, false), ClipVerdict::Release(_)));
+    // No restriction, nothing to follow; a new rectangle has a new owner.
+    let mut owner = None;
+    step(&mut owner, Some(game), 10, true, true);
+    assert_eq!(step(&mut owner, None, 10, false, false), ClipVerdict::Keep);
+    assert!(owner.is_none());
+    step(&mut owner, Some(game), 10, true, true);
+    assert_eq!(step(&mut owner, Some([0, 0, 800, 600]), 30, true, false), ClipVerdict::Keep);
+    assert_eq!(owner.map(|o| o.pid), Some(30));
+}
+
+#[test]
+fn a_cursor_held_in_a_game_rectangle_counts_as_confined() {
+    let desktop = [0, 0, 3840, 2160];
+    assert!(!cursor_confined(desktop, desktop));
+    assert!(cursor_confined([0, 0, 720, 400], desktop));
+    assert!(cursor_confined([100, 100, 3840, 2160], desktop));
+    // Two monitors: the desktop starts left of the primary one.
+    assert!(!cursor_confined([-1920, 0, 3840, 2160], [-1920, 0, 3840, 2160]));
+    assert!(cursor_confined([0, 0, 3840, 2160], [-1920, 0, 3840, 2160]));
 }
 
 pub(crate) fn focus_known_program(pid: u32) {
@@ -1140,12 +1652,21 @@ fn close_session(app: &AppHandle, id: &str, tracked_only: bool) -> Result<(), St
         return Ok(());
     }
     crate::log::info(&format!("close {}: {} processes", running.id, found.len()));
+    // A frozen window cannot act on the request to close: the log says so, and the usual grace
+    // then ends the game as on any close that is not obeyed.
+    #[cfg(windows)]
+    if main_windows(&found).into_iter().any(|hwnd| unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsHungAppWindow(hwnd) } != 0) {
+        crate::log::warn(&format!("close {}: the game's window is not responding", running.id));
+    }
 
     #[cfg(windows)]
     let dolphin = {
         refresh(&mut sys);
         DolphinClose::for_game(&state, id, &found, known.as_ref(), &sys)
     };
+    // Windows keeps the request from a game that runs as administrator: waiting for it to act is no use.
+    #[cfg(windows)]
+    let mut unheard = false;
     #[cfg(windows)]
     let dolphin = if let Some(mut pending) = dolphin {
         // A second close must leave the existing dialog and its current selection alone.
@@ -1158,11 +1679,11 @@ fn close_session(app: &AppHandle, id: &str, tracked_only: bool) -> Result<(), St
         pending.posted = post_close(pending.renderer);
         Some(pending)
     } else {
-        if let Some(processes) = exact.as_ref() {
-            for &process in processes { ask_session_process_to_close(process); }
+        unheard = if let Some(processes) = exact.as_ref() {
+            unheard_by_all(processes.iter().flat_map(|&process| ask_session_process_to_close(process)))
         } else {
-            ask_to_close(&found);
-        }
+            unheard_by_all(ask_to_close(&found))
+        };
         None
     };
     #[cfg(not(windows))]
@@ -1171,7 +1692,9 @@ fn close_session(app: &AppHandle, id: &str, tracked_only: bool) -> Result<(), St
     let poll = if dolphin.is_some() { Duration::from_millis(125) } else { Duration::from_millis(250) };
     #[cfg(not(windows))]
     let poll = Duration::from_millis(250);
-    let deadline = Instant::now() + CLOSE_GRACE;
+    #[cfg(not(windows))]
+    let unheard = false;
+    let deadline = Instant::now() + if unheard { Duration::ZERO } else { CLOSE_GRACE };
     // An app that keeps running in the tray once its window is closed is closed as far as the
     // player can tell; it isn't ended.
     if target.is_some_and(|t| t.window) {
@@ -1397,30 +1920,11 @@ pub(crate) fn activate_running_package(aumid: String, owner: isize, ticket: u64,
 }
 
 #[cfg(windows)]
-fn window_title(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
+pub(crate) fn window_title(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
     let mut buf = [0u16; 256];
     let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
     String::from_utf16_lossy(&buf[..len.max(0) as usize]).trim().to_string()
-}
-
-/// Steam's windows besides its main one, like the dialog a steam:// link opens.
-/// Steam titles its main window "Steam" in every language.
-#[cfg(windows)]
-pub fn steam_dialogs(sys: &mut System) -> Vec<isize> {
-    refresh(sys);
-    let pids: Vec<u32> = sys
-        .processes()
-        .iter()
-        .filter(|(_, p)| p.name().to_string_lossy().eq_ignore_ascii_case("steamwebhelper.exe"))
-        .map(|(pid, _)| pid.as_u32())
-        .collect();
-    main_windows(&pids).into_iter().filter(|w| { let title = window_title(*w); !title.is_empty() && title != "Steam" }).map(|w| w as isize).collect()
-}
-
-#[cfg(not(windows))]
-pub fn steam_dialogs(_sys: &mut System) -> Vec<isize> {
-    Vec::new()
 }
 
 /// The game's processes as of now, leaving out Aster itself.
@@ -1525,6 +2029,46 @@ pub(crate) fn focus_window(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
 /// to the window that is in front, then after a key press nobody sees (the unassigned key 0xE8), which makes
 /// Aster the last program to have received input.
 #[cfg(windows)]
+static OWN_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The last input tick with Aster's own silent key left out: `own` packs the tick before that key and the
+/// moment it was sent. Windows stamps the key within a few milliseconds of the send.
+#[cfg(windows)]
+fn without_own_key(raw: u32, own: u64) -> u32 {
+    let (before, sent) = ((own >> 32) as u32, own as u32);
+    if own != 0 && raw.wrapping_sub(sent) <= 60 { before } else { raw }
+}
+
+/// When the keyboard, the mouse or a pad Windows counts as input was last used, never Aster's own silent key.
+/// Every check that asks whether the player has touched something since a moment reads this one.
+#[cfg(windows)]
+pub(crate) fn player_input_tick() -> Option<u32> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut input = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    (unsafe { GetLastInputInfo(&mut input) } != 0).then(|| without_own_key(input.dwTime, OWN_KEY.load(Ordering::Acquire)))
+}
+
+/// Called right before Aster sends its silent key.
+#[cfg(windows)]
+pub(crate) fn note_own_key() {
+    let Some(before) = player_input_tick() else { return; };
+    let sent = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+    OWN_KEY.store(u64::from(before) << 32 | u64::from(sent), Ordering::Release);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn asters_silent_key_is_not_the_players_input() {
+    let own = 1_000u64 << 32 | 5_000;
+    assert_eq!(without_own_key(5_000, own), 1_000);
+    assert_eq!(without_own_key(5_016, own), 1_000);
+    // The player before the key, or later.
+    assert_eq!(without_own_key(1_000, own), 1_000);
+    assert_eq!(without_own_key(5_200, own), 5_200);
+    assert_eq!(without_own_key(30, 0), 30);
+}
+
+#[cfg(windows)]
 pub(crate) fn focus_window_firmly(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP};
@@ -1546,7 +2090,11 @@ pub(crate) fn focus_window_firmly(hwnd: windows_sys::Win32::Foundation::HWND) ->
         if !taken {
             let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: 0xE8, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
             let taps = [key(0), key(KEYEVENTF_KEYUP)];
+            // Aster's own key: not the player's input (launch_curtain.rs player_switched).
+            crate::guide::note_virtual_pad_report();
+            note_own_key();
             SendInput(taps.len() as u32, taps.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+            crate::guide::note_virtual_pad_report();
             taken = SetForegroundWindow(hwnd) != 0;
         }
         crate::log::info(&format!("focus: the plain request was refused (front window of process {front_pid}); second request {} ({})",
@@ -1555,21 +2103,84 @@ pub(crate) fn focus_window_firmly(hwnd: windows_sys::Win32::Foundation::HWND) ->
     }
 }
 
+/// Andrea, 24 Dec (Forza Motorsport 7 from the Store, DualSense shown as an Xbox pad): the game was in front,
+/// the pad's reports reached Windows, and the game took none of them until he left its window from the window
+/// manager and came back. A Store game is brought in front a second after it starts, before it listens to the
+/// pad, and then waits for an activation that never comes. So once its window is ready the focus leaves it for a
+/// moment, to a window of Aster's nobody can see, and comes back: what he did by hand.
+#[cfg(windows)]
+pub(crate) fn reactivate_hosted(frame: isize) {
+    let _ = std::thread::Builder::new().name("Aster Store game activation".into()).spawn(move || unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
+            GetWindowRect, PeekMessageW, SetLayeredWindowAttributes, ShowWindow, LWA_ALPHA, MSG, PM_REMOVE, SW_SHOWNA,
+            WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP};
+        use std::time::{Duration, Instant};
+        let frame = frame as windows_sys::Win32::Foundation::HWND;
+        let pump = |time: Duration| {
+            let until = Instant::now() + time;
+            while Instant::now() < until {
+                let mut message = std::mem::zeroed::<MSG>();
+                while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 { DispatchMessageW(&message); }
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        };
+        std::thread::sleep(Duration::from_millis(1500));
+        // Only while the game is what the player has in front: never against a choice of theirs.
+        if GetForegroundWindow() != frame || crate::guide::presented() {
+            crate::log::info("Store game activation: skipped, the game is no longer in front");
+            return;
+        }
+        let mut at = windows_sys::Win32::Foundation::RECT::default();
+        GetWindowRect(frame, &mut at);
+        let class: Vec<u16> = "Static\0".encode_utf16().collect();
+        let helper = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, class.as_ptr(), std::ptr::null(), WS_POPUP,
+            at.left, at.top, 1, 1, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+        if helper.is_null() { crate::log::info("Store game activation: skipped, no window to pass through"); return; }
+        SetLayeredWindowAttributes(helper, 0, 0, LWA_ALPHA);
+        ShowWindow(helper, SW_SHOWNA);
+        let left = focus_window_firmly(helper);
+        pump(Duration::from_millis(120));
+        let mut tries = 0;
+        while left && GetForegroundWindow() != frame && tries < 5 && !crate::guide::presented() {
+            tries += 1;
+            focus_window_firmly(frame);
+            pump(Duration::from_millis(120));
+        }
+        let back = GetForegroundWindow() == frame;
+        DestroyWindow(helper);
+        crate::log::info(&format!("Store game activation: focus left the game={left}, back on the game={back} (tries {tries})"));
+    });
+}
+
 /// What Alt+F4 sends. Games save and quit on it, or ask to confirm; it needs no rights over
 /// the process, so it reaches games whose anti-cheat blocks terminating them. Windows keeps it
 /// from the windows of a game running as administrator, which then gets terminated.
 #[cfg(windows)]
-fn ask_to_close(pids: &[u32]) {
-    for hwnd in main_windows(pids) { post_close(hwnd); }
+fn ask_to_close(pids: &[u32]) -> Vec<bool> {
+    // At rest under the Control Center it could not save and quit.
+    crate::panel_hold::release("asked to close");
+    main_windows(pids).into_iter().map(post_close).collect()
+}
+
+/// There were windows to ask, and Windows delivered the request to none of them.
+#[cfg(windows)]
+fn unheard_by_all(answers: impl IntoIterator<Item = bool>) -> bool {
+    let mut asked = false;
+    for heard in answers {
+        if heard { return false; }
+        asked = true;
+    }
+    asked
 }
 
 #[cfg(windows)]
-fn ask_session_process_to_close(process: crate::audio_devices::GameProcess) {
-    let Some(handle) = crate::launch_curtain::Process::waitable(process.pid) else { return; };
-    if !handle.matches(process) { return; }
-    for window in main_windows(&[process.pid]) {
-        if window_owner(window) == process.pid && handle.matches(process) { post_close(window); }
-    }
+fn ask_session_process_to_close(process: crate::audio_devices::GameProcess) -> Vec<bool> {
+    crate::panel_hold::release("asked to close");
+    let Some(handle) = crate::launch_curtain::Process::waitable(process.pid) else { return Vec::new(); };
+    if !handle.matches(process) { return Vec::new(); }
+    main_windows(&[process.pid]).into_iter()
+        .filter(|&window| window_owner(window) == process.pid && handle.matches(process))
+        .map(post_close).collect()
 }
 
 #[cfg(windows)]
@@ -1591,6 +2202,47 @@ fn is_emulator_dialog(hwnd: windows_sys::Win32::Foundation::HWND, process: crate
     let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
     len > 0 && class[..len as usize].iter().copied().eq("#32770".encode_utf16())
         && crate::launch_curtain::live_process_creation(process.pid) == Some(process.created)
+}
+
+/// RPCS3 gives the video driver ten seconds to list its Vulkan devices. The first start after an update can take
+/// longer: it then says «Vulkan Check Timeout» and plays in OpenGL (Tron: Evolution at 5 frames a second,
+/// 23 Dec). The list still arrives moments later, and from then on it is quick. True once RPCS3 has given up on
+/// Vulkan and the driver has answered: a new start finds it ready. Ends at RPCS3's first window otherwise.
+#[cfg(windows)]
+fn rpcs3_without_vulkan(child: &mut std::process::Child, executable: &Path, id: &str, requested: Instant) -> bool {
+    let started = Instant::now();
+    let pid = child.id();
+    let waiting = |child: &mut std::process::Child| matches!(child.try_wait(), Ok(None))
+        && PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|launch| launch.id == id && launch.requested_at == requested);
+    loop {
+        if !waiting(child) || started.elapsed() > Duration::from_secs(16) { return false; }
+        let windows = main_windows(&[pid]);
+        if windows.iter().any(|&hwnd| vulkan_timeout_caption(&window_title(hwnd))) { break; }
+        if !windows.is_empty() { return false; }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    crate::log::emulation("WARN", "launch", id, format_args!("RPCS3 gave up on Vulkan before the driver answered; it starts again once it has"));
+    let gave_up = Instant::now();
+    let root = executable.parent().unwrap_or(executable);
+    let logs = [root.join("portable/log/RPCS3.log"), root.join("log/RPCS3.log"), root.join("RPCS3.log")];
+    while gave_up.elapsed() < Duration::from_secs(12) {
+        if !waiting(child) { return false; }
+        if logs.iter().any(|log| std::fs::read(log).is_ok_and(|text| String::from_utf8_lossy(&text).contains("Found Vulkan-compatible GPU"))) { break; }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    waiting(child)
+}
+
+/// The box's caption keeps the word in every language; the game's own window has «|» between its readings.
+#[cfg(windows)]
+fn vulkan_timeout_caption(title: &str) -> bool { title.contains("Vulkan") && !title.contains('|') }
+
+#[cfg(all(test, windows))]
+#[test]
+fn the_vulkan_box_is_not_the_game() {
+    assert!(vulkan_timeout_caption("Vulkan Check Timeout"));
+    assert!(!vulkan_timeout_caption("FPS: 0.00 | Vulkan | 0.0.44-20783 | Tron: Evolution [BLES00761]"));
+    assert!(unheard_by_all([false, false]) && !unheard_by_all([false, true]) && !unheard_by_all([]));
 }
 
 #[cfg(windows)]
@@ -1864,7 +2516,19 @@ pub fn spawn_tracker(app: AppHandle) {
         #[cfg(windows)]
         let _ = TRACKER_THREAD.set(std::thread::current());
         #[cfg(windows)]
+        signals::watch_steam_running();
+        #[cfg(windows)]
         let mut next_poll = Instant::now() + POLL;
+        // The full scan runs on every short tick only while something is settling; otherwise it
+        // waits for a signal from Windows or for the slow safety net (see launcher_signals.rs).
+        #[cfg(windows)]
+        let mut settling = true;
+        #[cfg(windows)]
+        let mut last_full = Instant::now();
+        #[cfg(windows)]
+        let mut exit_waits = signals::ExitWaits::default();
+        #[cfg(windows)]
+        let mut managed_front = HashMap::<u32, u64>::new();
         loop {
             #[cfg(windows)]
             let periodic = {
@@ -1872,6 +2536,13 @@ pub fn spawn_tracker(app: AppHandle) {
                 let now = Instant::now();
                 let elapsed = now >= next_poll;
                 if elapsed { next_poll = now + POLL; }
+                if !signals::full_scan_due(!elapsed, settling, now.saturating_duration_since(last_full)) {
+                    light_tick(&app, &managed_front);
+                    continue;
+                }
+                let since = now.saturating_duration_since(last_full);
+                if !elapsed && since < signals::WAKE_SETTLE { std::thread::sleep(signals::WAKE_SETTLE - since); }
+                last_full = Instant::now();
                 elapsed
             };
             #[cfg(not(windows))]
@@ -1879,11 +2550,28 @@ pub fn spawn_tracker(app: AppHandle) {
                 std::thread::sleep(POLL);
                 true
             };
-            let targets = targets(&app);
+            let mut targets = targets(&app);
             refresh(&mut sys);
+            #[cfg(windows)]
+            crate::game_process::refresh();
             check_front(&app);
 
             let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            // Issue #6: a hidden game or app is not looked for. Only one Aster is launching or
+            // launched stays followed, so its launch, return and close keep working.
+            let ignored = hidden_ids(&app);
+            if !ignored.is_empty() {
+                let launched: HashSet<&str> = sessions.iter().filter(|(_, s)| s.launched_at.is_some()).map(|(id, _)| id.as_str())
+                    .chain(pending.as_ref().map(|launch| launch.id.as_str())).collect();
+                targets.retain(|target| followed_despite_hidden(&ignored, &launched, &target.id));
+                let forgotten: Vec<String> = sessions.iter()
+                    .filter(|(id, s)| s.launched_at.is_none() && ignored.contains(*id) && !launched.contains(id.as_str()))
+                    .map(|(id, _)| id.clone()).collect();
+                for id in forgotten {
+                    sessions.remove(&id);
+                    forget_detected(&app, &id);
+                }
+            }
             #[cfg(windows)]
             setups.retain(|&pid, (_, birth)| current_game_process(&sys, pid).is_some_and(|p| p.created == *birth));
             let mut alive: HashSet<String> = HashSet::new();
@@ -1904,6 +2592,8 @@ pub fn spawn_tracker(app: AppHandle) {
                     continue;
                 }
                 let name = p.name().to_string_lossy().to_lowercase();
+                #[cfg(windows)]
+                let playstation_emulator = matches!(name.as_str(), "rpcs3.exe" | "vita3k.exe");
                 #[cfg(windows)]
                 let auxiliary = crate::launch_curtain::auxiliary(&name)
                     || (matches!(name.as_str(), "launcher.exe" | "redlauncher.exe" | "redprelauncher.exe" | "playrdr2.exe")
@@ -1937,6 +2627,16 @@ pub fn spawn_tracker(app: AppHandle) {
                         owners
                     }
                 };
+                // A local game started through its own launcher: what the launcher started is the game,
+                // wherever it is installed, and once it has a window the launcher no longer counts.
+                #[cfg(windows)]
+                let owners = match crate::game_process::standing_of(pid) {
+                    Some((id, crate::game_process::Standing::Game)) => vec![id],
+                    Some((id, crate::game_process::Standing::Launcher)) if owners.is_empty() => vec![id],
+                    Some((id, crate::game_process::Standing::LauncherLeft)) =>
+                        owners.into_iter().filter(|owner| *owner != id).collect(),
+                    _ => owners,
+                };
                 for id in owners {
                     #[cfg(windows)]
                     if let Some(&created) = retired.get(&id).and_then(|processes| processes.get(&pid)) {
@@ -1947,6 +2647,11 @@ pub fn spawn_tracker(app: AppHandle) {
                     }
                     #[cfg(windows)]
                     {
+                        if playstation_emulator && !sessions.contains_key(&id)
+                            && pending.as_ref().is_some_and(|launch| launch.id == id && launch.pid == Some(pid))
+                            && crate::launch_curtain::configuration_for_game(&id).is_some_and(|hwnd| window_owner(hwnd) == pid) {
+                            continue;
+                        }
                         let launch = pending.as_ref().filter(|p| p.id == id && p.check_desktop_root);
                         let suspect = setups.get(&pid).is_some_and(|(owner, _)| owner == &id);
                         if defer_desktop_candidate(launch.is_some(), suspect, sessions.contains_key(&id), ||
@@ -2006,6 +2711,7 @@ pub fn spawn_tracker(app: AppHandle) {
                     {
                         if let Some(process) = tracked_surface(&app, id, candidates, window, false) {
                             observed_renderers.insert(id.clone(), process);
+                            if !compositor_off(id) { crate::window_maximizer::follow_game(process.pid, process.created); }
                             // The launch window gave up before this game came forward: from now on it counts as
                             // confirmed, and the pad shown as an Xbox controller reaches it.
                             if let Some(requested) = sessions.get(id).and_then(|session| session.launched_at) {
@@ -2019,14 +2725,25 @@ pub fn spawn_tracker(app: AppHandle) {
                         .map(|launch| (&launch.id, launch.requested_at)));
                 for (id, requested) in launched {
                     if pending.as_ref().is_some_and(|launch| launch.id == *id && launch.requested_at != requested) { continue; }
-                    if observed_game_exit(id, Some(requested)).is_none() { continue; }
+                    let Some(exited) = observed_game_exit(id, Some(requested)) else { continue; };
                     let Some(candidates) = pids.get(id) else { continue; };
                     if let Some(process) = tracked_surface(&app, id, candidates, window, true) {
                         watch_game_exit(id, requested, process.pid, process.created);
+                        if !compositor_off(id) { crate::window_maximizer::follow_game(process.pid, process.created); }
                         continue;
                     }
                     // A broad match under the install folder can outlive the renderer. Keep
                     // these exact processes from reopening this session at the next snapshot.
+                    // Those born after the exit, early in the launch, are the publisher's relaunch.
+                    let exited_at = filetime_at(exited);
+                    let (relaunch, stale) = split_relaunched(candidates.iter()
+                        .map(|&pid| (pid, current_game_process(&sys, pid).map(|process| process.created))),
+                        exited_at, requested.elapsed() < RELAUNCH_WINDOW);
+                    if !relaunch.is_empty() {
+                        retire_game_processes(&sys, stale, retired.entry(id.clone()).or_default(), &mut managed_game_pids);
+                        pids.insert(id.clone(), relaunch);
+                        continue;
+                    }
                     alive.remove(id);
                     retire_game_processes(&sys, pids.remove(id).unwrap_or_default(),
                         retired.entry(id.clone()).or_default(), &mut managed_game_pids);
@@ -2045,17 +2762,29 @@ pub fn spawn_tracker(app: AppHandle) {
                         }
                     }
                     if let Some(candidates) = pids.remove(id) {
-                        retire_game_processes(&sys, candidates, retired.entry(id.clone()).or_default(), &mut managed_game_pids);
-                        alive.remove(id);
+                        // A game that restarts itself (SMB1R, a Godot game, did on its first start) runs on
+                        // in a process born after the one that drew the window: that one keeps the session.
+                        let early = sessions.get(id).is_none_or(|session| session.since.elapsed() < RELAUNCH_WINDOW);
+                        let (relaunch, stale) = split_relaunched(candidates.iter().filter(|&&pid| pid != renderer.pid)
+                            .map(|&pid| (pid, current_game_process(&sys, pid).map(|process| process.created))),
+                            renderer.created, early);
+                        let mut stale: HashSet<u32> = stale;
+                        stale.insert(renderer.pid);
+                        retire_game_processes(&sys, stale.into_iter().filter(|pid| candidates.contains(pid)).collect(),
+                            retired.entry(id.clone()).or_default(), &mut managed_game_pids);
+                        if relaunch.is_empty() {
+                            alive.remove(id);
+                        } else {
+                            crate::log::info(&format!("session {id}: the game restarted itself, following pid(s) {relaunch:?}"));
+                            pids.insert(id.clone(), relaunch);
+                        }
                     }
                     false
                 });
-                if !managed_game_pids.is_empty() || crate::gaming_mode::active() {
-                    if managed_game_pids.contains(&front_process) {
-                        crate::gaming_mode::game_borderless(window as isize, owner);
-                    } else if crate::gaming_mode::active() {
-                        app_return::fit_launched_app(&app, window, owner);
-                    }
+                if managed_game_pids.contains(&front_process) {
+                    crate::gaming_mode::game_borderless(window as isize, owner);
+                } else {
+                    app_return::fit_launched_app(&app, window, owner);
                 }
                 let audio: HashMap<String, Vec<crate::audio_devices::GameProcess>> = alive.iter().filter_map(|id| {
                     let processes: Vec<_> = pids.get(id)?.iter()
@@ -2142,15 +2871,31 @@ pub fn spawn_tracker(app: AppHandle) {
             }
             let closed = std::mem::take(&mut *CLOSED.lock().unwrap_or_else(|e| e.into_inner()));
             let mut ended = Vec::new();
+            #[cfg(windows)]
+            let mut steam_app = None;
             for (id, s) in sessions.iter_mut().filter(|(id, _)| !alive.contains(*id)) {
                 if periodic { s.misses += 1; }
                 #[cfg(windows)]
                 let native_exit = observed_game_exit(id, s.launched_at);
                 #[cfg(not(windows))]
                 let native_exit = None;
-                if native_exit.is_some() || (periodic && s.misses >= polls_before_ending(s.since.elapsed())) || closed.contains(id) {
-                    crate::log::info(&format!("session ending {id}: process_exit={} missed_polls={} closed_by_aster={}",
-                        native_exit.is_some(), s.misses, closed.contains(id)));
+                // Only the exit of a window the player saw ends the session at once. A launcher stub
+                // or a splash that never drew the game is often closed by its publisher for a
+                // relaunch, so it waits like a missing process does.
+                #[cfg(windows)]
+                let final_exit = native_exit.is_some() && observed_exit_confirmed(id, s.launched_at);
+                #[cfg(not(windows))]
+                let final_exit = native_exit.is_some();
+                #[cfg(windows)]
+                let steam = id.strip_prefix("steam:").and_then(|appid| appid.parse::<u32>().ok()).map(|appid|
+                    appid != 0 && *steam_app.get_or_insert_with(steam_running_app) == Some(appid));
+                #[cfg(not(windows))]
+                let steam = None;
+                // Steam no longer runs it: nobody is going to start it again.
+                let final_exit = final_exit || (native_exit.is_some() && steam == Some(false));
+                let launched_for = s.launched_at.map(|at| at.elapsed().saturating_sub(POLL * s.misses));
+                let allowed = missing_polls_allowed(s.since.elapsed(), launched_for, steam);
+                if final_exit || (periodic && s.misses >= allowed) || closed.contains(id) {
                     ended.push((id.clone(), native_exit));
                 }
             }
@@ -2158,7 +2903,7 @@ pub fn spawn_tracker(app: AppHandle) {
                 // A new launch of the same title must not be cleared by its previous process.
                 let pending = native_exit.map(|_| PENDING.lock().unwrap_or_else(|e| e.into_inner()));
                 if pending.as_ref().is_some_and(|guard| guard.as_ref().is_some_and(|launch| launch.id == id)) { continue; }
-                if sessions.get(&id).is_some_and(|session| finish(&app, &id, session, native_exit)) {
+                if sessions.get(&id).is_some_and(|session| finish(&app, &id, session, native_exit, closed.contains(&id))) {
                     sessions.remove(&id);
                 }
             }
@@ -2171,7 +2916,7 @@ pub fn spawn_tracker(app: AppHandle) {
                     if let Some(exit) = observed_game_exit(&waiting.id, Some(waiting.requested_at)) {
                         let session = Session { since: exit, started_at: now(), playtime_target: None, misses: 0,
                             credited_minutes: 0, game: true, launched_at: Some(waiting.requested_at) };
-                        if finish(&app, &waiting.id, &session, Some(exit)) { *pending = None; }
+                        if finish(&app, &waiting.id, &session, Some(exit), closed.contains(&waiting.id)) { *pending = None; }
                     }
                 }
             }
@@ -2188,10 +2933,86 @@ pub fn spawn_tracker(app: AppHandle) {
             }
             expire_pending(&app, &sessions);
             #[cfg(windows)]
+            {
+                // Each process a session runs on is waited on, so its exit wakes the tracker at once.
+                let followed: Vec<_> = {
+                    let pids = PIDS.lock().unwrap_or_else(|e| e.into_inner());
+                    sessions.keys().filter_map(|id| pids.get(id)).flatten()
+                        .filter_map(|&pid| current_game_process(&sys, pid)).collect()
+                };
+                let all_followed = exit_waits.follow(&followed);
+                let waiting = PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+                let closing = !CLOSED.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                settling = tracker_settling(waiting || closing, all_followed, sessions.iter().map(|(id, s)| (
+                    s.misses > 0 || !alive.contains(id), s.since.elapsed(), crate::launch_curtain::watching(id))));
+                managed_front = managed_game_pids.iter()
+                    .filter_map(|&pid| current_game_process(&sys, pid).map(|process| (pid, process.created))).collect();
+            }
+            #[cfg(windows)]
             let running = app.state::<AppState>().running.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            launch_windows::close_finished(&running);
+            if launch_windows::close_finished(&running) { back_from_partner_window(&app); }
         }
     });
+}
+
+/// A launcher window that came to the front after the game has been put away (launcher_windows.rs
+/// put_away_partner_front): Aster takes the screen back, the same way it does after a game.
+#[cfg(windows)]
+fn back_from_partner_window(app: &AppHandle) {
+    if crate::guide::presented() || !crate::app_controller::input_desktop_matches() { return; }
+    crate::log::info("launcher window after the game put away, returning to Aster");
+    to_front(app);
+    let Some(main) = app.get_window("main").and_then(|window| window.hwnd().ok()).map(|window| window.0 as isize) else { return };
+    let _ = app.run_on_main_thread(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        // Minimizing the launcher can leave the desktop in front, and Windows may refuse Aster the plain request.
+        if unsafe { GetForegroundWindow() } as isize != main && !crate::guide::presented()
+            && crate::app_controller::input_desktop_matches() {
+            focus_window_firmly(main as windows_sys::Win32::Foundation::HWND);
+        }
+    });
+}
+
+/// Whether the tracker must keep its short timer: a launch or a close is in progress, a process
+/// could not be waited on, or a session is missing, younger than its restart window, or still
+/// followed by the launch curtain. As long as any of these holds, it works as it always has.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn tracker_settling(busy: bool, all_followed: bool, sessions: impl IntoIterator<Item = (bool, Duration, bool)>) -> bool {
+    busy || !all_followed || sessions.into_iter().any(|(missing, running_for, curtain)|
+        missing || curtain || running_for < RESTART_WINDOW)
+}
+
+#[test]
+fn the_short_timer_stays_until_every_session_is_settled_and_followed() {
+    let settled = (false, RESTART_WINDOW, false);
+    assert!(!tracker_settling(false, true, []));
+    assert!(!tracker_settling(false, true, [settled]));
+    assert!(tracker_settling(true, true, [settled]));
+    assert!(tracker_settling(false, false, [settled]));
+    assert!(tracker_settling(false, true, [settled, (true, RESTART_WINDOW, false)]));
+    assert!(tracker_settling(false, true, [(false, Duration::from_secs(30), false)]));
+    assert!(tracker_settling(false, true, [(false, RESTART_WINDOW, true)]));
+}
+
+/// The short tick between full scans: what follows the window in front, without reading every
+/// process again. A managed game's window keeps its borderless fit, as on every full scan.
+#[cfg(windows)]
+fn light_tick(app: &AppHandle, managed: &HashMap<u32, u64>) {
+    check_front(app);
+    let window = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    let owner = window_owner(window);
+    let front_process = if exe_of(owner).is_some_and(|exe| file_name(&exe).eq_ignore_ascii_case("ApplicationFrameHost.exe")) {
+        foreground_frame_pid(window, owner).unwrap_or(owner)
+    } else { owner };
+    let managed_in_front = managed.get(&front_process)
+        .is_some_and(|&created| crate::launch_curtain::live_process_creation(front_process) == Some(created));
+    if managed_in_front {
+        crate::gaming_mode::game_borderless(window as isize, owner);
+    } else {
+        app_return::fit_launched_app(app, window, owner);
+    }
+    let running = app.state::<AppState>().running.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if launch_windows::close_finished(&running) { back_from_partner_window(app); }
 }
 
 #[cfg(windows)]
@@ -2232,6 +3053,9 @@ fn started(app: &AppHandle, id: &str) -> (bool, Option<Instant>, i64) {
     let _ = app.emit("game-started", id);
     if !an_app {
         crate::achievement_events::watch(app, id, started_at);
+        // A GOG game's box with only OK, which its fullscreen window can cover (gog_dialog.rs).
+        #[cfg(windows)]
+        crate::gog_dialog::watch(app, id);
     }
     #[cfg(not(windows))]
     if !an_app && from_aster { let _ = app.emit("game-window-ready", id); }
@@ -2248,8 +3072,12 @@ fn persist_activity(app: &AppHandle, id: &str, minutes: u64, stamp: bool) {
     state.save_user(&user);
 }
 
-/// Whether a session's activity says when it was last used: always for a game, for an app only when Aster opened it.
-fn stamps_use(session: &Session) -> bool { session.game || session.launched_at.is_some() }
+/// Whether a session's running time moves its "last used" date. Only a game's does. An app is used when it is
+/// opened or brought back from Aster (`started`, `mark_app_used`): an app left open in the background (Spotify,
+/// a browser) was stamped again every minute and when it closed, and pushed the app just opened off first place.
+fn stamps_use(session: &Session) -> bool { running_time_stamps_use(session.game) }
+
+fn running_time_stamps_use(game: bool) -> bool { game }
 
 /// An app opened or brought back from Aster leads the Apps shelf, sites (YouTube, Twitch) included: they never
 /// reach `started`, so their use was kept only in the page's memory and lost at the next library read.
@@ -2257,18 +3085,30 @@ pub(crate) fn mark_app_used(app: &AppHandle, id: &str) {
     if is_app(app, id) { persist_activity(app, id, 0, true); }
 }
 
-fn finish(app: &AppHandle, id: &str, session: &Session, native_exit: Option<Instant>) -> bool {
+fn finish(app: &AppHandle, id: &str, session: &Session, native_exit: Option<Instant>, closed_by_aster: bool) -> bool {
+    #[cfg(windows)]
+    let mut observation = None;
+    #[cfg(not(windows))]
+    let observation: Option<(bool, Option<u32>)> = None;
+    #[cfg(windows)]
+    let mut curtain_owns_return = false;
     #[cfg(windows)]
     if session.game {
         let mut watches = GAME_EXITS.lock().unwrap_or_else(|e| e.into_inner());
         let watch = watches.get(id).filter(|watch| Some(watch.launched_at) == session.launched_at);
         if native_exit.is_some() && watch.and_then(|watch| watch.exited_at) != native_exit { return false; }
+        observation = watch.map(|w| (w.surface_confirmed, w.exit_code));
+        let renderer_exit = watch.filter(|w| native_exit.is_some() && w.surface_confirmed)
+            .and_then(|w| w.exit_code.filter(|code| *code != 0).map(|code| (w.process, code)));
         if watch.is_some() { watches.remove(id); }
         drop(watches);
+        if let Some((process, code)) = renderer_exit {
+            crate::diagnostics::record_renderer_exit(id, process.pid, process.created, code);
+        }
         if let Some(requested_at) = session.launched_at {
             crate::dualsense_xbox::end(id, requested_at);
-            crate::launch_curtain::session_ended(id, requested_at);
-        }
+            curtain_owns_return = crate::launch_curtain::session_ended(id, requested_at);
+        } else { crate::dualsense_xbox::stop_live(id); }
     }
     let state = app.state::<AppState>();
     // The game was gone for every missed poll.
@@ -2276,6 +3116,13 @@ fn finish(app: &AppHandle, id: &str, session: &Session, native_exit: Option<Inst
         || session.since.elapsed().as_secs().saturating_sub(POLL.as_secs() * session.misses as u64),
         |exited| exited.saturating_duration_since(session.since).as_secs(),
     );
+    // Only the watch that survived the relaunch check belongs to this session.
+    let surface = observation.map(|(v, _)| v.to_string()).unwrap_or_else(|| "unknown".into());
+    let code = observation.and_then(|(_, c)| c).map(|v| v.to_string()).unwrap_or_else(|| "unknown".into());
+    crate::log::info(&format!(
+        "session ended {id}: process_exit={} missed_polls={} closed_by_aster={closed_by_aster} elapsed_s={seconds} surface_confirmed={surface} exit_code={code}",
+        native_exit.is_some(), session.misses
+    ));
     let an_app = !session.game;
     // A game that didn't stay, like one refused its license at launch, hasn't been played.
     // Time in an app isn't playtime, but when it was last used orders the Apps tab.
@@ -2287,8 +3134,15 @@ fn finish(app: &AppHandle, id: &str, session: &Session, native_exit: Option<Inst
     if !an_app { crate::cloud_saves::after_session(app, id); }
     state.running.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r.id != id);
     #[cfg(windows)]
-    if session.game { launch_windows::game_closed(id); }
+    if session.game {
+        let ubisoft = id.starts_with("ubisoft:") || crate::find_game(&state, id)
+            .as_ref().is_some_and(crate::launch_curtain::uses_ubisoft);
+        launch_windows::game_closed(id, ubisoft, session.launched_at.is_some());
+        if ubisoft && session.launched_at.is_some() { launch_windows::stay_above_connect_sync(app); }
+    }
     PIDS.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    #[cfg(windows)]
+    if session.game { free_cursor_after_close(); }
     #[cfg(windows)]
     GAME_CLOSE_PROCESSES.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     let what = if an_app { "app closed" } else { "session end" };
@@ -2304,14 +3158,36 @@ fn finish(app: &AppHandle, id: &str, session: &Session, native_exit: Option<Inst
     // A game Aster started and saw end only by its processes going away leaves the desktop in
     // front: bring Aster back, as the native exit watch does for the games it can follow.
     #[cfg(windows)]
-    if session.game && session.launched_at.is_some() && native_exit.is_none()
+    if session.game && !curtain_owns_return && session.launched_at.is_some() && native_exit.is_none()
         && game_return::desktop_in_front() && !crate::guide::presented()
         && crate::app_controller::input_desktop_matches()
         && app.state::<AppState>().running.lock().unwrap_or_else(|e| e.into_inner()).iter().all(|other| !other.detected) {
         crate::log::info(&format!("session end {id}: desktop in front, returning to Aster"));
         to_front(app);
     }
+    #[cfg(windows)]
+    if session.game { close_left_launcher(app, id); }
     true
+}
+
+/// Issue #16: the game a local launcher started has ended and only the launcher is still open. It is
+/// asked to close, as Alt+F4 would, so the player is back in Aster as after any other game. A launcher
+/// that still runs something (a download, a build) is not touched, and one that asks to confirm
+/// keeps its window: nothing is ended by force.
+#[cfg(windows)]
+fn close_left_launcher(app: &AppHandle, id: &str) {
+    let launchers = crate::game_process::left_behind(id);
+    if launchers.is_empty() { return; }
+    let front = window_owner(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() });
+    for &(pid, created) in &launchers {
+        ask_session_process_to_close(crate::audio_devices::GameProcess { pid, created });
+    }
+    crate::log::info(&format!("session end {id}: its launcher was left open, asked to close ({} process(es))", launchers.len()));
+    // The launcher's window was what the game left in front: Aster takes the screen back.
+    if launchers.iter().any(|&(pid, _)| pid == front)
+        && app.state::<AppState>().running.lock().unwrap_or_else(|e| e.into_inner()).iter().all(|other| !other.detected) {
+        back_from_partner_window(app);
+    }
 }
 
 /// Whether the window in front belongs to a game that's still running.
@@ -2434,8 +3310,16 @@ pub(crate) mod game_return {
         let _ = request.departure.follow(front, Instant::now());
     }
 
+    // Called by the curtain worker only. finish() can still hold PENDING on a very short launch.
+    pub(crate) fn steam_return_current(app: &AppHandle, id: &str, ticket: u64) -> bool {
+        if PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_some() { return false; }
+        let state = app.state::<AppState>();
+        let running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        app_return::current_ticket(ticket) && !running.iter().any(|game| game.id == id || game.detected)
+    }
+
     /// Whether nothing but the desktop or the taskbar is in front.
-    pub(super) fn desktop_in_front() -> bool {
+    pub(crate) fn desktop_in_front() -> bool {
         shell_transition(unsafe { GetForegroundWindow() })
     }
 
@@ -2577,6 +3461,45 @@ pub(crate) fn discard_pending_child(app: &AppHandle, id: &str, process: crate::a
     if let Some(tracker) = TRACKER_THREAD.get() { tracker.unpark(); }
 }
 
+/// Library ids the person hid. The choice saved in their data wins over the library copy, which
+/// only learns it at the next library read; the copy alone covers launchers hidden by default.
+fn hidden_ids(app: &AppHandle) -> HashSet<String> {
+    let state = app.state::<AppState>();
+    let chosen: HashMap<String, bool> = state.user.lock().unwrap_or_else(|e| e.into_inner()).meta.iter()
+        .map(|(id, meta)| (id.clone(), meta.hidden)).collect();
+    let cache = state.cache.lock().unwrap_or_else(|e| e.into_inner());
+    cache.library.iter().filter(|g| chosen.get(&g.id).copied().unwrap_or(g.hidden)).map(|g| g.id.clone()).collect()
+}
+
+fn followed_despite_hidden(ignored: &HashSet<String>, launched: &HashSet<&str>, id: &str) -> bool {
+    !ignored.contains(id) || launched.contains(id)
+}
+
+/// A hidden game found running by itself: off the running list, with no playtime or "last
+/// played" for the rest of its run.
+fn forget_detected(app: &AppHandle, id: &str) {
+    let state = app.state::<AppState>();
+    state.running.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r.id != id);
+    PIDS.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    #[cfg(windows)]
+    {
+        GAME_CLOSE_PROCESSES.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        GAME_AUDIO_PROCESSES.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    }
+    crate::log::info(&format!("session forgotten {id}: hidden"));
+    let _ = app.emit("game-stopped", Stopped { id: id.to_string(), seconds: 0 });
+}
+
+#[test]
+fn hidden_games_are_followed_only_when_aster_launched_them() {
+    let ignored: HashSet<String> = ["steam:lossless".to_owned()].into();
+    let none = HashSet::new();
+    assert!(!followed_despite_hidden(&ignored, &none, "steam:lossless"));
+    assert!(followed_despite_hidden(&ignored, &none, "steam:other"));
+    let launched: HashSet<&str> = ["steam:lossless"].into();
+    assert!(followed_despite_hidden(&ignored, &launched, "steam:lossless"));
+}
+
 fn targets(app: &AppHandle) -> Vec<Target> {
     let state = app.state::<AppState>();
     let cache = state.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -2677,15 +3600,30 @@ fn keep_game_in_front(app: AppHandle) {
     let mut tries = 0u8;
     let mut tick = 0u32;
     let mut screen_kept_on = false;
+    let mut hang = signals::HangWatch::default();
     loop {
         std::thread::sleep(Duration::from_millis(250));
         tick = tick.wrapping_add(1);
-        if tick % 8 == 0 { keep_screen_on_while_playing(&app, &mut screen_kept_on); }
+        if tick % 8 == 0 {
+            keep_screen_on_while_playing(&app, &mut screen_kept_on);
+            // Open item 80: a game frozen while quitting left the player in front of it with no way back.
+            let state = app.state::<AppState>();
+            let running: Vec<String> = state.running.lock().unwrap_or_else(|e| e.into_inner()).iter()
+                .filter(|session| session.detected).map(|session| session.id.clone()).collect();
+            let games: Vec<String> = running.into_iter()
+                .filter(|id| crate::find_game(&state, id).is_some_and(|game| !game.is_app())).collect();
+            signals::check_hang(&app, &games, &mut hang);
+        }
         let front = unsafe { GetForegroundWindow() };
         // Gamescope never lets a game minimize itself away (it fakes the iconic state and keeps the
         // window shown): on Windows a game that minimized itself leaves the desktop or the taskbar in
         // front, and that counts as empty here too.
-        if !front.is_null() && window_owner(front) != 0 && !game_return::desktop_in_front() {
+        // A hidden or cloaked window of another program (NVIDIA's service windows, YASB #699) holding
+        // the foreground shows nothing either.
+        let owner = window_owner(front);
+        let unseen = owner != 0 && owner != std::process::id()
+            && crate::window_dashboard::front_facts(front, false).is_some_and(|facts| !crate::window_dashboard::seen_by_player(facts));
+        if !front.is_null() && owner != 0 && !unseen && !game_return::desktop_in_front() {
             empty_since = None;
             tries = 0;
             continue;
@@ -2737,17 +3675,26 @@ unsafe extern "system" fn front_changed(_hook: windows_sys::Win32::UI::Accessibi
     use windows_sys::Win32::UI::WindowsAndMessaging::{EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZESTART};
     if let Some(app) = WATCHING.get() {
         if event == EVENT_SYSTEM_FOREGROUND {
+            crate::steam_update_client::foreground_changed();
             crate::launch_curtain::foreground_changed(hwnd, event_tick);
             game_return::foreground_changed();
             crate::game_resources::release();
             crate::gaming_mode::emulator_screen::refresh();
             check_front(app);
+            // A game starting or ending usually changes the window in front: look at the processes now.
+            signals::wake_tracker();
         } else if event == EVENT_SYSTEM_MINIMIZESTART || (object == 0 && child == 0 && matches!(event, EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE)) {
             if event == EVENT_SYSTEM_MINIMIZESTART { crate::gaming_mode::game_minimizing(hwnd); }
+            if event == EVENT_OBJECT_DESTROY { app_return::forget_window(hwnd); }
             app_return::observe_window_change(app, hwnd);
+            app_return::offspring_window_left(app, hwnd, event == EVENT_OBJECT_DESTROY);
         }
     }
 }
+
+/// A window that appeared without getting the front.
+#[cfg(windows)]
+pub(crate) fn window_opened_behind(hwnd: windows_sys::Win32::Foundation::HWND) { app_return::window_opened_behind(hwnd); }
 
 /// Tells the page when the window in front starts or stops being an app's.
 fn check_front(app: &AppHandle) {
@@ -2755,6 +3702,7 @@ fn check_front(app: &AppHandle) {
     {
         crate::gaming_mode::sync_game_layer();
         app_return::observe(app, None);
+        app_return::follow_offspring();
         crate::window_swipe::front_changed(app);
     }
     let now = front_is_app(app);
@@ -2769,15 +3717,26 @@ pub(crate) fn app_navigation_window(hwnd: windows_sys::Win32::Foundation::HWND) 
 }
 
 #[cfg(windows)]
+pub(crate) fn app_navigation_id(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<String> {
+    app_return::navigation_app_id(hwnd)
+}
+
+#[cfg(windows)]
 pub(crate) fn browser_navigation_window(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     app_return::browser_navigation_window(hwnd)
 }
 
 #[cfg(windows)]
-pub(crate) fn native_dialog_navigation_window(app: &AppHandle, hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+pub(crate) fn native_dialog_navigation_window(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOTOWNER};
     if window_owner(hwnd) != std::process::id() { return false; }
-    let Some(main) = app.get_window("main").and_then(|window| window.hwnd().ok()) else { return false; };
-    app_return::owned_native_dialog(hwnd, main.0)
+    let owner = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) };
+    window_owner(owner) == std::process::id() && app_return::owned_native_dialog(hwnd, owner)
+}
+
+#[cfg(windows)]
+pub(crate) fn follow_dashboard_app(app: &AppHandle, hwnd: windows_sys::Win32::Foundation::HWND, pid: u32, created: u64) {
+    app_return::bind_selection(app, hwnd, pid, created);
 }
 
 #[cfg(windows)]
@@ -2808,9 +3767,7 @@ mod app_return {
     }
 
     fn wake_for_app() {
-        if crate::gaming_mode::active() {
-            if let Some(tracker) = TRACKER_THREAD.get() { tracker.unpark(); }
-        }
+        if let Some(tracker) = TRACKER_THREAD.get() { tracker.unpark(); }
     }
 
     #[derive(Clone, Copy)]
@@ -2820,20 +3777,53 @@ mod app_return {
         content: u32,
     }
 
+    // The visible app can itself be owned by a hidden helper. GA_ROOTOWNER
+    // then points past the window Aster followed, to a root shared by siblings.
+    fn window_and_owners(mut window: HWND) -> impl Iterator<Item = HWND> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, GW_OWNER};
+        std::iter::once(window).chain(std::iter::from_fn(move || {
+            let owner = unsafe { GetWindow(window, GW_OWNER) };
+            if owner.is_null() || owner == window { return None; }
+            window = owner;
+            Some(owner)
+        }).take(32))
+    }
+
     impl Presented {
         fn same_contents(self) -> bool {
             let window = self.hwnd as HWND;
-            window_owner(window) == self.owner && (self.owner == self.content || hosted_by(window, self.owner) == Some(self.content))
+            window_owner(window) == self.owner && (self.owner == self.content || frame_content(window, self.owner) == Some(self.content))
         }
 
         fn owns_window(self, window: HWND) -> bool {
             if !self.same_contents() { return false; }
             let root = self.hwnd as HWND;
             if window == root { return true; }
-            if unsafe { GetAncestor(window, GA_ROOTOWNER) } != root { return false; }
+            if !window_and_owners(window).any(|ancestor| ancestor == root) { return false; }
             let owner = window_owner(window);
-            owner == self.content || (owner == self.owner && hosted_by(window, owner) == Some(self.content))
+            owner == self.content || (owner == self.owner && frame_content(window, owner) == Some(self.content))
         }
+    }
+
+    /// The package an app opened from Aster belongs to, from its `shell:AppsFolder\…!App` launch.
+    fn launch_family(game: &Game) -> Option<String> {
+        let Launch::Uri { uri } = &game.launch else { return None; };
+        package_aumid(uri).and_then(app_id_family).map(str::to_ascii_lowercase)
+    }
+
+    /// Whether the window's process is the app Aster opened. A packaged app (Terminal, the Store) or a
+    /// single-instance program (Task Manager) can hand the request to a copy that was already running and
+    /// end: the window then belongs to that other process, of the same package or the very same program.
+    fn launched_by_request(request: &Handoff, pid: u32, exe: &str, live: impl Fn(u32) -> Option<u64>,
+        family: impl FnOnce() -> Option<String>) -> bool {
+        let Some(launched) = request.pid else { return true; };
+        let Some(created) = request.native_created else { return true; };
+        if launched == pid { return live(pid) == Some(created); }
+        if request.family.as_deref().is_some_and(|expected| family().is_some_and(|own| own.eq_ignore_ascii_case(expected))) {
+            return true;
+        }
+        let same_program = request.target.as_ref().and_then(|target| target.exact_exe.as_deref()) == Some(normalize_path(exe).as_str());
+        same_program && live(launched) != Some(created)
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2856,6 +3846,8 @@ mod app_return {
         target: Option<Target>,
         pid: Option<u32>,
         native_created: Option<u64>,
+        /// Lowercase package family of a packaged app, from its launch.
+        family: Option<String>,
         requested: Instant,
         presented: Option<Presented>,
         fitted: Option<FittedWindow>,
@@ -2871,7 +3863,7 @@ mod app_return {
             let ticket = reserved.unwrap_or_else(reserve_native);
             if !current_ticket(ticket) { return ticket; }
             *handoff = track_app.then(|| Handoff {
-                ticket, id: Some(game.id.clone()), browser: false, target, pid, native_created,
+                ticket, id: Some(game.id.clone()), browser: false, target, pid, native_created, family: launch_family(game),
                 requested: Instant::now(), presented: None, fitted: None, departed: None, retry: false,
             });
             ticket
@@ -2887,7 +3879,7 @@ mod app_return {
     pub(super) fn bind_process(app: &AppHandle, ticket: u64, pid: u32, created: u64, id: Option<String>) -> bool {
         let mut handoff = HANDOFF.lock().unwrap_or_else(|e| e.into_inner());
         if TICKET.load(Ordering::Acquire) != ticket { return false; }
-        *handoff = Some(Handoff { ticket, id, browser: false, target: None, pid: Some(pid), native_created: Some(created),
+        *handoff = Some(Handoff { ticket, id, browser: false, target: None, pid: Some(pid), native_created: Some(created), family: None,
             requested: Instant::now(), presented: None, fitted: None, departed: None, retry: false });
         drop(handoff);
         check_front(app);
@@ -2901,8 +3893,11 @@ mod app_return {
         if TICKET.load(Ordering::Acquire) != ticket || owner == 0 || !usable(window) || !is_explorer_folder(window) { return false; }
         let presented = Presented { hwnd: window as isize, owner, content: owner };
         if !usable(foreground) || !presented.owns_window(foreground) { return false; }
-        *handoff = Some(Handoff { ticket, id: None, browser: false, target: None, pid: None, native_created: None, requested: Instant::now(),
+        *handoff = Some(Handoff { ticket, id: None, browser: false, target: None, pid: None, native_created: None, family: None, requested: Instant::now(),
             presented: Some(presented), fitted: None, departed: None, retry: false });
+        drop(handoff);
+        bind_navigation(presented, None, false);
+        maximize_root(presented);
         true
     }
 
@@ -2924,9 +3919,11 @@ mod app_return {
         // A regular link can reuse the user's existing browser window. Only a
         // newly opened, dedicated site is eligible for Gaming Mode framing.
         let native_created = dedicated_browser_birth(site_process, pid, native_created);
-        *state = Some(Handoff { ticket, id, browser: true, target: None, pid: None, native_created,
+        bind_navigation(presented, id.clone(), true);
+        *state = Some(Handoff { ticket, id, browser: true, target: None, pid: None, native_created, family: None,
             requested: Instant::now(), presented: Some(presented), fitted: None, departed: None, retry: false });
         drop(state);
+        maximize_root(presented);
         if native_created.is_some() { wake_for_app(); }
         check_front(app);
         true
@@ -2957,23 +3954,527 @@ mod app_return {
         let mut exe = exe_of(owner)?;
         let mut pid = owner;
         if file_name(&exe).eq_ignore_ascii_case("applicationframehost.exe") {
-            pid = hosted_by(window, owner)?;
+            pid = frame_content(window, owner)?;
             exe = exe_of(pid)?;
         }
         let name = file_name(&exe);
         let tracked_process = request.pid == Some(pid);
-        if request.pid.is_some() && request.native_created.is_some_and(|created| !tracked_process || crate::launch_curtain::live_process_creation(pid) != Some(created)) {
-            return None;
-        }
-        (!name.eq_ignore_ascii_case("explorer.exe") && (tracked_process || request.target.as_ref().is_some_and(|target| matches_exe(target, Some(&exe), name))))
+        let family = || crate::launch_curtain::package_family(pid);
+        if !launched_by_request(request, pid, &exe, crate::launch_curtain::live_process_creation, family) { return None; }
+        let same_package = request.family.as_deref().is_some_and(|expected| family().is_some_and(|own| own.eq_ignore_ascii_case(expected)));
+        (!name.eq_ignore_ascii_case("explorer.exe") && (tracked_process || same_package
+            || request.target.as_ref().is_some_and(|target| matches_exe(target, Some(&exe), name))))
             .then_some(Presented { hwnd: window as isize, owner, content: pid })
     }
 
-    pub(super) fn navigation_window(hwnd: HWND) -> bool {
-        if unsafe { GetForegroundWindow() } != hwnd || !usable(hwnd) { return false; }
-        HANDOFF.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|request| request.presented).is_some_and(|presented| {
-            presented.owns_window(hwnd)
+    // The foreground handoff ends on Alt+Tab. Keep the pad binding until the
+    // window itself goes away, including its owned dialogs and hosted content.
+    #[derive(Clone)]
+    struct Navigation {
+        root: Presented,
+        created: u64,
+        id: Option<String>,
+        browser: bool,
+    }
+
+    static NAVIGATION: Mutex<Vec<Navigation>> = Mutex::new(Vec::new());
+
+    pub(super) fn forget_window(hwnd: HWND) {
+        NAVIGATION.lock().unwrap_or_else(|e| e.into_inner()).retain(|n| n.root.hwnd != hwnd as isize);
+    }
+
+    fn bind_navigation(root: Presented, id: Option<String>, browser: bool) {
+        let Some(created) = crate::launch_curtain::live_process_creation(root.content) else { return; };
+        let mut history = NAVIGATION.lock().unwrap_or_else(|e| e.into_inner());
+        history.retain(|n| n.root.hwnd != root.hwnd);
+        if history.len() >= 64 { history.remove(0); }
+        history.push(Navigation { root, created, id, browser });
+    }
+
+    fn nearest_binding(history: &[Navigation], hwnd: HWND) -> Option<Navigation> {
+        if history.is_empty() { return None; }
+        window_and_owners(hwnd).find_map(|ancestor| {
+            history.iter().rev().find(|item| item.root.hwnd == ancestor as isize).cloned()
         })
+    }
+
+    fn navigation(hwnd: HWND) -> Option<Navigation> {
+        if unsafe { GetForegroundWindow() } != hwnd || !usable(hwnd) { return None; }
+        let item = nearest_binding(&NAVIGATION.lock().unwrap_or_else(|e| e.into_inner()), hwnd)?;
+        (item.root.owns_window(hwnd) && crate::launch_curtain::live_process_creation(item.root.content)
+            == Some(item.created) && unsafe { GetForegroundWindow() } == hwnd).then_some(item)
+    }
+
+    // A selection in Window Management authorizes this exact foreground
+    // window, including a system app opened outside Aster. Exclude unknown
+    // programs and games, and keep an app's original per-title preference.
+    pub(super) fn bind_selection(app: &AppHandle, hwnd: HWND, pid: u32, created: u64) {
+        if navigation(hwnd).is_some() || !usable(hwnd) || window_owner(hwnd) != pid
+            || crate::launch_curtain::live_process_creation(pid) != Some(created)
+            || !crate::app_controller::input_desktop_matches()
+            // Item 14: Task Manager and other administrator windows are followed too; the signed helper
+            // gives them the pad (setup_pad::follow_elevated).
+            || !(crate::app_controller::permits_game_input(hwnd) || crate::app_controller::elevated(hwnd))
+            || foreground_is_tracked_game(hwnd) { return; }
+        let Some(image) = exe_of(pid) else { return; };
+        let content = if file_name(&image).eq_ignore_ascii_case("applicationframehost.exe") {
+            let Some(child) = frame_content(hwnd, pid) else { return; };
+            child
+        } else { pid };
+        let Some(exe) = exe_of(content) else { return; };
+        if window_game_id(content).is_some_and(|id| !id.starts_with("app:")) { return; }
+        let path = normalize_path(&exe);
+        let system = std::env::var_os("SystemRoot").is_some_and(|base| {
+            let windows = Path::new(&base);
+            [r"ImmersiveControlPanel\SystemSettings.exe", r"System32\control.exe",
+                r"System32\SystemPropertiesAdvanced.exe", r"System32\sndvol.exe",
+                r"System32\notepad.exe", r"System32\Taskmgr.exe"].iter()
+                .any(|image| normalize_path(&windows.join(image).to_string_lossy()) == path)
+                || (is_explorer_folder(hwnd) && normalize_path(&windows.join("explorer.exe").to_string_lossy()) == path)
+        });
+        let mut matches = app_targets(app).into_iter().filter(|target| frame_matches(Some(target), &exe));
+        let id = matches.next().map(|t| t.id);
+        if (!system && id.is_none()) || matches.next().is_some() { return; }
+        let root = Presented { hwnd: selection_root(hwnd, pid, window_present) as isize, owner: pid, content };
+        if !root.same_contents() || unsafe { GetForegroundWindow() } != hwnd { return; }
+        bind_navigation(root, id, false);
+        // Item 14: a window chosen in Gestione finestre is framed like one Aster opened.
+        maximize_root(root);
+        crate::diagnostics::record_window_event("app-window-selected");
+    }
+
+    /// The window a selection binds. A folder picker chosen in Window Management sits on its installer: bound
+    /// alone, the installer was not followed once the picker closed, and the pad stopped driving it. The
+    /// selection binds the highest visible owner of the same process, never a hidden helper or another program.
+    fn selection_root(hwnd: HWND, pid: u32, present: impl Fn(HWND) -> bool) -> HWND {
+        window_and_owners(hwnd).take_while(|&window| window == hwnd || window_owner(window) == pid && present(window))
+            .last().unwrap_or(hwnd)
+    }
+
+    // The test desktop cannot own real foreground. Exercise binding and ownership
+    // directly, without registering a live app or touching its activation state.
+    #[cfg(test)]
+    pub(super) fn test_modal_binding(root: HWND, window: HWND, process: crate::audio_devices::GameProcess) -> bool {
+        let pid = process.pid;
+        let history = [Navigation {
+            root: Presented { hwnd: root as isize, owner: pid, content: pid },
+            created: process.created, id: Some("app:private".into()), browser: false,
+        }];
+        selection_root(window, pid, window_present) == root &&
+            nearest_binding(&history, window).is_some_and(|item| item.root.owns_window(window)
+                && crate::launch_curtain::live_process_creation(item.root.content) == Some(item.created))
+    }
+
+    pub(super) fn navigation_window(hwnd: HWND) -> bool {
+        navigation(hwnd).is_some() || offspring(hwnd).is_some()
+    }
+
+    // Andrea, 23 Dec: «non devi far rubare i comandi neanche alle finestre prodotte da quella finestra…
+    // quando vedi che non ci sono più né la finestra sorgente né quelle che sono state aperte da quella
+    // finestra, allora a quel punto ti riprendi il controllo». A followed window (a store client, a folder,
+    // an app) can open windows that are not its dialogs: the client's own install window, a file opened
+    // from the folder, an installer. Each one that takes the front straight from a followed window joins
+    // that window's group and gets the pad as mouse and keyboard like it; Aster behind receives nothing.
+    // When one closes Windows hands the front to the one beneath; Aster comes back only once the source
+    // and everything opened from it are gone. Nothing here frames, resizes or closes a window.
+    #[derive(Clone, Copy)]
+    struct Offspring {
+        hwnd: isize,
+        pid: u32,
+        created: u64,
+        /// The followed window the chain started from.
+        group: isize,
+    }
+
+    #[derive(Clone, Copy)]
+    struct LastFollowed {
+        hwnd: isize,
+        pid: u32,
+        created: u64,
+        group: isize,
+        /// Since when a window of Aster has been in front instead.
+        left: Option<Instant>,
+    }
+
+    static OFFSPRING: Mutex<Vec<Offspring>> = Mutex::new(Vec::new());
+    static LAST_FOLLOWED: Mutex<Option<LastFollowed>> = Mutex::new(None);
+
+    /// A program can close one window a moment before it shows the next (the pages of a setup).
+    const REPLACED: Duration = Duration::from_millis(1500);
+
+    /// Whether the window now in front came out of the followed one that was in front before it.
+    /// The same program's next window always does, unless the player has been back in Aster for a while.
+    /// Another program's window does only straight from a followed window that is still open, and only
+    /// with a frame of its own: a bare surface covering the screen is how a game starts, and a game
+    /// reads the controller itself.
+    fn adopts(same_program: bool, in_aster_for: Option<Duration>, source_open: bool, framed: bool) -> bool {
+        if same_program { return in_aster_for.is_none_or(|time| time <= REPLACED); }
+        in_aster_for.is_none() && source_open && framed
+    }
+
+    fn class_of(hwnd: HWND) -> String {
+        let mut class = [0u16; 64];
+        let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+        String::from_utf16_lossy(&class[..len])
+    }
+
+    fn covers(window: [i32; 4], screen: [i32; 4]) -> bool {
+        window[0] <= screen[0] && window[1] <= screen[1] && window[2] >= screen[2] && window[3] >= screen[3]
+    }
+
+    fn framed(hwnd: HWND) -> bool {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GetWindowRect, GWL_STYLE, WS_CAPTION};
+        if unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32 & WS_CAPTION == WS_CAPTION || class_of(hwnd) == "#32770" {
+            return true;
+        }
+        let mut rect: RECT = unsafe { std::mem::zeroed() };
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if unsafe { GetWindowRect(hwnd, &mut rect) == 0
+            || GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) == 0 } { return false; }
+        let screen = info.rcMonitor;
+        !covers([rect.left, rect.top, rect.right, rect.bottom], [screen.left, screen.top, screen.right, screen.bottom])
+    }
+
+    /// The desktop, the taskbar, Start, search and the window switcher: Windows' own surfaces, never
+    /// something a followed window opened. Passing through one ends the chain (Alt+Tab to another program).
+    fn system_surface(hwnd: HWND, pid: u32) -> bool {
+        let class = class_of(hwnd);
+        if matches!(class.as_str(), "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "MultitaskingViewFrame"
+            | "ForegroundStaging" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW") { return true; }
+        if !exe_of(pid).is_some_and(|exe| file_name(&exe).eq_ignore_ascii_case("explorer.exe")) { return false; }
+        // Explorer's own: a folder, a dialog or the copy progress count, the rest is the shell.
+        !(is_explorer_folder(unsafe { GetAncestor(hwnd, GA_ROOTOWNER) }) || matches!(class.as_str(), "#32770" | "OperationStatusWindow"))
+    }
+
+    fn a_game(hwnd: HWND, pid: u32) -> bool {
+        foreground_is_tracked_game(hwnd) || window_game_id(pid).is_some_and(|id| !id.starts_with("app:"))
+    }
+
+    fn offspring(hwnd: HWND) -> Option<Offspring> {
+        let found = {
+            let list = OFFSPRING.lock().unwrap_or_else(|e| e.into_inner());
+            if list.is_empty() || unsafe { GetForegroundWindow() } != hwnd || !usable(hwnd) { return None; }
+            window_and_owners(hwnd).find_map(|window| list.iter().rev().find(|child| child.hwnd == window as isize).copied())?
+        };
+        let pid = window_owner(hwnd);
+        (found.pid == pid && crate::launch_curtain::live_process_creation(pid) == Some(found.created) && !a_game(hwnd, pid))
+            .then_some(found)
+    }
+
+    /// Called at every change of the window in front.
+    pub(super) fn follow_offspring() {
+        let front = unsafe { GetForegroundWindow() };
+        let pid = window_owner(front);
+        let mut last = LAST_FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
+        let known = navigation(front).map(|item| item.root.hwnd).or_else(|| offspring(front).map(|child| child.group));
+        if let Some(group) = known {
+            if let Some(created) = crate::launch_curtain::live_process_creation(pid) {
+                *last = Some(LastFollowed { hwnd: front as isize, pid, created, group, left: None });
+            }
+            return;
+        }
+        let Some(previous) = *last else { return; };
+        // Between two windows nothing, or one still appearing, is in front for a moment.
+        if front.is_null() || pid == 0 || !usable(front) { return; }
+        if pid == std::process::id() {
+            *last = Some(LastFollowed { left: previous.left.or_else(|| Some(Instant::now())), ..previous });
+            return;
+        }
+        *last = None;
+        let Some(created) = crate::launch_curtain::live_process_creation(pid) else { return; };
+        if system_surface(front, pid) || a_game(front, pid) || !crate::app_controller::input_desktop_matches() { return; }
+        let same_program = pid == previous.pid && created == previous.created;
+        let source = previous.hwnd as HWND;
+        let source_open = window_present(source) && window_owner(source) == previous.pid;
+        if !adopts(same_program, previous.left.map(|at| at.elapsed()), source_open, framed(front)) { return; }
+        let root = window_and_owners(front).take_while(|&window| window_owner(window) == pid && usable(window)).last().unwrap_or(front);
+        {
+            let mut list = OFFSPRING.lock().unwrap_or_else(|e| e.into_inner());
+            list.retain(|child| child.hwnd != root as isize && unsafe { IsWindow(child.hwnd as HWND) } != 0);
+            if list.len() >= 64 { list.remove(0); }
+            list.push(Offspring { hwnd: root as isize, pid, created, group: previous.group });
+        }
+        *last = Some(LastFollowed { hwnd: front as isize, pid, created, group: previous.group, left: None });
+        drop(last);
+        let program = exe_of(pid).map(|exe| file_name(&exe).to_owned()).unwrap_or_default();
+        crate::log::info(&format!("followed window: one more opened from it, the pad stays there (program={program} same={same_program})"));
+        crate::diagnostics::record_window_event("followed-window-offspring");
+    }
+
+    /// A program that has just started may show its question behind the followed window: Windows gives the
+    /// front only to the program the player is using. A titled window of a few-seconds-old program, while a
+    /// followed window is in front, is what that window asked for.
+    const JUST_STARTED: Duration = Duration::from_secs(20);
+
+    fn comes_forward(followed_in_front: bool, other_program: bool, titled: bool, passive: bool, owned: bool, age: Duration) -> bool {
+        followed_in_front && other_program && titled && !passive && !owned && age <= JUST_STARTED
+    }
+
+    /// The new program was started by the followed one, by a program that one started, or by Aster on the
+    /// player's request. A program that merely starts at the same moment (an updater, something at sign-in)
+    /// has another parent and is left where it is.
+    fn started_from(pid: u32, followed: u32) -> bool {
+        // EA's uninstallers are started by a helper that is gone by the time the question opens.
+        if exe_of(pid).is_some_and(|exe| exe.to_ascii_lowercase().contains("\\common files\\eainstaller\\")) { return true; }
+        let mut processes = sysinfo::System::new();
+        processes.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
+        let own = std::process::id();
+        let mut current = pid;
+        for _ in 0..3 {
+            let Some(parent) = processes.process(sysinfo::Pid::from_u32(current)).and_then(|process| process.parent()) else { return false; };
+            let parent = parent.as_u32();
+            if parent == followed || parent == own { return true; }
+            current = parent;
+        }
+        false
+    }
+
+    /// A window appeared without the front (EA's «Cleanup», 23 Dec: «Uninstall The Saboteur? Yes / No» opened
+    /// behind the EA app, where the pad could not reach it). It is brought in front; the change of front
+    /// then makes it one of the followed windows.
+    pub(super) fn window_opened_behind(hwnd: HWND) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, GetWindowLongPtrW, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
+            WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_null() || front == hwnd { return; }
+        let Some(previous) = *LAST_FOLLOWED.lock().unwrap_or_else(|e| e.into_inner()) else { return; };
+        let pid = window_owner(hwnd);
+        if pid == 0 || pid == std::process::id() || !usable(hwnd) { return; }
+        let Some(created) = crate::launch_curtain::live_process_creation(pid) else { return; };
+        let age = Duration::from_nanos(crate::launch_curtain::filetime_now().saturating_sub(created).saturating_mul(100));
+        let (style, extended) = unsafe { (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32) };
+        let titled = style & WS_CAPTION == WS_CAPTION || class_of(hwnd) == "#32770";
+        let passive = extended & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0;
+        let owned = !unsafe { GetWindow(hwnd, GW_OWNER) }.is_null();
+        let followed_in_front = previous.left.is_none() && previous.hwnd == front as isize;
+        if !comes_forward(followed_in_front, pid != previous.pid, titled, passive, owned, age) { return; }
+        if system_surface(hwnd, pid) || a_game(hwnd, pid) || !crate::app_controller::input_desktop_matches() { return; }
+        if !started_from(pid, previous.pid) { return; }
+        // Aster is not the program in front here: the plain request is refused by Windows.
+        let focused = focus_window_firmly(hwnd);
+        let program = exe_of(pid).map(|exe| file_name(&exe).to_owned()).unwrap_or_default();
+        crate::log::info(&format!("followed window: a program it started opened a window behind it, brought in front (program={program} focused={focused})"));
+    }
+
+    #[test]
+    fn a_question_opened_behind_a_followed_window_comes_forward_and_nothing_else_does() {
+        let now = Duration::from_secs(2);
+        assert!(comes_forward(true, true, true, false, false, now));
+        // The player is elsewhere, the client's own window, a bare surface, a tool window, a window that
+        // belongs to another one, a program that was already running.
+        assert!(!comes_forward(false, true, true, false, false, now));
+        assert!(!comes_forward(true, false, true, false, false, now));
+        assert!(!comes_forward(true, true, false, false, false, now));
+        assert!(!comes_forward(true, true, true, true, false, now));
+        assert!(!comes_forward(true, true, true, false, true, now));
+        assert!(!comes_forward(true, true, true, false, false, Duration::from_secs(90)));
+    }
+
+    /// A window closed, hid or is being minimized. For a group that grew beyond its source: the window
+    /// beneath gets the front if Windows gave it to nobody or to Aster, and Aster returns once none is left.
+    pub(super) fn offspring_window_left(app: &AppHandle, hwnd: HWND, destroyed: bool) {
+        let group = {
+            let mut list = OFFSPRING.lock().unwrap_or_else(|e| e.into_inner());
+            if list.is_empty() { return; }
+            let key = hwnd as isize;
+            let group = list.iter().find(|child| child.hwnd == key || child.group == key).map(|child| child.group);
+            if destroyed { list.retain(|child| child.hwnd != key); }
+            group
+        };
+        let Some(group) = group else { return; };
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(SETTLE);
+            let open: Vec<isize> = {
+                let mut list = OFFSPRING.lock().unwrap_or_else(|e| e.into_inner());
+                list.retain(|child| unsafe { IsWindow(child.hwnd as HWND) } != 0);
+                list.iter().filter(|child| child.group == group && window_present(child.hwnd as HWND)
+                    && window_owner(child.hwnd as HWND) == child.pid).map(|child| child.hwnd).collect()
+            };
+            let source_open = window_present(group as HWND) && NAVIGATION.lock().unwrap_or_else(|e| e.into_inner())
+                .iter().any(|item| item.root.hwnd == group && item.root.same_contents());
+            let front = unsafe { GetForegroundWindow() };
+            let own = window_owner(front) == std::process::id();
+            let mut last = LAST_FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(beneath) = open.last().copied().or(source_open.then_some(group)) {
+                // Only right after the window closed: a player who went back to Aster stays there.
+                let just_now = last.is_some_and(|item| item.group == group
+                    && item.left.is_none_or(|at| at.elapsed() <= Duration::from_millis(600)));
+                drop(last);
+                if just_now && (front.is_null() || own) && !crate::guide::presented() {
+                    let focused = focus_window(beneath as HWND);
+                    crate::log::info(&format!("followed window: one closed, the one beneath is in front again (focused={focused})"));
+                }
+                return;
+            }
+            if last.is_some_and(|item| item.group == group) { *last = None; }
+            drop(last);
+            if own {
+                crate::log::info("followed window: the source and all it opened are closed, Aster is back");
+            } else if front.is_null() || !usable(front) || system_surface(front, window_owner(front)) {
+                to_front(&app);
+                crate::log::info("followed window: the source and all it opened are closed, Aster takes the front");
+            }
+        });
+    }
+
+    #[test]
+    fn a_window_opened_from_a_followed_one_is_followed_and_a_game_is_not() {
+        let soon = Some(Duration::from_millis(300));
+        let later = Some(Duration::from_secs(5));
+        // The same program's next window: the store's install window, the next page of a setup.
+        assert!(adopts(true, None, true, true));
+        assert!(adopts(true, None, false, false));
+        assert!(adopts(true, soon, false, true));
+        assert!(!adopts(true, later, true, true));
+        // Another program: a file opened from the folder, an installer started by the store.
+        assert!(adopts(false, None, true, true));
+        // Not once the source is closed, not after going back to Aster, not a bare full-screen surface.
+        assert!(!adopts(false, None, false, true));
+        assert!(!adopts(false, soon, true, true));
+        assert!(!adopts(false, None, true, false));
+        assert!(covers([0, 0, 3840, 2160], [0, 0, 3840, 2160]));
+        assert!(covers([-8, -8, 3848, 2168], [0, 0, 3840, 2160]));
+        assert!(!covers([0, 0, 3840, 2112], [0, 0, 3840, 2160]));
+    }
+
+    fn dispatch_install(serial: &AtomicU64, dispatch: impl FnOnce() -> Result<(), String>) -> Result<Option<u64>, String> {
+        let before = serial.load(Ordering::Acquire);
+        dispatch()?;
+        // A failed shell request must not revoke a previous handoff. Nor may a
+        // slow request replace another launch that arrived while it was pending.
+        let next = before.wrapping_add(1);
+        Ok(serial.compare_exchange(before, next, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| next))
+    }
+
+    fn install_root_remains(root: FittedWindow, owner: u32, visible: bool, birth: impl FnOnce() -> Option<u64>) -> bool {
+        // A minimized document remains the registered root. A second document
+        // must never inherit the first one's binding merely because of Alt+Tab.
+        owner == root.pid && visible && birth().is_none_or(|time| time == root.created)
+    }
+
+    fn install_root_live(root: FittedWindow) -> bool {
+        let window = root.hwnd as HWND;
+        install_root_remains(root, window_owner(window), unsafe { IsWindowVisible(window) != 0 },
+            || crate::launch_curtain::live_process_creation(root.pid))
+    }
+
+    // ShellExecute can forward an install to an existing client without ever
+    // creating a process. A transient splash can also yield to the real client.
+    // This does not start a game, change focus or grant input to sibling windows.
+    pub(super) fn follow_install(app: AppHandle, images: Vec<String>,
+        dispatch: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let Some(ticket) = dispatch_install(&TICKET, dispatch)? else { return Ok(()); };
+        let watching = std::thread::Builder::new().name("store-window".into()).spawn(move || {
+            let started = Instant::now();
+            let mut attached: Option<FittedWindow> = None;
+            let mut switching = None;
+            while started.elapsed() < Duration::from_secs(20) && current_ticket(ticket) {
+                let front = unsafe { GetForegroundWindow() };
+                let pid = window_owner(front);
+                if let Some(old) = attached {
+                    if pid == old.pid && (front as isize == old.hwnd || navigation(front)
+                        .is_some_and(|item| item.root.hwnd == old.hwnd && item.created == old.created)) {
+                        switching = None;
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    if pid != old.pid && pid != 0 && pid != std::process::id()
+                        && exe_of(pid).is_none_or(|exe| !images.contains(&explorer_path_key(Path::new(&exe)))) { return; }
+                    if pid == std::process::id() || front.is_null() || install_root_live(old) {
+                        // The next window can appear just before the splash hides.
+                        // Do not wait indefinitely over another foreground owner.
+                        if switching.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(500) { return; }
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                }
+                if pid != 0 && pid != std::process::id() {
+                    if !crate::app_controller::input_desktop_matches() || !crate::app_controller::permits_game_input(front)
+                        || !usable(front) { return; }
+                    let Some(birth) = crate::launch_curtain::live_process_creation(pid) else { return; };
+                    let Some(exe) = exe_of(pid) else { return; };
+                    if !images.contains(&explorer_path_key(Path::new(&exe))) { return; }
+                    let Some(window) = window_and_owners(front).take_while(|&w| window_owner(w) == pid && usable(w)).last()
+                        else { return; };
+                    if foreground_is_tracked_game(window) || window_game_id(pid).is_some_and(|id| !id.starts_with("app:")) {
+                        return;
+                    }
+                    // A reused client may have been opened as an app. Keep its
+                    // preference intact while watching for a replacement window.
+                    if let Some(item) = navigation(front) {
+                        if item.browser || item.root.owner != pid || item.root.content != pid || item.created != birth { return; }
+                        attached = Some(FittedWindow { hwnd: item.root.hwnd, pid, created: birth });
+                        switching = None;
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    let mut registered = app_targets(&app).into_iter().filter(|target| frame_matches(Some(target), &exe));
+                    let id = registered.next().map(|target| target.id);
+                    let root = Presented { hwnd: window as isize, owner: pid, content: pid };
+                    if registered.next().is_some() || !root.owns_window(front)
+                        || !crate::app_controller::input_desktop_matches() || !crate::app_controller::permits_game_input(front)
+                        || crate::launch_curtain::live_process_creation(pid) != Some(birth) || navigation(front).is_some()
+                        || attached.is_some_and(install_root_live)
+                        || !current_ticket(ticket) || unsafe { GetForegroundWindow() } != front { return; }
+                    bind_navigation(root, id, false);
+                    crate::diagnostics::record_window_event("install-client-navigation");
+                    check_front(&app);
+                    attached = Some(FittedWindow { hwnd: root.hwnd, pid, created: birth });
+                    switching = None;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        if watching.is_err() { crate::log::warn("Store window observer unavailable"); }
+        Ok(())
+    }
+
+    #[test]
+    fn a_visible_store_document_blocks_rebinding_until_it_really_disappears() {
+        let root = FittedWindow { hwnd: 1, pid: 19, created: 33 };
+        assert!(install_root_remains(root, 19, true, || Some(33)));
+        assert!(install_root_remains(root, 19, true, || None));
+        assert!(!install_root_remains(root, 19, true, || Some(34)));
+        assert!(!install_root_remains(root, 19, false, || unreachable!()));
+        assert!(!install_root_remains(root, 20, true, || unreachable!()));
+    }
+
+    #[test]
+    fn failed_or_superseded_install_does_not_replace_an_existing_handoff() {
+        let serial = AtomicU64::new(10);
+        assert_eq!(dispatch_install(&serial, || Err("failed".into())), Err("failed".into()));
+        assert_eq!(serial.load(Ordering::Acquire), 10);
+        assert_eq!(dispatch_install(&serial, || {
+            serial.store(11, Ordering::Release);
+            Ok(())
+        }), Ok(None));
+        assert_eq!(serial.load(Ordering::Acquire), 11);
+        assert_eq!(dispatch_install(&serial, || Ok(())), Ok(Some(12)));
+        assert_eq!(serial.load(Ordering::Acquire), 12);
+    }
+
+    pub(super) fn navigation_app_id(hwnd: HWND) -> Option<String> {
+        navigation(hwnd)?.id
+    }
+
+    // Only the requested main window, never a sibling document, owned
+    // prompt or splash. A maximized window preserves its native restore size.
+    // Item 14: the rules and the keeping-maximized live in window_maximizer.rs, shared with the
+    // signed helper for administrator windows.
+    fn maximize_root(root: Presented) {
+        let hwnd = root.hwnd as HWND;
+        // The guide may still be fading out after opening a link or Settings.
+        // Never activate a background app, even for an instant.
+        if !root.same_contents() || !usable(hwnd) || !crate::app_controller::input_desktop_matches()
+            || foreground_is_tracked_game(hwnd) { return; }
+        // Windows keeps an administrator window out of Aster's reach: the helper frames it.
+        if !crate::app_controller::permits_game_input(hwnd) { return; }
+        crate::window_maximizer::fit(hwnd);
+        crate::window_maximizer::keep(hwnd, root.owner);
     }
 
     // Matching only a file name is sufficient to offer navigation, never to alter a frame.
@@ -3050,10 +4551,48 @@ mod app_return {
         assert!(!frame_matches(None, r"C:\Apps\Player\special.exe"));
     }
 
+    #[test]
+    fn a_handed_off_launch_follows_the_same_package_or_program_only() {
+        assert_eq!(app_id_family("Microsoft.WindowsStore_8wekyb3d8bbwe!App"), Some("Microsoft.WindowsStore_8wekyb3d8bbwe"));
+        assert_eq!(app_id_family("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"),
+            Some("windows.immersivecontrolpanel_cw5n1h2txyewy"));
+        for id in ["Chrome", "Example_short!App", "Example_8wekyb3d8bbwe!", "_8wekyb3d8bbwe!App"] {
+            assert_eq!(app_id_family(id), None, "{id}");
+        }
+        let taskmgr = r"C:\Windows\System32\Taskmgr.exe";
+        let request = |family: Option<&str>| Handoff {
+            ticket: 1, id: Some("app:fixture".into()), browser: false,
+            target: Some(Target { id: "app:fixture".into(), dir: None, exes: vec!["taskmgr.exe".into()],
+                exact_exe: Some(normalize_path(taskmgr)), window: true }),
+            pid: Some(10), native_created: Some(100), family: family.map(str::to_owned),
+            requested: Instant::now(), presented: None, fitted: None, departed: None, retry: false,
+        };
+        let alive = |pid: u32| (pid == 10 || pid == 20).then_some(if pid == 10 { 100 } else { 200 });
+        let gone = |pid: u32| (pid == 20).then_some(200);
+        let none = || None::<String>;
+        // The launched process itself, only with its own birth.
+        assert!(launched_by_request(&request(None), 10, taskmgr, alive, none));
+        assert!(!launched_by_request(&request(None), 10, taskmgr, |_| Some(101), none));
+        // A copy already running took over: the very same program once the launched one ended.
+        assert!(launched_by_request(&request(None), 20, taskmgr, gone, none));
+        assert!(!launched_by_request(&request(None), 20, taskmgr, alive, none));
+        assert!(!launched_by_request(&request(None), 20, r"C:\Windows\System32\conhost.exe", gone, none));
+        // A packaged app answers from another process of its package, never another package.
+        let store = Some("microsoft.windowsstore_8wekyb3d8bbwe");
+        assert!(launched_by_request(&request(store), 30, r"C:\Program Files\WindowsApps\Store\WinStore.App.exe", alive,
+            || Some("Microsoft.WindowsStore_8wekyb3d8bbwe".into())));
+        assert!(!launched_by_request(&request(store), 30, r"C:\Program Files\WindowsApps\Other\Other.exe", alive,
+            || Some("Microsoft.Other_8wekyb3d8bbwe".into())));
+        assert!(!launched_by_request(&request(store), 30, r"C:\Program Files\WindowsApps\Other\Other.exe", alive, none));
+        // Nothing launched by process: the app's target decides, as before.
+        let mut open = request(None);
+        open.pid = None;
+        assert!(launched_by_request(&open, 30, r"C:\Elsewhere\any.exe", alive, none));
+    }
+
     pub(super) fn browser_navigation_window(hwnd: HWND) -> bool {
         if unsafe { GetForegroundWindow() } != hwnd || !usable(hwnd) { return false; }
-        HANDOFF.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|request| request.browser).and_then(|request| request.presented)
-            .is_some_and(|presented| presented.owns_window(hwnd))
+        navigation(hwnd).is_some_and(|item| item.browser)
     }
 
     pub(super) fn observe_window_change(app: &AppHandle, hwnd: HWND) {
@@ -3062,22 +4601,38 @@ mod app_return {
         if relevant { observe(app, Some(hwnd as isize)); }
     }
 
+    fn presentation_root(foreground: HWND, request: &Handoff, available: impl Fn(HWND) -> bool) -> Option<HWND> {
+        let root = unsafe { GetAncestor(foreground, GA_ROOTOWNER) };
+        if available(root) { return Some(root); }
+        // Only on the first handoff of a newly launched process. app_window
+        // still checks its birth; never bind the hidden helper or its siblings.
+        let pid = request.pid?;
+        if request.presented.is_some() || request.native_created.is_none() || pid == 0
+            || window_owner(root) != pid || unsafe { IsWindowVisible(root) } != 0 { return None; }
+        window_and_owners(foreground).take_while(|&window| window_owner(window) == pid && available(window)).last()
+    }
+
     pub(super) fn observe(app: &AppHandle, changed: Option<isize>) {
         let foreground = unsafe { GetForegroundWindow() };
         let mut handoff = HANDOFF.lock().unwrap_or_else(|e| e.into_inner());
         let Some(request) = handoff.as_mut() else { return; };
         if changed != Some(foreground as isize) && usable(foreground) {
-            let root = unsafe { GetAncestor(foreground, GA_ROOTOWNER) };
             let owner = request.presented.filter(|window| window.owns_window(foreground))
-                .or_else(|| usable(root).then(|| app_window(root, request)).flatten()
+                .or_else(|| presentation_root(foreground, request, usable).and_then(|root| app_window(root, request))
                     .filter(|window| window.owns_window(foreground)));
             if let Some(owner) = owner {
                 let acquired = request.presented.is_none_or(|old| old.hwnd != owner.hwnd || old.content != owner.content);
                 request.presented = Some(owner);
                 request.departed = None;
-                let wake = acquired && request.id.is_some();
+                let acquired = acquired.then(|| (request.id.clone(), request.browser));
                 drop(handoff);
-                if wake { wake_for_app(); }
+                if let Some((id, browser)) = acquired {
+                    let wake = id.is_some();
+                    bind_navigation(owner, id, browser);
+                    maximize_root(owner);
+                    crate::diagnostics::record_window_event("app-window-ready");
+                    if wake { wake_for_app(); }
+                }
                 return;
             }
         }
@@ -3124,7 +4679,8 @@ mod app_return {
                 // Avoid covering a new window chosen by the player or an active game.
                 let old = request.presented.map(|window| window.hwnd);
                 if (transition != 0 && Some(transition) != old && foreground as isize != transition)
-                    || (usable(foreground) && app_window(foreground, &request).is_some()) || in_another_game(&app) { return; }
+                    || (usable(foreground) && app_window(foreground, &request).is_some()) || in_another_game(&app)
+                    || offspring(foreground).is_some() { return; }
                 to_front(&app);
             }
             if let Some(id) = request.id { let _ = app.emit("app-focus-returned", id); }
@@ -3173,6 +4729,95 @@ mod app_return {
         unsafe { DestroyWindow(independent); DestroyWindow(dialog); DestroyWindow(main); }
         assert!(!dialog.is_null() && !independent.is_null());
         assert_eq!(results, [true, true, false]);
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn nested_picker_follows_only_its_registered_app_or_browser() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW,
+            WS_OVERLAPPEDWINDOW, WS_POPUP};
+        let null = std::ptr::null_mut();
+        let create = |class: &str, owner: HWND| {
+            let class: Vec<_> = class.encode_utf16().chain([0]).collect();
+            let style = if owner.is_null() { WS_OVERLAPPEDWINDOW } else { WS_POPUP };
+            unsafe { CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), std::ptr::null(), style, 0, 0, 96, 96,
+                owner, null, null, std::ptr::null()) }
+        };
+        let helper = create("STATIC", null);
+        let browser = create("STATIC", helper);
+        let sibling = create("STATIC", helper);
+        let save = create("#32770", browser);
+        let picker = create("#32770", save);
+        let pid = std::process::id();
+        let binding = |window: HWND, browser: bool| Navigation {
+            root: Presented { hwnd: window as isize, owner: pid, content: pid },
+            created: 1, id: Some(if browser { "site" } else { "app" }.into()), browser,
+        };
+        let site = binding(browser, true);
+        let history = [site.clone(), binding(sibling, false)];
+        let owns = [browser, save, picker, sibling, helper].map(|w| site.root.owns_window(w));
+        let nested = nearest_binding(&history, picker);
+        let other = nearest_binding(&history[..1], sibling);
+        let nearest = nearest_binding(&[binding(save, false), site], picker);
+        // The real ownership graph stays hidden for the entire test.
+        let visible = |window: HWND| window == picker || window == save || window == browser;
+        let mut launch = Handoff {
+            ticket: 1, id: None, browser: false, target: None, pid: Some(pid), native_created: None, family: None,
+            requested: Instant::now(), presented: None, fitted: None, departed: None, retry: false,
+        };
+        let unknown_birth = presentation_root(picker, &launch, visible);
+        launch.native_created = Some(1);
+        let first = presentation_root(picker, &launch, visible);
+        launch.pid = Some(pid.wrapping_add(1));
+        let foreign = presentation_root(picker, &launch, visible);
+        launch.pid = Some(pid);
+        launch.presented = Some(history[1].root);
+        let another = presentation_root(picker, &launch, visible);
+        let windows = [picker, save, sibling, browser, helper];
+        windows.iter().for_each(|&hwnd| unsafe { DestroyWindow(hwnd); });
+        assert!(windows.iter().all(|hwnd| !hwnd.is_null()));
+        assert_eq!(owns, [true, true, true, false, false]);
+        assert!(nested.is_some_and(|item| item.browser && item.id.as_deref() == Some("site")));
+        assert!(other.is_none());
+        assert!(nearest.is_some_and(|item| !item.browser && item.id.as_deref() == Some("app")));
+        assert_eq!([unknown_birth, first, foreign, another], [None, Some(browser), None, None]);
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_picker_chosen_in_window_management_keeps_its_installer_followed() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW,
+            WS_OVERLAPPEDWINDOW, WS_POPUP};
+        let null = std::ptr::null_mut();
+        let create = |class: &str, owner: HWND| {
+            let class: Vec<_> = class.encode_utf16().chain([0]).collect();
+            let style = if owner.is_null() { WS_OVERLAPPEDWINDOW } else { WS_POPUP };
+            unsafe { CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), std::ptr::null(), style, 0, 0, 96, 96,
+                owner, null, null, std::ptr::null()) }
+        };
+        let helper = create("STATIC", null);
+        let installer = create("STATIC", helper);
+        let picker = create("#32770", installer);
+        let pid = std::process::id();
+        let binding = |window: HWND| Navigation {
+            root: Presented { hwnd: window as isize, owner: pid, content: pid }, created: 1, id: Some("app".into()), browser: false,
+        };
+        // The helper stays hidden, as an installer's message window does.
+        let visible = |window: HWND| window == picker || window == installer;
+        let root = selection_root(picker, pid, visible);
+        let before = nearest_binding(&[binding(picker)], installer);
+        let after = nearest_binding(&[binding(root)], installer);
+        let picker_after = nearest_binding(&[binding(root)], picker);
+        let alone = selection_root(installer, pid, visible);
+        let foreign = selection_root(picker, pid.wrapping_add(1), visible);
+        let owns_picker = binding(root).root.owns_window(picker);
+        [picker, installer, helper].iter().for_each(|&hwnd| unsafe { DestroyWindow(hwnd); });
+        assert_eq!(root, installer);
+        assert!(before.is_none(), "the picker alone leaves its installer without the pad");
+        assert!(after.is_some() && picker_after.is_some());
+        assert!(owns_picker);
+        assert!(!binding(root).root.owns_window(picker));
+        assert_eq!([alone, foreign], [installer, picker]);
     }
 
     #[cfg(test)]
@@ -3229,7 +4874,7 @@ mod app_return {
 fn front_is_app(app: &AppHandle) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     let hwnd = unsafe { GetForegroundWindow() };
-    if native_dialog_navigation_window(app, hwnd) || app_navigation_window(hwnd) { return true; }
+    if native_dialog_navigation_window(hwnd) || app_navigation_window(hwnd) { return true; }
     let mut pid = 0u32;
     if hwnd.is_null() || unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid == std::process::id() {
         return false;
@@ -3342,6 +4987,69 @@ pub(crate) fn hosted_by(frame: windows_sys::Win32::Foundation::HWND, host: u32) 
     search.found
 }
 
+/// The process drawing into a Store app's frame (Microsoft Store, Settings). Usually its CoreWindow is a
+/// child of the frame. Windows can also keep that CoreWindow as a window of its own beside the frame: the
+/// frame then has no child of the app at all, and Aster lost the app it had just opened. The frame still
+/// carries the app id the taskbar groups it by, and that id names the package: the one visible CoreWindow
+/// of that package is the content.
+#[cfg(windows)]
+pub(crate) fn frame_content(frame: windows_sys::Win32::Foundation::HWND, host: u32) -> Option<u32> {
+    hosted_by(frame, host).or_else(|| detached_frame_content(frame, host))
+}
+
+#[cfg(windows)]
+fn window_class_is(hwnd: windows_sys::Win32::Foundation::HWND, expected: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    let mut class = [0u16; 48];
+    let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+    class[..len].iter().copied().eq(expected.encode_utf16())
+}
+
+/// The package family of an app id such as `Microsoft.WindowsStore_8wekyb3d8bbwe!App`.
+pub(crate) fn app_id_family(app_id: &str) -> Option<&str> {
+    let (family, app) = app_id.split_once('!')?;
+    let (name, publisher) = family.rsplit_once('_')?;
+    (!app.is_empty() && !name.is_empty() && publisher.len() == 13
+        && publisher.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some(family)
+}
+
+#[cfg(windows)]
+fn detached_frame_content(frame: windows_sys::Win32::Foundation::HWND, host: u32) -> Option<u32> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, IsWindowVisible};
+    if frame.is_null() || !window_class_is(frame, "ApplicationFrameWindow") { return None; }
+    let id = crate::launch_curtain::window_app_id(frame)?;
+    let family = app_id_family(&id)?.to_owned();
+    // EnumWindows leaves out immersive windows; FindWindowEx walks every top-level window of a class.
+    let class: Vec<u16> = "Windows.UI.Core.CoreWindow".encode_utf16().chain([0]).collect();
+    let mut found = None;
+    let mut after = std::ptr::null_mut();
+    for _ in 0..256 {
+        after = unsafe { FindWindowExW(std::ptr::null_mut(), after, class.as_ptr(), std::ptr::null()) };
+        if after.is_null() { break; }
+        if unsafe { IsWindowVisible(after) } == 0 { continue; }
+        let pid = window_owner(after);
+        if pid == 0 || pid == host || pid == std::process::id() { continue; }
+        if !crate::launch_curtain::package_family(pid).is_some_and(|own| own.eq_ignore_ascii_case(&family)) { continue; }
+        // Two processes of the same package are not one answer.
+        if found.is_some_and(|other| other != pid) { return None; }
+        found = Some(pid);
+    }
+    found
+}
+
+/// A Store app's CoreWindow standing beside its frame belongs to that frame: the pointer over it is
+/// over the app.
+#[cfg(windows)]
+pub(crate) fn hosted_surface(frame: windows_sys::Win32::Foundation::HWND, surface: windows_sys::Win32::Foundation::HWND) -> bool {
+    if frame.is_null() || surface.is_null() || frame == surface
+        || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(surface) } == 0
+        || !window_class_is(surface, "Windows.UI.Core.CoreWindow") || !window_class_is(frame, "ApplicationFrameWindow") { return false; }
+    let host = window_owner(frame);
+    let content = window_owner(surface);
+    content != 0 && exe_of(host).is_some_and(|exe| file_name(&exe).eq_ignore_ascii_case("ApplicationFrameHost.exe"))
+        && frame_content(frame, host) == Some(content)
+}
+
 fn refresh(sys: &mut System) {
     // Exe paths are cached per pid, so after the first pass only new processes cost anything.
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet));
@@ -3360,7 +5068,9 @@ fn matches_exe(t: &Target, exe: Option<&str>, name: &str) -> bool {
 
 fn matches_normalized(t: &Target, path: Option<&str>, name: &str) -> bool {
     // Xbox classics may share emumenu.exe. Only the matched install path identifies one game.
-    t.dir.as_deref().zip(path).is_some_and(|(dir, path)| path.starts_with(dir))
+    // A helper under the folder (crash handler, updater, launcher) is not the game; the game's own
+    // executable, named in `exes`, still matches by name.
+    t.dir.as_deref().zip(path).is_some_and(|(dir, path)| path.starts_with(dir) && !crate::game_process::helper_image(name))
         || (name != "emumenu.exe" && t.exes.iter().any(|exe| exe == name))
 }
 
@@ -3410,11 +5120,78 @@ pub(crate) fn follow_client_window(app: &AppHandle, names: &'static [&'static st
     });
 }
 
+#[cfg(windows)]
+fn install_images(scheme: &str, client: &Path) -> Vec<String> {
+    let Some(name) = client.file_name().and_then(|part| part.to_str()) else { return vec![]; };
+    let Some(dir) = client.parent().filter(|_| client.is_absolute() && !crate::emulators::rom_discovery::network_rom_path(client))
+        else { return vec![]; };
+    let names: &[&str] = match scheme {
+        "goggalaxy" => &["GalaxyClient.exe"],
+        "battlenet" => &["Battle.net.exe"],
+        "itch" => &["itch.exe"],
+        "uplay" => &["uplay.exe", "upc.exe", "UbisoftConnect.exe"],
+        "origin2" => &["EADesktop.exe", "EALauncher.exe"],
+        _ => return vec![],
+    };
+    if !names.iter().any(|allowed| name.eq_ignore_ascii_case(allowed)) { return vec![]; }
+    let mut images = Vec::new();
+    // EA's registered directory can be a link to the current version.
+    for folder in std::iter::once(dir.to_owned()).chain(dir.canonicalize().ok()) {
+        for name in names {
+            let image = explorer_path_key(&folder.join(name));
+            if !images.contains(&image) { images.push(image); }
+        }
+    }
+    images
+}
+
+#[cfg(windows)]
+pub(crate) fn open_install_client(app: &AppHandle, scheme: &str, client: &Path,
+    dispatch: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let images = install_images(scheme, client);
+    let origin = unsafe { GetForegroundWindow() };
+    if images.is_empty() || window_owner(origin) != std::process::id() { return dispatch(); }
+    app_return::follow_install(app.clone(), images, dispatch)
+}
+
 pub(crate) fn open_store_target(app: &AppHandle, uri: &str) -> Result<(), String> {
     #[cfg(windows)]
-    if web_protocol(uri).is_some() { return open_native_external(app, uri, None).map(|_| ()); }
+    {
+        if web_protocol(uri).is_some() { return open_native_external(app, uri, None).map(|_| ()); }
+        if let Some((scheme @ ("origin2" | "uplay" | "goggalaxy" | "itch"), _)) = uri.split_once("://") {
+            if let Some(exe) = browser_window::default_executable(scheme) {
+                return open_install_client(app, scheme, Path::new(&exe), || open_external(uri));
+            }
+        }
+    }
     let _ = app;
     open_external(uri)
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn installer_navigation_requires_the_registered_client_and_directory() {
+    let examples = [
+        ("origin2", "EALauncher.exe", "EADesktop.exe"),
+        ("uplay", "UbisoftConnect.exe", "upc.exe"),
+        ("itch", "itch.exe", "itch.exe"),
+        ("goggalaxy", "GalaxyClient.exe", "GalaxyClient.exe"),
+        ("battlenet", "Battle.net.exe", "Battle.net.exe"),
+    ];
+    let folder = Path::new(r"C:\Tests\Store");
+    for (scheme, handler, client) in examples {
+        let images = install_images(scheme, &folder.join(handler));
+        assert!(images.contains(&explorer_path_key(&folder.join(client))));
+        for dir in [r"C:\Tests\Store2", r"C:\Tests\Store\other", r"D:\Tests\Store"] {
+            assert!(!images.contains(&explorer_path_key(&Path::new(dir).join(client))));
+        }
+        assert!(install_images(scheme, Path::new(handler)).is_empty());
+        assert!(install_images(scheme, &folder.join("updater.exe")).is_empty());
+        assert!(install_images("unknown", &folder.join(handler)).is_empty());
+    }
+    assert!(install_images("uplay", &folder.join("EALauncher.exe")).is_empty());
+    assert!(install_images("origin2", Path::new(r"\\server\client\EADesktop.exe")).is_empty());
 }
 
 pub async fn open_external_window(app: AppHandle, uri: String) -> Result<(), String> {
@@ -3476,7 +5253,7 @@ fn confirm_settings_foreground(app: &AppHandle, ticket: u64) -> bool {
         if window.is_null() { return None; }
         let owner = window_owner(window);
         let root = std::env::var_os("SystemRoot")?;
-        settings_content(owner, Path::new(&root), exe_of, || hosted_by(window, owner))
+        settings_content(owner, Path::new(&root), exe_of, || frame_content(window, owner))
     }
 
     unsafe extern "system" fn seek(window: HWND, found: LPARAM) -> i32 {
@@ -3735,11 +5512,6 @@ fn open_uri_process(uri: &str, owner: isize, wait_for_dispatch: bool) -> Result<
 
 #[cfg(windows)]
 fn open_uri_for_request(uri: &str, owner: isize, wait_for_dispatch: bool, ticket: Option<PackageRequest>) -> Result<Option<(u32, u64)>, String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
-    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
-    use windows_sys::Win32::System::Threading::GetProcessId;
-    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS};
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let aumid = package_aumid(uri);
     let _lease = aumid.map(|_| crate::gaming_mode::PackageLease::begin());
     let activation_error = if let Some(aumid) = aumid {
@@ -3778,7 +5550,10 @@ fn open_uri_for_request(uri: &str, owner: isize, wait_for_dispatch: bool, ticket
         let result = activate();
         if superseded(ticket) { return Ok(None); }
         match result {
-            Ok((pid, declined)) => return Ok(started_package(pid, declined, owner, ticket)),
+            Ok((pid, declined)) => {
+                if matches!(ticket, Some(PackageRequest::App(_))) { crate::window_maximizer::expect(pid); }
+                return Ok(started_package(pid, declined, owner, ticket));
+            }
             // Andrea, 14 Dec: «errore di avvio per Forza Horizon 3 e Cuphead... i giochi UWP». In Gaming Mode
             // Explorer is stopped, and a UWP app is started by the part of Windows that lives in Explorer:
             // the activation was refused and the error went back at once. Explorer's desktop is opened under
@@ -3813,7 +5588,75 @@ fn open_uri_for_request(uri: &str, owner: isize, wait_for_dispatch: bool, ticket
             }
         }
     } else { None };
-    let uri: Vec<u16> = uri.encode_utf16().chain([0]).collect();
+    dispatch_shell(uri, owner, wait_for_dispatch, ticket, None)
+        .map_err(|error| activation_error.unwrap_or(error))
+}
+
+/// Windows itself refused to run the file: Smart App Control and the other integrity policies, a policy of
+/// the PC, or the antivirus.
+#[cfg(windows)]
+pub(crate) fn blocked_by_windows(error: i32) -> bool {
+    matches!(error, 225 | 226 | 1260 | 4550..=4559 | 4580..=4582)
+}
+
+/// The two refusals that have their own words; anything else keeps the system's text.
+#[cfg(windows)]
+fn refused_start(error: i32) -> Option<&'static str> {
+    if error == windows_sys::Win32::Foundation::ERROR_CANCELLED as i32 {
+        Some("Windows didn't get permission to start this program")
+    } else if blocked_by_windows(error) {
+        crate::log::warn(&format!("launch: Windows blocked the program (error {error})"));
+        Some("Windows blocked this program and won't let it start")
+    } else { None }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_refusals_have_their_own_words() {
+    assert!(refused_start(1223).is_some_and(|text| text.contains("permission")));
+    assert!(refused_start(4551).is_some_and(|text| text.contains("blocked")));
+    // File not found, access denied and elevation needed are something else.
+    assert!([2, 5, 740].into_iter().all(|error| refused_start(error).is_none()));
+}
+
+#[cfg(windows)]
+fn quote_shell_arg(value: &str) -> String {
+    let mut quoted = String::from('"');
+    let mut backslashes = 0;
+    for c in value.chars() {
+        if c == '\\' { backslashes += 1; continue; }
+        let count = if c == '"' { 2 * backslashes + 1 } else { backslashes };
+        quoted.extend(std::iter::repeat_n('\\', count));
+        backslashes = 0;
+        quoted.push(c);
+    }
+    quoted.extend(std::iter::repeat_n('\\', 2 * backslashes));
+    quoted.push('"');
+    quoted
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn elevation_keeps_the_same_argument_boundaries() {
+    let values = ["-p", "", r"C:\My Games\", "one\"two", "日本語"];
+    let command = values.map(quote_shell_arg).join(" ");
+    let args = crate::launch_arguments::parse(&command).unwrap();
+    assert_eq!(args, values.map(std::ffi::OsString::from).to_vec());
+}
+
+#[cfg(windows)]
+fn dispatch_shell(uri: &str, owner: isize, wait_for_dispatch: bool, ticket: Option<PackageRequest>,
+    elevation: Option<(String, Option<&str>)>) -> Result<Option<(u32, u64)>, String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    use windows_sys::Win32::System::Threading::GetProcessId;
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SEE_MASK_NOZONECHECKS};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMAXIMIZED, SW_SHOWNORMAL};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let uri = wide(uri);
+    let verb = elevation.as_ref().map(|_| wide("runas"));
+    let parameters = elevation.as_ref().map(|(args, _)| wide(args));
+    let directory = elevation.and_then(|(_, dir)| dir).map(wide);
     std::thread::spawn(move || unsafe {
         let joined = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
         if superseded(ticket) {
@@ -3821,24 +5664,45 @@ fn open_uri_for_request(uri: &str, owner: isize, wait_for_dispatch: bool, ticket
             return Ok(None);
         }
         let mut info = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOCLOSEPROCESS | if wait_for_dispatch { SEE_MASK_NOASYNC } else { 0 },
-            hwnd: owner as _, lpFile: uri.as_ptr(), nShow: SW_SHOWNORMAL, ..Default::default() };
+            // No «Choose an app», error box or «downloaded from the internet» warning that a controller can't
+            // close: the player chose this game in Aster, and a failure comes back to Aster instead (as in
+            // launchme by uxandai). Andrea, 21 Dec: «manteniamo l'esperienza console».
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOZONECHECKS
+                | if wait_for_dispatch { SEE_MASK_NOASYNC } else { 0 },
+            // An app comes up maximized from its first frame; a game keeps its own start.
+            hwnd: owner as _, lpFile: uri.as_ptr(),
+            nShow: if matches!(ticket, Some(PackageRequest::App(_))) { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL },
+            lpVerb: verb.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            lpParameters: parameters.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            lpDirectory: directory.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()), ..Default::default() };
         let ok = ShellExecuteExW(&mut info) != 0;
         let error = GetLastError();
         let process = if info.hProcess.is_null() { None } else {
             let pid = GetProcessId(info.hProcess);
             let result = crate::launch_curtain::live_process_creation(pid).map(|created| (pid, created));
+            if matches!(ticket, Some(PackageRequest::App(_))) { crate::window_maximizer::expect(pid); }
             CloseHandle(info.hProcess);
             result
         };
         if joined >= 0 { CoUninitialize(); }
         if ok { Ok(process) }
-        else if let Some(activation_error) = activation_error { Err(activation_error) }
-        else { Err(format!("Windows couldn't open the requested link (code {error})")) }
+        else if verb.is_some() {
+            crate::diagnostics::record_window_event("elevation-declined-or-failed");
+            Err(refused_start(error as i32).map_or_else(|| std::io::Error::from_raw_os_error(error as i32).to_string(), str::to_owned))
+        }
+        else {
+            Err(refused_start(error as i32).map_or_else(|| format!("Windows couldn't open the requested link (code {error})"), str::to_owned))
+        }
     }).join().map_err(|_| "ShellExecute panicked".to_owned())?
 }
 
-pub(crate) fn game_dualsense_default(game: &Game) -> bool {
+/// What Properties shows, and a launch does, while the player has not chosen.
+pub(crate) fn game_dualsense_default(app: &AppHandle, game: &Game) -> bool {
+    game_store_app(game) || crate::dualsense_support::needs_xbox_pad(app, game)
+}
+
+/// A Store app only reads pads through Windows' own gamepad interface, which knows no DualSense.
+fn game_store_app(game: &Game) -> bool {
     #[cfg(windows)]
     {
         !game.is_app() && game.site.is_none() && game.emulation_platform.is_none()
@@ -3850,6 +5714,22 @@ pub(crate) fn game_dualsense_default(game: &Game) -> bool {
 
 /// An AppsFolder address can also name an ordinary Win32 shortcut. Only send an AppX
 /// package family and application ID to the activation manager.
+#[cfg(windows)]
+fn is_partner_stub(uri: &str) -> bool {
+    let prefix = r"shell:AppsFolder\";
+    uri.get(..prefix.len()).is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        && uri.rsplit_once('!').is_some_and(|(_, app)| app.eq_ignore_ascii_case("GDKStubGame"))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn xbox_partner_placeholder_is_not_a_game_launch() {
+    assert!(is_partner_stub(r"shell:AppsFolder\Example_1234567890123!GDKStubGame"));
+    assert!(is_partner_stub(r"SHELL:appsfolder\Example_1234567890123!gdkstubgame"));
+    assert!(!is_partner_stub(r"shell:AppsFolder\Example_1234567890123!Game"));
+    assert!(!is_partner_stub("https://example.test/!GDKStubGame"));
+}
+
 #[cfg(windows)]
 fn package_aumid(uri: &str) -> Option<&str> {
     let prefix = r"shell:AppsFolder\";
@@ -3931,7 +5811,7 @@ fn started_package(pid: u32, declined: bool, owner: isize, ticket: Option<Packag
     if superseded(ticket) { return None; }
     // Games have their own foreground handoff through the launch curtain.
     if declined && !matches!(ticket, Some(PackageRequest::Game(_))) {
-        bring_started_app_forward(pid, created, owner, ticket);
+        bring_started_app_forward(pid, created, owner, ticket, None);
     }
     Some((pid, created))
 }
@@ -3949,7 +5829,7 @@ fn package_window_matches(hwnd: windows_sys::Win32::Foundation::HWND, pid: u32) 
         let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
         if len == 0 || class[..len].iter().copied().eq("#32770".encode_utf16()) { return false; }
         if host != pid && (!class[..len].iter().copied().eq("ApplicationFrameWindow".encode_utf16())
-            || hosted_by(hwnd, host) != Some(pid)) { return false; }
+            || frame_content(hwnd, host) != Some(pid)) { return false; }
         if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 { return false; }
         let mut cloaked = 0u32;
         let result = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), std::mem::size_of_val(&cloaked) as u32);
@@ -3978,25 +5858,55 @@ fn package_window(pid: u32) -> Option<windows_sys::Win32::Foundation::HWND> {
 /// declined»): Windows had not let Aster hand the front to the app. When that happens, the app's window is
 /// brought forward as soon as it exists, as long as Aster is still the window in front.
 #[cfg(windows)]
-fn bring_started_app_forward(pid: u32, created: u64, owner: isize, ticket: Option<PackageRequest>) {
+fn bring_started_app_forward(pid: u32, created: u64, owner: isize, ticket: Option<PackageRequest>, desktop: Option<u64>) {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     std::thread::spawn(move || {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
-        while std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            if !current_package_process(ticket, pid, created) { return; }
+        // A graphics-heavy app may take several seconds before its first HWND exists.
+        // Another launch, deliberate user input or a new foreground owner cancels the claim.
+        let input = crate::guide::input_without_pad();
+        let current = || current_package_process(ticket, pid, created)
+            && desktop.is_none_or(|serial| app_return::current_ticket(serial) && crate::guide::input_without_pad() == input);
+        // A visible SDL window may follow process creation by tens of seconds.
+        // Keep the focus claim for the same lifetime as app discovery.
+        let started = Instant::now();
+        let limit = if desktop.is_some() { DETECT_WINDOW } else { Duration::from_secs(30) };
+        let mut next_scan = started;
+        let mut no_front = None;
+        let mut retry = false;
+        while started.elapsed() < limit {
+            std::thread::sleep(Duration::from_millis(150));
+            if desktop.is_some_and(|serial| !app_return::current_ticket(serial) || crate::guide::input_without_pad() != input) { return; }
             let front = unsafe { GetForegroundWindow() };
-            if front.is_null() || front as isize != owner || window_owner(front) != std::process::id()
-                || crate::guide::presented() || !crate::app_controller::input_desktop_matches() { return; }
+            if crate::guide::presented() || !crate::app_controller::input_desktop_matches() { return; }
+            if front.is_null() && desktop.is_some() {
+                if no_front.get_or_insert_with(Instant::now).elapsed() < EMPTY_FRONT_GRACE { continue; }
+                return;
+            }
+            no_front = None;
+            if front.is_null() || front as isize != owner || window_owner(front) != std::process::id() { return; }
+            // Keep watching for a user switch even when discovery polls less often.
+            if Instant::now() < next_scan { continue; }
+            if !current() { return; }
+            if started.elapsed() > Duration::from_secs(10) {
+                next_scan = Instant::now() + Duration::from_millis(400);
+            }
             if let Some(window) = package_window(pid) {
-                if !package_window_matches(window, pid) || !current_package_process(ticket, pid, created)
+                if !package_window_matches(window, pid) { continue; }
+                if !current()
                     || crate::guide::presented() || !crate::app_controller::input_desktop_matches()
                     || unsafe { GetForegroundWindow() } != front { return; }
-                let taken = focus_window_firmly(window);
-                crate::log::info(&format!("launch: the started app's window was brought forward ({})", if taken { "accepted" } else { "refused" }));
+                let taken = if desktop.is_some() && !retry { focus_window(window) } else { focus_window_firmly(window) };
+                crate::diagnostics::record_window_event(if taken { "app-focus-recovered" } else { "app-focus-denied" });
+                crate::log::info(&format!("app activation: ready_ms={} accepted={taken} retry={retry}", started.elapsed().as_millis()));
+                // A window can be replaced during the first display-mode switch.
+                if !taken && !retry && desktop.is_some() {
+                    retry = true;
+                    continue;
+                }
                 return;
             }
         }
+        crate::diagnostics::record_window_event("app-window-timeout");
     });
 }
 
@@ -4187,6 +6097,10 @@ fn shell_execute_show(verb: &str, uri: &str, owner: isize, show: i32, directory:
     }
 }
 
+/// The same store link once more, for a launch that is still being followed (launch_curtain/ea_licence.rs).
+#[cfg(windows)]
+pub(crate) fn start_uri_again(uri: &str) -> Result<(), String> { open_uri(uri) }
+
 #[cfg(windows)]
 fn open_uri(uri: &str) -> Result<(), String> {
     if package_aumid(uri).is_some() { return open_uri_process(uri, 0, true).map(|_| ()); }
@@ -4219,6 +6133,38 @@ pub(crate) fn shortcut_command(uri: &str, allow_web_shortcut: bool) -> Option<st
     Some(cmd)
 }
 
+/// An app's program opens its first window maximized instead of at its saved size; a game keeps
+/// the start it asks for (exclusive fullscreen, its own launcher window).
+fn spawn_for(game: &Game, command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    if !opens_maximized(game) { return command.spawn(); }
+    let child = crate::launch_feedback::spawn_maximized(|| command.spawn())?;
+    #[cfg(windows)]
+    crate::window_maximizer::expect(child.id());
+    Ok(child)
+}
+
+/// Only an app is asked to open maximized. A game, its launcher and every process they start get no
+/// show state from Aster and are never framed by window_maximizer.rs: a forced show state can make a
+/// game pick a wrong display mode or start behind its own window.
+fn opens_maximized(game: &Game) -> bool {
+    game.is_app()
+}
+
+#[test]
+fn games_are_never_started_maximized() {
+    for source in ["steam", "epic", "gog", "xbox", "ea", "ubisoft", "amazon", "itch", "custom", "emulation"] {
+        let game = Game::new(source, "id", "A game", Launch::Exe { path: r"C:\Games\game.exe".into(), args: Vec::new(), cwd: None });
+        assert!(!opens_maximized(&game), "{source}");
+        let game = Game::new(source, "id", "A game", Launch::Uri { uri: format!("{source}://launch/id") });
+        assert!(!opens_maximized(&game), "{source}");
+    }
+    let mut app = Game::new("app", "id", "An app", Launch::Exe { path: r"C:\Apps\app.exe".into(), args: Vec::new(), cwd: None });
+    app.kind = Some("app".into());
+    assert!(opens_maximized(&app));
+    // The maximize request ends with the spawn that asked for it.
+    assert!(crate::launch_feedback::spawn_maximized(|| true));
+}
+
 #[cfg(not(windows))]
 pub(crate) fn shortcut_command(_uri: &str, _allow_web_shortcut: bool) -> Option<std::process::Command> {
     None
@@ -4236,6 +6182,13 @@ fn open_uri(uri: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_left_open_never_moves_ahead_of_the_app_opened_after_it() {
+        // A game's running time is play; an app's last use is only its opening from Aster.
+        assert!(running_time_stamps_use(true));
+        assert!(!running_time_stamps_use(false));
+    }
 
     #[test]
     fn an_empty_foreground_is_retried_with_growing_waits_and_then_given_up() {

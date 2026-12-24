@@ -15,7 +15,34 @@ use windows_sys::Win32::{
 };
 
 static SHELL: OnceLock<AppHandle> = OnceLock::new();
+// Keep both messages when Windows sends a resolution change followed by
+// a DPI change. An older delayed callback cannot drain a newer burst.
 static CHANGE: AtomicU64 = AtomicU64::new(0);
+const MODE: u64 = 1;
+const DPI: u64 = 2;
+
+fn display_generation(change: &AtomicU64, kind: u64) -> u64 {
+    let old = change.try_update(Ordering::Relaxed, Ordering::Relaxed,
+        |v| Some(v.wrapping_add(4) | kind)).unwrap();
+    old.wrapping_add(4) >> 2
+}
+
+fn take_changes(change: &AtomicU64, generation: u64) -> Option<u64> {
+    change.try_update(Ordering::Relaxed, Ordering::Relaxed,
+        |v| (v >> 2 == generation).then_some(v & !(MODE | DPI))).ok().map(|v| v & (MODE | DPI))
+}
+
+#[test]
+fn older_display_callbacks_cannot_remove_a_pending_dpi_change() {
+    let change = AtomicU64::new(0);
+    let first = display_generation(&change, MODE);
+    let second = display_generation(&change, DPI);
+    assert_eq!(take_changes(&change, first), None);
+    assert_eq!(take_changes(&change, second), Some(MODE | DPI));
+    assert_eq!(take_changes(&change, second), Some(0));
+    let third = display_generation(&change, DPI);
+    assert_eq!(take_changes(&change, third), Some(DPI));
+}
 static REFIT_ON_RESTORE: AtomicBool = AtomicBool::new(false);
 const SUBCLASS: usize = 0x41535446;
 
@@ -44,8 +71,8 @@ unsafe extern "system" fn display_message(
     let display_change = message == WM_DISPLAYCHANGE || message == WM_DPICHANGED;
     if display_change || take_deferred_fit(&REFIT_ON_RESTORE, message, wparam) {
         // A restore must not supersede a real display change or resize other apps again.
-        let generation = if display_change { CHANGE.fetch_add(1, Ordering::Relaxed) + 1 }
-            else { CHANGE.load(Ordering::Relaxed) };
+        let generation = if display_change { display_generation(&CHANGE, if message == WM_DPICHANGED { DPI } else { MODE }) }
+            else { CHANGE.load(Ordering::Relaxed) >> 2 };
         if display_change {
             use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
             static START: OnceLock<std::time::Instant> = OnceLock::new();
@@ -59,13 +86,19 @@ unsafe extern "system" fn display_message(
             // Display mode and DPI broadcasts can arrive together. Read the new monitor
             // bounds once Tao has processed the final message and applied its DPI change.
             tokio::time::sleep(std::time::Duration::from_millis(35)).await;
-            if CHANGE.load(Ordering::Relaxed) == generation {
+            let changes = if display_change { take_changes(&CHANGE, generation) }
+                else { (CHANGE.load(Ordering::Relaxed) >> 2 == generation).then_some(0) };
+            if let Some(changes) = changes {
                 if let Some(app) = SHELL.get() {
                     if display_change { crate::guide::refresh_panel(app); }
                     refresh(app);
                 }
                 // Andrea, 10 Dec: the apps and games already open follow the new screen too.
-                if display_change { crate::gaming_mode::refit_windows(); }
+                if display_change {
+                    crate::gaming_mode::refit_windows();
+                    if changes & MODE != 0 { crate::diagnostics::record_window_event("display-change"); }
+                    if changes & DPI != 0 { crate::diagnostics::record_window_event("dpi-change"); }
+                }
                 if let Some(app) = SHELL.get() {
                     if let Err(error) = crate::site_viewer::refit_youtube_site(app).await {
                         crate::log::warn(&format!("YouTube display refit failed: {error}"));

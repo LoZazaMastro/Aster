@@ -63,7 +63,7 @@ export function CurtainBackdropPicker({ game, current, apply, onClose }: Props) 
   const galleryKey = steamNeedsKey ? null : JSON.stringify([game.id, provider, request.title, request.sequence]);
   const { gallery, more, setSentinel } = useArtworkPages(galleryKey, grid, async (cursor) => {
     if (provider !== "steamgriddb") return artworkProviderChoices(provider, "hero", request.title, language(), undefined, cursor,
-      game.emulationPlatform ?? (game.kind === "app" ? undefined : "windows"));
+      game.emulationAssociationPlatform ?? game.emulationPlatform ?? (game.kind === "app" ? undefined : "windows"));
     return api.artChoices(game.id, "hero", false, undefined, request.title, undefined, cursor);
   });
   const sourceAction = steamNeedsKey || gallery?.connected === false ? "SteamGridDB API" : null;

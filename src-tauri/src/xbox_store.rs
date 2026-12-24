@@ -142,7 +142,7 @@ pub struct Edition {
 #[serde(rename_all = "camelCase")]
 pub struct Editions {
     /// The product with the files, which is what installs: many editions have none of their own.
-    game: String,
+    pub(crate) game: String,
     pfn: String,
     title: String,
     editions: Vec<Edition>,

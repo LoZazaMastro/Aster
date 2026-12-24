@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { emulatedGameSettings, folderOf, saveEmulatedGameSettings, type SavedEmulatedGame, type SavedEmulatorProfile } from "../emulator";
 import { errorText, t } from "../i18n";
 import { toast, useStore } from "../store";
+import { byEmulatorLabel, emulatorProfileLabel } from "../emulatorLabel";
 import type { Game } from "../types";
 import { FolderPicker } from "./FolderPicker";
 import { PanelList, type PanelRow, PanelRowAction } from "./PanelList";
@@ -59,7 +60,7 @@ export function EmulatedGameSettings({ game, onClose, onboarding = false, onGrap
     ...(onGraphics ? [{ id: "graphics", label: t("Game graphics"), leading: <AsterIcon name="graphicsCard" />,
       detail: t("Resolution, 16:9 and the old-TV look, for this game alone"), disabled: pending, run: onGraphics }] : []),
     { id: "title", label: t("Game title"), value: draft.title, disabled: pending, run: () => setPopin("title") },
-    { id: "profile", label: t("Emulator profile"), value: profile?.name || t("Choose an emulator profile"),
+    { id: "profile", label: t("Emulator profile"), value: profile ? emulatorProfileLabel(profile) : t("Choose an emulator profile"),
       disabled: pending || profiles.length === 0, run: () => setPopin("profile") },
     ...(disc ? [{ id: "disc", label: t("Starting disc"), value: t("Disc {n}", { n: disc.number }),
       disabled: pending, run: () => setPopin("disc") }] : []),
@@ -85,8 +86,8 @@ export function EmulatedGameSettings({ game, onClose, onboarding = false, onGrap
         run: () => change({ romPath: item.path }),
       }))} />}
     {popin === "profile" && <PanelList title={t("Choose an emulator profile")} themedScroll onClose={() => setPopin(null)}
-      initialId={draft?.profileId ?? undefined} rows={profiles.map((entry) => ({
-        id: entry.id, label: entry.name,
+      initialId={draft?.profileId ?? undefined} rows={[...profiles].sort(byEmulatorLabel).map((entry) => ({
+        id: entry.id, label: emulatorProfileLabel(entry),
         detail: entry.extensions.join(", "), value: entry.id === draft?.profileId ? t("Selected") : undefined,
         run: () => change({ profileId: entry.id }),
       }))} />}

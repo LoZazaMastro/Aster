@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { create } from "zustand";
-import { isTauri } from "../api";
+import { api, isTauri } from "../api";
 import { forgetStream, gameAudioGain, gameThemeEffects, resolveGameAudioSrc, youtubeVideoId, type GameTrack } from "../gameMedia";
 import { claimGameThemePreview, useGameThemePreviewActive } from "../gameThemePreviewAudio";
 import { usePageHidden } from "../hooks";
 import { useMusic } from "../music";
 import { useHomeIntro } from "../homeIntro";
 import { gamesRunning, useStore } from "../store";
-import { prepareThemeAnalysis, useLocalThemeMixer } from "../themeMix";
+import { knownThemeLead, prepareThemeAnalysis, themeLead, useLocalThemeMixer } from "../themeMix";
 import { useUserMusicBlocks } from "../userMusicPlayback";
 
 const useThemeScene = create<{ homeId: string | null; coveredDetailsId: string | null; unavailable?: { id: string; src: string } }>()(() => ({
@@ -83,6 +83,26 @@ function GameThemeAudioElement({ track, active, local, onFailure, onPlaying, pre
     return () => { live = false; window.clearTimeout(timer); };
   }, [mixed, src]);
   const ready = !!src && (!mixed || prepared === src);
+  // A local theme that opens with silence starts where its sound starts, unless a start was chosen by hand.
+  const [lead, setLead] = useState(() => local ? knownThemeLead(path) : 0);
+  useEffect(() => {
+    if (!local || !src) return;
+    let live = true;
+    void themeLead(src, path).then((seconds) => {
+      if (!live) return;
+      setLead((before) => {
+        if (seconds !== before) api.log("info", `game theme: opens with ${seconds} s of silence, skipped`);
+        return seconds;
+      });
+    }, () => {});
+    return () => { live = false; };
+  }, [local, src, path]);
+  const from = start > 0 ? start : lead;
+  useEffect(() => {
+    // Measured while the theme was already in its silence: it moves on to the sound.
+    const element = audio.current;
+    if (element && from > 0 && element.readyState >= 1 && element.currentTime < from - .05) seekStart(element, from);
+  }, [audio, from]);
   useLayoutEffect(() => {
     if (!preview) return;
     const element = audio.current;
@@ -157,8 +177,8 @@ function GameThemeAudioElement({ track, active, local, onFailure, onPlaying, pre
 
   useEffect(() => {
     const element = audio.current;
-    if (preview && element && element.readyState >= 1) seekStart(element, start);
-  }, [audio, preview, start]);
+    if (preview && element && element.readyState >= 1) seekStart(element, from);
+  }, [audio, preview, from]);
 
   const play = active && volume > 0 && !callHold;
   const beforeCall = useRef<boolean | undefined>(undefined);
@@ -260,7 +280,7 @@ function GameThemeAudioElement({ track, active, local, onFailure, onPlaying, pre
       const at = resumeAt.current;
       resumeAt.current = 0;
       if (at > 0 && at < element.duration) element.currentTime = at;
-      else if (start > 0) seekStart(element, start);
+      else if (from > 0) seekStart(element, from);
     }}
     onEnded={(event) => {
       if (!loop) {
@@ -269,7 +289,7 @@ function GameThemeAudioElement({ track, active, local, onFailure, onPlaying, pre
         return;
       }
       const element = event.currentTarget;
-      seekStart(element, start);
+      seekStart(element, from);
       if (play) void element.play().catch(() => {});
     }} />;
 }
@@ -321,6 +341,13 @@ function useSettledSelection(value: string | null, ms: number) {
 type ThemeLayer = { key: string; id: string; track: GameTrack };
 const layerKey = (id: string, track: GameTrack) => JSON.stringify([id, track.src, track.folder ?? "", track.kind ?? ""]);
 
+/** The longest a theme keeps playing while the next game's theme is still loading. */
+const THEME_HANDOFF_MS = 4000;
+
+/** True while a game theme has the floor, playing or about to start: the interface music stays quiet. */
+const useThemeFloor = create<{ held: boolean }>()(() => ({ held: false }));
+export const useGameThemeHoldsMusic = () => useThemeFloor((state) => state.held);
+
 export function GameTheme({ blocked: shellBlocked = false, callHold = false }: { blocked?: boolean; callHold?: boolean }) {
   // After setup's last A no theme starts until the Home has composed itself; the first one then fades in.
   const intro = useHomeIntro((state) => state.playing);
@@ -339,17 +366,23 @@ export function GameTheme({ blocked: shellBlocked = false, callHold = false }: {
   const settledHome = useSettledSelection(homeCandidate, HOME_THEME_DWELL_MS);
   // A launcher can outlive its curtain. Keep the same hold as InterfaceMusic
   // until the launch fails, is cancelled, or the game session ends.
-  const gameRunning = useStore((state) => gamesRunning(state).length > 0);
-  const id = gameRunning ? null : detailsId ?? settledHome;
-  const candidate = gameRunning ? null : detailsId ?? homeCandidate;
+  const gameRunning = useStore((state) => state.appInFront || gamesRunning(state).length > 0);
   const gameMedia = useStore((state) => state.settings?.aster?.gameMedia);
+  const masterVolume = useStore((state) => state.settings?.aster?.gameThemeVolume);
   const themeOf = (game: string | null) => {
     const theme = game ? gameMedia?.[game]?.theme : undefined;
     return theme && theme.enabled !== false ? theme : undefined;
   };
+  const [scene, setScene] = useState<{ current: ThemeLayer | null; retired: ThemeLayer[]; from?: string }>({ current: null, retired: [] });
+  // Issue #19: moving from a game with a theme to another with one, the theme playing goes on while the
+  // selection settles, and hands over to the next one with a crossfade. The launcher's music comes back
+  // only when the selected game has no theme.
+  const heldHome = settledHome ?? (homeCandidate && themeOf(homeCandidate) && scene.current ? scene.current.id : null);
+  const id = gameRunning ? null : detailsId ?? heldHome;
+  const candidate = gameRunning ? null : detailsId ?? homeCandidate;
   const track = themeOf(id);
   const covered = useStore((state) => !!(
-    state.overlay || state.launching || state.watching || state.cancelAsk || state.renaming ||
+    state.overlay || state.launching || state.watching || state.cancelAsk || state.accountAsk ||
     state.setupStep !== null || state.updating || state.updateOffer ||
     (state.detailsId && state.detailsId === detailCovered)
   ));
@@ -360,22 +393,46 @@ export function GameTheme({ blocked: shellBlocked = false, callHold = false }: {
 
   // The theme playing keeps its element while it fades out; one selected again before it is gone comes back from where it was.
   const current: ThemeLayer | null = id && track ? { key: layerKey(id, track), id, track } : null;
-  const [scene, setScene] = useState<{ current: ThemeLayer | null; retired: ThemeLayer[] }>({ current: null, retired: [] });
+  // The layer that last started playing, one that failed, and one that took too long to start.
+  const [started, setStarted] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [overdue, setOverdue] = useState<string | null>(null);
   if ((scene.current?.key ?? null) !== (current?.key ?? null)) {
     const before = scene.current;
     const retired = scene.retired.filter((layer) => layer.key !== current?.key);
     if (before && !retired.some((layer) => layer.key === before.key)) retired.push(before);
-    setScene({ current, retired });
+    // The theme that was playing hands over to the next one: it keeps playing until that one starts.
+    const from = before && current && started === before.key ? before.key : undefined;
+    setScene({ current, retired, from });
   }
+  const currentKey = current?.key ?? null;
+  useEffect(() => {
+    if (!currentKey) return;
+    const timer = window.setTimeout(() => setOverdue(currentKey), THEME_HANDOFF_MS);
+    return () => window.clearTimeout(timer);
+  }, [currentKey]);
+  const handingOver = !!currentKey && started !== currentKey && failed !== currentKey && overdue !== currentKey;
+  const audible = !!track && gameAudioGain(track.volume ?? 50, masterVolume) > 0;
+  // Held from the moment the theme is chosen, so the launcher's music doesn't slip in while it loads.
+  // A theme that fails, or still hasn't started after a few seconds, gives the floor back.
+  const held = active && audible && !callHold && failed !== currentKey && (started === currentKey || overdue !== currentKey);
+  useEffect(() => { useThemeFloor.setState({ held }); }, [held]);
+  useEffect(() => () => useThemeFloor.setState({ held: false }), []);
   const layers = [...scene.retired.filter((layer) => layer.key !== current?.key), ...(current ? [current] : [])];
   if (!layers.length) return null;
   return <>{layers.map((layer) => {
     const live = layer.key === current?.key;
+    const handoff = !live && layer.key === scene.from && handingOver;
     const { id: game, track: theme } = layer;
-    return <GameThemeAudio key={layer.key} track={theme} fades fadeIn={live ? fadeIn : 0} active={live && active} callHold={callHold}
+    return <GameThemeAudio key={layer.key} track={theme} fades fadeIn={live ? fadeIn : 0} active={(live || handoff) && active} callHold={callHold}
       onSilent={live ? undefined : () => setScene((state) => ({ ...state, retired: state.retired.filter((item) => item.key !== layer.key) }))}
-      onFailure={theme.kind === "youtube" ? () => { useThemeScene.setState({unavailable: {id: game, src: theme.src}}); } : undefined}
+      onFailure={() => {
+        setFailed(layer.key);
+        if (theme.kind === "youtube") useThemeScene.setState({unavailable: {id: game, src: theme.src}});
+      }}
       onPlaying={() => {
+        setStarted(layer.key);
+        if (failed === layer.key) setFailed(null);
         if (useThemeScene.getState().unavailable?.id === game) useThemeScene.setState({unavailable: undefined});
       }} />;
   })}</>;

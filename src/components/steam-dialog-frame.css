@@ -28,6 +28,9 @@
   box-shadow: 0 2rem 5rem rgb(0 0 0 / .6);
 }
 
+.steam-dialog-options { position: fixed; inset: 0; z-index: 5; }
+.launch-fade:has(> .steam-dialog-options) > .launch .launch-status { visibility: hidden; }
+
 .steam-dialog-frame h2 {
   margin: 0;
   font-size: 2rem;

@@ -104,6 +104,14 @@ games.push({
   playtimeMinutes: 420, lastPlayed: Math.floor(now - 0.05 * DAY), addedAt: now - 2 * DAY, favorite: false, hidden: false,
   sizeBytes: 8 * 1024 ** 3, installed: true, achievements: null, releaseDate: "2020-06-18",
 });
+// Personal tags (Properties › Tag), one long enough to slide along its balloon.
+const mockTags: Record<string, string> = {
+  "Cyberpunk 2077": "Phantom Liberty",
+  "ELDEN RING": "Seconda run: build mago, finire Shadow of the Erdtree prima del DLC successivo",
+  "Stardew Valley": "Co-op con Giulia",
+  "God of War": "Versione con mod 4K",
+};
+games = games.map((game) => mockTags[game.name] ? { ...game, userTag: mockTags[game.name] } : game);
 
 // Apps for the browser: the real thing reads icons and colours from the installed apps.
 const wiki = (path: string) => `https://upload.wikimedia.org/wikipedia/commons/thumb/${path}/330px-${path.split("/").pop()}.png`;
@@ -296,7 +304,21 @@ const fullScreen = { active: false, canSwitch: true };
 const listeners = new Map<GameEvent, Set<(p: unknown) => void>>();
 const emit = (e: GameEvent, payload: unknown) => listeners.get(e)?.forEach((cb) => cb(payload));
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Games the preview is moving; a cancel takes the game out. */
+const mockMoves = new Set<string>();
 /** Request 104: one controller of each link and a few kinds, as Settings › System › Devices shows them. */
+let mockWifi = true;
+let mockNetworks: import("./api").Network[] = [
+  { id: "ethernet|1", kind: "ethernet", name: "Ethernet", state: "internet", signal: null, managed: false },
+  { id: "wifi|Casa", kind: "wifi", name: "Casa", state: "internet", signal: 86, managed: false },
+  { id: "wifi|Hotspot", kind: "wifi", name: "Pixel 9", state: "disconnected", signal: null, managed: false },
+];
+const mockAddress = { automatic: true, ip: "192.168.1.50", mask: "255.255.255.0", gateway: "192.168.1.1", dnsAutomatic: true, dns: ["192.168.1.1"], ipv6: "fe80::1c2d:3e4f", mac: "00:11:22:33:44:55", speed: 2.5e9 };
+const mockNetworkDetails: Record<string, import("./api").NetworkDetails> = {
+  "ethernet|1": { autoConnect: null, metered: false, category: "private", randomAddress: null, security: null, hasPassword: false, address: { ...mockAddress }, adapter: "Realtek Gaming 2.5GbE Family Controller" },
+  "wifi|Casa": { autoConnect: true, metered: false, category: "private", randomAddress: "off", security: "WPA2", hasPassword: true, address: { ...mockAddress, ip: "192.168.1.61", speed: 866e6 }, adapter: "Intel Wi-Fi 6E AX211" },
+  "wifi|Hotspot": { autoConnect: false, metered: true, category: null, randomAddress: "on", security: "WPA3", hasPassword: true, address: null, adapter: null },
+};
 let mockControllers: ConnectedController[] = [
   { id: "pad-xbox", name: "Xbox Wireless Controller", vendorId: 0x045e, productId: 0x0b13, kind: "gamepad", connection: "bluetooth", bluetoothId: "bt-xbox" },
   { id: "pad-8bitdo", name: "8BitDo Ultimate 2C Wireless", vendorId: 0x2dc8, productId: 0x310a, kind: "gamepad", connection: "wireless", bluetoothId: null },
@@ -446,6 +468,9 @@ export const mockApi: Api = {
       trailer: trailers[g.steamAppId] ?? null,
     };
   },
+  async getCachedAchievements() {
+    return null;
+  },
   async getAchievements(id) {
     const g = games.find((x) => x.id === id);
     const a = g?.achievements;
@@ -486,6 +511,14 @@ export const mockApi: Api = {
     games = games.map((g) => (g.id === id ? { ...g, name } : g));
     return structuredClone(games);
   },
+  async setSortName(id, name) {
+    games = games.map((g) => (g.id === id ? { ...g, sortAs: name.trim() || undefined } : g));
+    return structuredClone(games);
+  },
+  async setGameTag(id, tag) {
+    games = games.map((g) => (g.id === id ? { ...g, userTag: tag.trim() || undefined } : g));
+    return structuredClone(games);
+  },
   async customGameLocation(id) { return manualLocation(id); },
   async gameExecutable(id) {
     const game = games.find((entry) => entry.id === id);
@@ -506,6 +539,9 @@ export const mockApi: Api = {
     customLaunchPaths.set(id, path);
     games = games.map((game) => game.id === id ? { ...game, installDir: parentFolder(path) } : game);
     return structuredClone(games);
+  },
+  async imagePreview() {
+    return null;
   },
   async createFolder(parent, name) {
     if (!name || /[\\/:*?"<>|]/.test(name) || name.endsWith(".")) throw "Enter a valid folder name";
@@ -547,12 +583,13 @@ export const mockApi: Api = {
       ],
     };
   },
+  async installProgramFolder() { return null; },
   async storeInstallOptions(id, language) {
     await wait(350);
     const own = games.find((g) => g.id === id && g.managedInstall && !g.installed);
     if (!own) throw "Game not found — refresh the library";
     const signedOut = new URLSearchParams(location.search).get("mockSignedOut")?.split(",") ?? [];
-    if (signedOut.includes(own.source)) throw `Sign in to ${own.source === "epic" ? "Epic Games" : own.source === "gog" ? "GOG" : "Amazon Games"} in Settings → General → Accounts to install this game`;
+    if (signedOut.includes(own.source)) throw `Sign in to ${own.source === "epic" ? "Epic Games" : own.source === "gog" ? "GOG" : "Amazon Games"} in Settings → Library → Accounts to install this game`;
     const base = language.split("-")[0];
     // The last folder used (Settings), as the real dialog suggests it; ?mockLowSpace: a full drive.
     const where = settings.aster?.installFolder ?? "C:\\Users\\Player\\AppData\\Local\\Aster\\Games";
@@ -579,6 +616,7 @@ export const mockApi: Api = {
   async startXboxUpdate() { throw new Error("Windows can't update this Xbox game"); },
   async startManagedUpdate() { throw new Error("Aster couldn't prepare this game update"); },
   async startSteamUpdate() { throw new Error("Steam's background update control isn't available"); },
+  async steamVerifyGame() { throw new Error("The files couldn't be checked"); },
   // Steam takes the updates into its queue; the first downloads, then applies, the others wait in line.
   async queueSteamUpdates(ids) {
     await wait(300);
@@ -593,6 +631,9 @@ export const mockApi: Api = {
     return { ps1: 1, ps2: .695, ps3: .87, psp: .583, switch: .618, "3ds": .9, nds: .9, n64: 1.371, snes: 1.447,
       gc: .699, wii: .711, "mega-drive": .731, xbox: .704, xbox360: .703, dreamcast: 1.024, gba: 1 };
   },
+  async steamInstallCancelable() { return false; },
+  async steamInstallWithdrawal() { return null; },
+  async cancelSteamInstall() { throw new Error("Steam hasn't confirmed the cancellation. Check the download status."); },
   async resumeSteamTransfer(id) {
     await wait(300);
     emit("install-progress", { id, update: true, updateSource: "steam", state: "installing", percent: 50,
@@ -603,7 +644,7 @@ export const mockApi: Api = {
     if (own) {
       // ?mockSignedOut=epic (or gog, amazon): the store account isn't signed in to Aster.
       const signedOut = new URLSearchParams(location.search).get("mockSignedOut")?.split(",") ?? [];
-      if (signedOut.includes(own.source)) throw `Sign in to ${own.source === "epic" ? "Epic Games" : own.source === "gog" ? "GOG" : "Amazon Games"} in Settings → General → Accounts to install this game`;
+      if (signedOut.includes(own.source)) throw `Sign in to ${own.source === "epic" ? "Epic Games" : own.source === "gog" ? "GOG" : "Amazon Games"} in Settings → Library → Accounts to install this game`;
       (window as unknown as { __asterInstallChoice?: unknown }).__asterInstallChoice = options;
       installing.add(id);
       let percent = 0;
@@ -670,18 +711,31 @@ export const mockApi: Api = {
     const game = games.find((g) => g.id === id);
     if (!game?.installed) throw new Error("Game not found — refresh the library");
     const total = game.sizeBytes ?? 8 * 1024 ** 3;
-    for (let step = 1; step <= 10; step++) {
-      await wait(300);
-      window.dispatchEvent(new CustomEvent("aster:game-move-progress", { detail: { id, copied: total * step / 10, total } }));
-    }
+    mockMoves.add(id);
+    try {
+      for (let step = 1; step <= 10; step++) {
+        await wait(300);
+        if (!mockMoves.has(id)) throw new Error("Move canceled. The game is still where it was.");
+        window.dispatchEvent(new CustomEvent("aster:game-move-progress", { detail: { id, copied: total * step / 10, total } }));
+      }
+    } finally { mockMoves.delete(id); }
     games = games.map((g) => g.id === id ? { ...g, installDir: destination.replace(/[\\/]+$/, "") + "\\" + g.source + "\\" + g.sourceId } : g);
     emit("linked-library-refreshed", null);
   },
-  async cancelGameMove() { return false; },
+  async cancelGameMove(id) { return mockMoves.delete(id); },
+  async moveDestinations(id) {
+    const game = games.find((g) => g.id === id);
+    if (!game?.installed || !["steam", "epic", "gog"].includes(game.source) && !game.managedInstall) throw new Error("This game can't be moved");
+    await wait(150);
+    return game.source === "steam"
+      ? [{ path: "D:\\SteamLibrary", label: "D:\\SteamLibrary", freeBytes: 1.2 * 1024 ** 4 }, { path: "E:\\Games\\Steam", label: "E:\\Games\\Steam", freeBytes: 310 * 1024 ** 3 }]
+      : [{ path: "D:\\", label: "Games (D:)", freeBytes: 2.9 * 1024 ** 4 }];
+  },
   async uninstallGame(id) {
     await wait(1500);
     games = games.filter((g) => g.id !== id);
     emit("game-uninstalled", id);
+    return false;
   },
   async gamepassCatalog() {
     await wait(400);
@@ -742,6 +796,9 @@ export const mockApi: Api = {
   },
   async switchToGame(id) {
     return running.some((r) => r.id === id && r.detected);
+  },
+  async appOpenedInAster(id) {
+    games = games.map((g) => g.id === id ? { ...g, lastPlayed: Math.floor(Date.now() / 1000) } : g);
   },
   async removeCustomGame(id) {
     customLaunchPaths.delete(id);
@@ -841,8 +898,6 @@ export const mockApi: Api = {
     else steamKey = "";
     return mockApi.accountsStatus();
   },
-  async openSteamDownloads() {},
-  async openSteamStore() {},
   async resolveSteamFacts() {
     return false;
   },
@@ -890,6 +945,39 @@ export const mockApi: Api = {
     mockControllers = mockControllers.filter((pad) => pad.bluetoothId !== id);
   },
   async bluetoothPin() {},
+  async networkStatus() {
+    return structuredClone({ wifi: { on: mockWifi, switchable: true }, networks: mockNetworks.filter((one) => mockWifi || one.kind !== "wifi" || one.state === "disconnected") });
+  },
+  async networkDetails(id) {
+    await wait(150);
+    return structuredClone(mockNetworkDetails[id] ?? mockNetworkDetails["wifi|Casa"]);
+  },
+  async networkWifi(on) { await wait(500); mockWifi = on; mockNetworks.forEach((one) => { if (one.kind === "wifi") { one.state = on && one.name === "Casa" ? "internet" : "disconnected"; one.signal = one.state === "internet" ? 86 : null; } }); },
+  async networkNearby() {
+    await wait(900);
+    return { blocked: false, networks: [
+      ...mockNetworks.filter((one) => one.kind === "wifi").map((one) => ({ id: one.id, name: one.name, signal: one.name === "Casa" ? 86 : 54, security: "wpa2" as const, saved: one.id, connected: one.state !== "disconnected" })),
+      { id: "56696369", name: "FASTWEB-7D21", signal: 48, security: "wpa3" as const, saved: null, connected: false },
+      { id: "426172", name: "Bar Centrale", signal: 31, security: "open" as const, saved: null, connected: false },
+      { id: "556E69", name: "eduroam", signal: 14, security: "unsupported" as const, saved: null, connected: false },
+    ] };
+  },
+  async networkJoin(request) {
+    await wait(1200);
+    if (request.password === "sbagliata") throw new Error("The password is not right. Check it and try again.");
+    mockNetworks.forEach((one) => { if (one.kind === "wifi") one.state = "disconnected"; });
+    mockNetworks.unshift({ id: "wifi|" + request.name, kind: "wifi", name: request.name, state: "internet", signal: 48, managed: false });
+  },
+  async networkPassword() { await wait(900); },
+  async networkConnect(id) { await wait(900); const kind = mockNetworks.find((one) => one.id === id)?.kind; mockNetworks.forEach((one) => { if (one.kind === kind) one.state = one.id === id ? "internet" : kind === "wifi" ? "disconnected" : one.state; }); },
+  async networkDisconnect(id) { await wait(500); mockNetworks.forEach((one) => { if (one.id === id) one.state = one.kind === "wifi" ? "disconnected" : "off"; }); },
+  async networkForget(id) { await wait(300); mockNetworks = mockNetworks.filter((one) => one.id !== id); },
+  async networkAutoConnect(id, on) { await wait(200); mockNetworkDetails[id].autoConnect = on; },
+  async networkRandomAddress(id, mode) { await wait(200); mockNetworkDetails[id].randomAddress = mode as "off" | "on" | "daily"; },
+  async networkMetered(id, on) { await wait(200); mockNetworkDetails[id].metered = on; },
+  async networkPrivate(id, isPrivate) { await wait(600); mockNetworkDetails[id].category = isPrivate ? "private" : "public"; },
+  async networkAddress(id, change) { await wait(900); Object.assign(mockNetworkDetails[id].address!, change); },
+  async networkLocationSettings() {},
   async steamStoreHome() {
     await wait(300);
     const shelves = [
@@ -978,7 +1066,7 @@ export const mockApi: Api = {
     return navigator.clipboard?.readText?.().catch(() => "") ?? "";
   },
   async appVersion() {
-    return "1.0.0";
+    return "1.1.0";
   },
   async checkUpdate() {
     // ?mockUpdate shows the update offer and the update screen in the browser.
@@ -1007,4 +1095,62 @@ export const mockApi: Api = {
     listeners.get(event)!.add(cb);
     return () => listeners.get(event)?.delete(cb);
   },
+};
+
+/** Browser preview of the Steam sign-in by QR: a sample code, the scan, the approval, then signed in. */
+type MockSteamQrEvent = { step: "code"; url: string } | { step: "scanned" } | { step: "approved" };
+export const mockSteamQr = {
+  listeners: new Set<(event: MockSteamQrEvent) => void>(),
+  run: 0,
+  async signIn() {
+    const run = ++mockSteamQr.run;
+    const send = (event: MockSteamQrEvent) => mockSteamQr.listeners.forEach((cb) => cb(event));
+    const step = async (ms: number) => {
+      await wait(ms);
+      if (run !== mockSteamQr.run) throw "Sign-in canceled";
+    };
+    await step(700);
+    send({ step: "code", url: "https://s.team/q/1/preview-of-the-aster-sign-in" });
+    await step(4000);
+    send({ step: "scanned" });
+    await step(2500);
+    send({ step: "approved" });
+    await step(1200);
+    steamKey = "session";
+    return mockApi.accountsStatus();
+  },
+  cancel() { mockSteamQr.run++; },
+};
+
+/** DLC lists for the details page in a browser: one Steam game with every state, one with only
+ *  installed DLC (as without the account), one with a long list. */
+const dlcArt = (id: number) => `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${id}/header.jpg`;
+const steamDlc = (id: number, title: string, owned: boolean, installed: boolean) =>
+  ({ id: String(id), title, owned, installed, storeUrl: owned ? null : `https://store.steampowered.com/app/${id}/`, art: dlcArt(id) });
+type MockDlc = Omit<ReturnType<typeof steamDlc>, "owned"> & { owned: boolean | null };
+const storeDlc = (id: string, title: string, owned: boolean | null, installed: boolean, art: number): MockDlc =>
+  ({ id, title, owned, installed, storeUrl: null, art: dlcArt(art) });
+export const mockGameDlcs: Record<string, MockDlc[]> = {
+  "xbox:1551360": [
+    storeDlc("9NTEST000001", "Forza Horizon 5: Hot Wheels", true, true, 1551360),
+    storeDlc("9NTEST000002", "Forza Horizon 5: Rally Adventure", true, false, 1551360),
+    storeDlc("9NTEST000003", "Forza Horizon 5 Welcome Pack", false, false, 1551360),
+    storeDlc("9NTEST000004", "Forza Horizon 5 Italian Exotics Car Pack", null, false, 1551360),
+  ],
+  "epic:870780": [
+    storeDlc("epicdlc1", "Control: The Foundation", true, true, 870780),
+    storeDlc("epicdlc2", "Control: AWE", true, false, 870780),
+    storeDlc("epicdlc3", "Control Expansion Pack", false, false, 870780),
+  ],
+  "steam:292030": [
+    steamDlc(378648, "The Witcher 3: Wild Hunt - Hearts of Stone", true, true),
+    steamDlc(378649, "The Witcher 3: Wild Hunt - Blood and Wine", true, false),
+    steamDlc(355880, "The Witcher 3: Wild Hunt - Expansion Pass", false, false),
+  ],
+  "steam:1091500": [steamDlc(2138330, "Cyberpunk 2077: Phantom Liberty", true, true)],
+  "steam:1245620": [
+    steamDlc(2778580, "ELDEN RING Shadow of the Erdtree", false, false),
+    steamDlc(2778590, "ELDEN RING Nightreign Preview Pack", false, false),
+  ],
+  "steam:1086940": Array.from({ length: 9 }, (_, n) => steamDlc(2449460 + n, `Baldur's Gate 3 - Digital Deluxe Pack ${n + 1}`, n < 2, n === 0)),
 };

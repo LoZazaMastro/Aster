@@ -16,9 +16,10 @@ use windows::Win32::{
     },
     UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationValuePattern,
-        TreeScope_Descendants, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_GroupControlTypeId,
-        UIA_HasKeyboardFocusPropertyId, UIA_IsReadOnlyAttributeId, UIA_PaneControlTypeId, UIA_TextPatternId,
-        UIA_ValuePatternId, UIA_WindowControlTypeId,
+        TreeScope_Descendants, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+        UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_IsPasswordPropertyId, UIA_IsReadOnlyAttributeId, UIA_ListControlTypeId,
+        UIA_ListItemControlTypeId, UIA_PaneControlTypeId, UIA_TextPatternId, UIA_TreeControlTypeId,
+        UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId,
     },
 };
 use windows_sys::Win32::{
@@ -49,8 +50,7 @@ const UNAVAILABLE: &str = "The selected text field is no longer available";
 pub(crate) struct Origin {
     window: isize,
     pid: u32,
-    configuration: bool,
-    account: bool,
+    scope: Scope,
 }
 
 fn account_panel(window: HWND) -> bool {
@@ -61,28 +61,58 @@ impl Origin {
     pub(crate) fn tracked(window: HWND, scope: Scope) -> Option<Self> {
         // The pad loop has already classified this foreground. Check the
         // launch identity and integrity again on the worker, before UIA/input.
-        let configuration = match scope {
-            Scope::LaunchConfiguration => true,
-            Scope::AccountPanel if account_panel(window) => false,
+        match scope {
+            Scope::LaunchConfiguration | Scope::AppDialog => {}
+            Scope::GameDialog(dialog) if dialog.handle() == window => {}
+            Scope::AccountPanel if account_panel(window) => {}
             Scope::Browser | Scope::Application if crate::launcher::app_navigation_window(window)
-                || crate::login_window::owns(window) => false,
+                || crate::login_window::owns(window) => {}
             _ => return None,
-        };
+        }
         let mut pid = 0;
         if window.is_null() || unsafe { GetWindowThreadProcessId(window, &mut pid) } == 0 || pid == 0 { return None; }
-        Some(Self { window: window as isize, pid, configuration, account: scope == Scope::AccountPanel })
+        Some(Self { window: window as isize, pid, scope })
     }
 
     fn is_current(self) -> bool {
         let window = unsafe { GetForegroundWindow() };
-        if window as isize != self.window || !input_desktop_matches() { return false; }
-        let scope = if self.configuration {
-            if crate::guide::presented() || !crate::launch_curtain::configuration_navigation_window(window)
-                || !permits_game_input(window) { return false; }
-            Scope::LaunchConfiguration
-        } else if self.account { Scope::AccountPanel } else { Scope::Application };
-        Self::tracked(window, scope) == Some(self)
+        if window as isize != self.window || !input_desktop_matches() || !permits_game_input(window) { return false; }
+        let valid = match self.scope {
+            Scope::LaunchConfiguration => !crate::guide::presented()
+                && crate::launch_curtain::configuration_navigation_window(window),
+            Scope::AppDialog => Scope::current_app_dialog(window),
+            Scope::GameDialog(dialog) => !crate::guide::presented() && dialog.is_current(),
+            Scope::Application | Scope::Browser => !Scope::app_dialog(window),
+            _ => true,
+        };
+        valid && Self::tracked(window, self.scope) == Some(self)
     }
+
+    /// The keyboard the player opened by hand: any window the pad is driving, with or without a field Windows
+    /// can describe (a game's console, a launcher's page drawn by itself).
+    fn by_hand(window: HWND, scope: Scope) -> Option<Self> {
+        let mut pid = 0;
+        if !manual_scope(scope) || window.is_null() || unsafe { GetWindowThreadProcessId(window, &mut pid) } == 0
+            || pid == 0 || pid == std::process::id() { return None; }
+        Some(Self { window: window as isize, pid, scope }).filter(|origin| origin.in_front())
+    }
+
+    fn in_front(self) -> bool {
+        let window = unsafe { GetForegroundWindow() };
+        let mut pid = 0;
+        window as isize == self.window && unsafe { GetWindowThreadProcessId(window, &mut pid) } != 0 && pid == self.pid
+            && input_desktop_matches() && permits_game_input(window) && !crate::guide::presented()
+    }
+
+    fn requires_click(self) -> bool {
+        matches!(self.scope, Scope::LaunchConfiguration | Scope::GameDialog(_) | Scope::AppDialog)
+    }
+}
+
+/// Where View or the touchpad opens the keyboard: wherever the pad already works as mouse and keyboard.
+pub(crate) fn manual_scope(scope: Scope) -> bool {
+    matches!(scope, Scope::Browser | Scope::Application | Scope::AppDialog | Scope::LaunchConfiguration
+        | Scope::GameDialog(_) | Scope::SteamPrompt(_) | Scope::Anywhere)
 }
 
 // A launcher may focus a field as it opens, or after a button changes pages.
@@ -97,7 +127,7 @@ pub(crate) struct Click {
 impl Click {
     pub(crate) fn new(origin: Origin) -> Self {
         let mut pos = POINT::default();
-        let point = (origin.configuration && unsafe { GetCursorPos(&mut pos) } != 0).then_some((pos.x, pos.y));
+        let point = (origin.requires_click() && unsafe { GetCursorPos(&mut pos) } != 0).then_some((pos.x, pos.y));
         Self { origin, at: Instant::now(), point }
     }
 
@@ -110,10 +140,38 @@ impl Click {
 }
 
 fn may_open(origin: Origin, changed: bool, click: Option<Click>, field: Option<AutomationRect>) -> bool {
-    if !origin.configuration { return changed || click.is_some(); }
+    if !origin.requires_click() { return changed || click.is_some(); }
     let Some(click) = click.filter(|c| c.origin == origin && c.at.elapsed() < Duration::from_millis(600)) else { return false; };
     let (Some((x, y)), Some(rect)) = (click.point, field) else { return false; };
     x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+}
+
+/// How long after a pad click a name put in editing by that click may still appear.
+const NAMING_WAIT: Duration = Duration::from_secs(3);
+
+/// Andrea, 23 Dec: «se creo una nuova cartella all'interno di un dialog… mi compariva la nuova cartella con il
+/// nome da immettere, la tastiera la dovevo far comparire io». In a dialog the keyboard waits for a click inside
+/// the field, because a dialog may focus a field by itself. A name in editing inside a list or a tree (a new
+/// folder, a rename) is different: it exists only to be typed, and the click that made it was on a button, not
+/// on it. It opens the keyboard when it appears shortly after a pad click in that window.
+fn opens_for_a_name(requires_click: bool, appeared: bool, since_click: Option<Duration>, naming: bool) -> bool {
+    requires_click && appeared && naming && since_click.is_some_and(|time| time <= NAMING_WAIT)
+}
+
+/// An edit box that sits in an item of a list or a tree: the label of that item being written.
+fn naming_field(automation: &IUIAutomation, field: &IUIAutomationElement) -> bool {
+    unsafe {
+        if field.CurrentControlType().ok() != Some(UIA_EditControlTypeId) { return false; }
+        let Ok(walker) = automation.RawViewWalker() else { return false; };
+        let mut current = field.clone();
+        for _ in 0..3 {
+            let Ok(parent) = walker.GetParentElement(&current) else { return false; };
+            if parent.CurrentControlType().is_ok_and(|kind| [UIA_TreeControlTypeId, UIA_TreeItemControlTypeId,
+                UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_DataItemControlTypeId].contains(&kind)) { return true; }
+            current = parent;
+        }
+        false
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -134,12 +192,19 @@ pub(crate) struct KeyboardSession {
 struct ActiveSession {
     origin: Origin,
     info: KeyboardSession,
+    /// Opened by hand: tied to the window in front, never to a field.
+    manual: bool,
+}
+
+impl ActiveSession {
+    fn is_current(&self) -> bool { if self.manual { self.origin.in_front() } else { self.origin.is_current() } }
 }
 
 enum Request {
     Observe(Option<Origin>, Option<Click>),
     Key(u32, Vec<INPUT>, oneshot::Sender<Result<(), &'static str>>),
     Close(u32),
+    TextField(isize, mpsc::Sender<bool>),
 }
 
 static SESSION: Mutex<Option<ActiveSession>> = Mutex::new(None);
@@ -158,6 +223,15 @@ pub(crate) fn start(app: AppHandle) {
     });
 }
 
+/// Whether a field the player can write in has the keyboard focus inside this window, or the window holds a
+/// field for a password (a sign-in whose field has not taken the focus yet). None when it could not be asked
+/// in time. Only that is read: nothing of what a field holds.
+pub(crate) fn text_field_focused(window: isize) -> Option<bool> {
+    let (answer, reply) = mpsc::channel();
+    WORKER.get()?.try_send(Request::TextField(window, answer)).ok()?;
+    reply.recv_timeout(std::time::Duration::from_millis(350)).ok()
+}
+
 pub(crate) fn observe(origin: Option<Origin>, clicked: Option<Click>) {
     if let Some(worker) = WORKER.get() { let _ = worker.try_send(Request::Observe(origin, clicked)); }
 }
@@ -165,12 +239,19 @@ pub(crate) fn observe(origin: Option<Origin>, clicked: Option<Click>) {
 pub(crate) fn present_for(app: &AppHandle, origin: Option<Origin>) -> Option<u32> {
     let mut session = SESSION.lock().unwrap();
     if let Some(active) = session.as_ref() {
-        if origin == Some(active.origin) { return Some(active.info.token); }
+        if if active.manual { active.is_current() } else { origin == Some(active.origin) } { return Some(active.info.token); }
         *session = None;
         drop(session);
         hide(app);
     }
     None
+}
+
+/// View or the touchpad: the keyboard opens over the window in front, or closes if it is already there.
+pub(crate) fn toggle_by_hand(app: &AppHandle, window: HWND, scope: Scope) {
+    if dismiss(app) { return; }
+    let opened = Origin::by_hand(window, scope).is_some_and(|origin| show(app, origin, None, true).is_some());
+    crate::log::info(&format!("keyboard: opened by hand={opened}"));
 }
 
 pub(crate) fn dismiss(app: &AppHandle) -> bool {
@@ -223,10 +304,11 @@ fn focused_edit(automation: &IUIAutomation, origin: Origin) -> Option<IUIAutomat
     if !origin.is_current() { return None; }
     unsafe {
         let focused = automation.GetFocusedElement().ok();
-        let browser = origin.account || crate::login_window::owns(origin.window as HWND) || crate::launcher::browser_navigation_window(origin.window as HWND)
+        let browser = origin.scope == Scope::AccountPanel || crate::login_window::owns(origin.window as HWND) || crate::launcher::browser_navigation_window(origin.window as HWND)
             || focused.as_ref().and_then(|field| field.CurrentFrameworkId().ok()).is_some_and(|name| name == "Chrome");
         if let Some(field) = focused.as_ref().filter(|field| writable_focus(field) == Some(true)) {
-            if !origin.configuration && field.CurrentProcessId().ok()? as u32 == origin.pid { return Some(field.clone()); }
+            if !origin.requires_click() && origin.pid != std::process::id()
+                && field.CurrentProcessId().ok()? as u32 == origin.pid { return Some(field.clone()); }
             let root = automation.ElementFromHandle(AutomationWindow(origin.window as _)).ok()?;
             under_window(automation, &root, field.clone())?;
             return Some(field.clone());
@@ -250,14 +332,18 @@ fn focused_edit(automation: &IUIAutomation, origin: Origin) -> Option<IUIAutomat
 fn work(app: AppHandle, automation: IUIAutomation, pending: mpsc::Receiver<Request>) {
     let mut seen: Option<(Origin, IUIAutomationElement)> = None;
     let mut bound: Option<(u32, Origin, IUIAutomationElement)> = None;
+    let mut pressed: Option<(Origin, Instant)> = None;
     while let Ok(request) = pending.recv() {
         match request {
             Request::Observe(origin, clicked) => {
-                let target = origin.filter(|o| !o.configuration || clicked.is_some() || bound.is_some())
+                if let Some(click) = clicked { pressed = Some((click.origin, click.at)); }
+                let since_click = |origin: Origin| pressed.filter(|(place, _)| *place == origin).map(|(_, at)| at.elapsed());
+                let target = origin.filter(|o| !o.requires_click() || clicked.is_some() || bound.is_some()
+                        || since_click(*o).is_some_and(|time| time <= NAMING_WAIT))
                     .and_then(|origin| focused_edit(&automation, origin).map(|field| (origin, field)));
                 // Andrea, 14 Dec: «se clicco su un campo di testo voglio vedere la tastiera». A click that finds
                 // no field says here what Windows reports under the focus, so the missing case can be read.
-                if clicked.is_some_and(|click| !click.origin.configuration) && target.is_none() {
+                if clicked.is_some_and(|click| !click.origin.requires_click()) && target.is_none() {
                     if let Some(origin) = origin {
                         let found = unsafe { automation.GetFocusedElement() }.ok().map(|field| unsafe {
                             format!("type={} framework={} focus={} writable={:?} process={}",
@@ -270,6 +356,12 @@ fn work(app: AppHandle, automation: IUIAutomation, pending: mpsc::Receiver<Reque
                             origin.pid, origin.is_current(), found.unwrap_or_else(|| "nothing has the focus".into())));
                     }
                 }
+                // Opened by hand: it stays until the player closes it, whatever field gets the focus.
+                if SESSION.lock().unwrap().as_ref().is_some_and(|active| active.manual) {
+                    bound = None;
+                    seen = target;
+                    continue;
+                }
                 if let Some((token, origin, field)) = &bound {
                     let still_focused = target.as_ref().is_some_and(|(candidate, edit)| *candidate == *origin && same_element(&automation, edit, field));
                     let still_open = SESSION.lock().unwrap().as_ref().is_some_and(|active| active.info.token == *token);
@@ -279,21 +371,38 @@ fn work(app: AppHandle, automation: IUIAutomation, pending: mpsc::Receiver<Reque
                 }
                 if let Some((origin, field)) = &target {
                     let changed = !seen.as_ref().is_some_and(|(previous, edit)| *previous == *origin && same_element(&automation, edit, field));
-                    if clicked.is_some() || (changed && !origin.configuration) {
+                    let naming = clicked.is_none() && opens_for_a_name(origin.requires_click(), changed, since_click(*origin),
+                        origin.requires_click() && changed && naming_field(&automation, field));
+                    if clicked.is_some() || (changed && !origin.requires_click()) || naming {
                         let rect = unsafe { field.CurrentBoundingRectangle() }.ok();
-                        if let Some(token) = may_open(*origin, changed, clicked, rect)
-                            .then(|| show(&app, *origin, rect)).flatten() {
+                        if let Some(token) = (naming || may_open(*origin, changed, clicked, rect))
+                            .then(|| show(&app, *origin, rect, false)).flatten() {
                             bound = Some((token, *origin, field.clone()));
+                            if naming { crate::log::info("keyboard: opened for a name put in editing (new folder, rename)"); }
                         }
                     }
                 }
                 seen = target;
             }
+            Request::TextField(window, answer) => {
+                let found = unsafe {
+                    automation.ElementFromHandle(AutomationWindow(window as _)).ok().and_then(|root| {
+                        let condition = automation.CreatePropertyCondition(UIA_HasKeyboardFocusPropertyId, &VARIANT::from(true)).ok()?;
+                        let candidates = root.FindAll(TreeScope_Descendants, &condition).ok()?;
+                        if (0..candidates.Length().ok()?).filter_map(|index| candidates.GetElement(index).ok())
+                            .any(|field| writable_focus(&field) == Some(true)) { return Some(true); }
+                        let secret = automation.CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true)).ok()?;
+                        Some(root.FindFirst(TreeScope_Descendants, &secret).is_ok_and(|field| field.CurrentIsEnabled().is_ok_and(|on| on.as_bool())))
+                    }).unwrap_or(false)
+                };
+                let _ = answer.send(found);
+            }
             Request::Key(token, inputs, response) => {
-                let matched = bound.as_ref().is_some_and(|(current, origin, field)| *current == token
+                let manual = SESSION.lock().unwrap().as_ref().is_some_and(|active| active.info.token == token && active.manual);
+                let matched = manual || bound.as_ref().is_some_and(|(current, origin, field)| *current == token
                     && focused_edit(&automation, *origin).is_some_and(|focused| same_element(&automation, field, &focused)));
                 let session = SESSION.lock().unwrap();
-                let still_current = session.as_ref().is_some_and(|active| active.info.token == token && active.origin.is_current());
+                let still_current = session.as_ref().is_some_and(|active| active.info.token == token && active.is_current());
                 if !matched || !still_current || response.is_closed() {
                     drop(session);
                     if still_current && !matched { dismiss(&app); }
@@ -314,8 +423,8 @@ fn accent(value: &str) -> bool {
     value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn show(app: &AppHandle, origin: Origin, field: Option<AutomationRect>) -> Option<u32> {
-    if !origin.is_current() { return None; }
+fn show(app: &AppHandle, origin: Origin, field: Option<AutomationRect>, manual: bool) -> Option<u32> {
+    if !(if manual { origin.in_front() } else { origin.is_current() }) { return None; }
     let placement = placement(origin, field)?;
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     let state = app.state::<crate::store::AppState>();
@@ -337,7 +446,7 @@ fn show(app: &AppHandle, origin: Origin, field: Option<AutomationRect>) -> Optio
                 .filter(|value| accent(value)).map(str::to_owned),
         }
     };
-    *SESSION.lock().unwrap() = Some(ActiveSession { origin, info: info.clone() });
+    *SESSION.lock().unwrap() = Some(ActiveSession { origin, info: info.clone(), manual });
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let window = handle.get_webview_window(LABEL).or_else(|| {
@@ -353,9 +462,9 @@ fn show(app: &AppHandle, origin: Origin, field: Option<AutomationRect>) -> Optio
             builder.build().ok()
         });
         let Some(window) = window else { dismiss(&handle); return; };
-        let current_token = SESSION.lock().unwrap().as_ref().map(|active| active.info.token);
-        if current_token != Some(token) { return; }
-        if !origin.is_current() || !position(&window, placement) { dismiss(&handle); return; }
+        let active = SESSION.lock().unwrap().clone().filter(|active| active.info.token == token);
+        let Some(active) = active else { return; };
+        if !active.is_current() || !position(&window, placement) { dismiss(&handle); return; }
         let _ = window.emit_to(LABEL, SESSION_EVENT, info);
     });
     Some(token)
@@ -429,7 +538,7 @@ fn packets(action: &str, text: Option<&str>) -> Result<Vec<INPUT>, &'static str>
 #[tauri::command]
 pub(crate) fn external_keyboard_session(webview: WebviewWindow) -> Option<KeyboardSession> {
     if webview.label() != LABEL { return None; }
-    SESSION.lock().unwrap().as_ref().filter(|active| active.origin.is_current()).map(|active| active.info.clone())
+    SESSION.lock().unwrap().as_ref().filter(|active| active.is_current()).map(|active| active.info.clone())
 }
 
 #[tauri::command]
@@ -541,23 +650,42 @@ mod tests {
 
     #[test]
     fn launcher_keyboard_requires_a_fresh_click_within_the_same_edit() {
-        let origin = Origin { window: 10, pid: 22, configuration: true, account: false };
+        let origin = Origin { window: 10, pid: 22, scope: Scope::LaunchConfiguration };
         let field = Some(AutomationRect { left: -500, top: 220, right: -200, bottom: 270 });
         let clicked = Click { origin, at: Instant::now(), point: Some((-350, 240)) };
         assert!(may_open(origin, false, Some(clicked), field));
         assert!(!may_open(origin, true, None, field));
+        for scope in [Scope::AppDialog, Scope::GameDialog(crate::game_dialog::Dialog::test_target())] {
+            let modal = Origin { scope, ..origin };
+            assert!(!may_open(modal, true, None, field));
+            assert!(!may_open(modal, false, Some(clicked), field));
+            assert!(may_open(modal, false, Some(Click { origin: modal, ..clicked }), field));
+        }
         assert!(!may_open(origin, true, Some(clicked), None));
         for point in [None, Some((-510, 250)), Some((-200, 250)), Some((-400, 270)), Some((-400, 219))] {
             assert!(!may_open(origin, true, Some(Click { point, ..clicked }), field));
         }
         let old = Click { at: Instant::now() - Duration::from_secs(2), ..clicked };
         assert!(!may_open(origin, true, Some(old), field));
-        for other in [Origin { account: true, ..origin }, Origin { window: 11, ..origin }, Origin { pid: 23, ..origin }, Origin { configuration: false, ..origin }] {
+        for other in [Origin { scope: Scope::AccountPanel, ..origin }, Origin { window: 11, ..origin }, Origin { pid: 23, ..origin }, Origin { scope: Scope::Application, ..origin }] {
             let mut slot = Some(old);
             assert!(Click::ready(&mut slot, Some(other)).is_none() && slot.is_none());
             assert!(!may_open(origin, true, Some(Click { origin: other, ..clicked }), field));
         }
-        assert!(may_open(Origin { configuration: false, ..origin }, true, None, None));
+        assert!(may_open(Origin { scope: Scope::Application, ..origin }, true, None, None));
+    }
+
+    #[test]
+    fn a_name_put_in_editing_by_a_click_opens_the_keyboard_in_a_dialog() {
+        let soon = Some(Duration::from_millis(400));
+        assert!(opens_for_a_name(true, true, soon, true));
+        // Not a field the dialog focused by itself, not one already seen, not long after the click.
+        assert!(!opens_for_a_name(true, true, None, true));
+        assert!(!opens_for_a_name(true, false, soon, true));
+        assert!(!opens_for_a_name(true, true, Some(Duration::from_secs(4)), true));
+        // An ordinary field still waits for the click inside it; outside dialogs the usual rule applies.
+        assert!(!opens_for_a_name(true, true, soon, false));
+        assert!(!opens_for_a_name(false, true, soon, true));
     }
 
     #[test]
@@ -565,7 +693,7 @@ mod tests {
         for scope in [Scope::OfferSetup, Scope::ManualConfiguration, Scope::AssistedSetup, Scope::SetupPad, Scope::AccountPanel] {
             assert!(Origin::tracked(1usize as HWND, scope).is_none());
         }
-        let origin = Origin { window: 10, pid: 22, configuration: true, account: false };
+        let origin = Origin { window: 10, pid: 22, scope: Scope::LaunchConfiguration };
         let mut slot = Some(Click { origin, at: Instant::now() - Duration::from_millis(120), point: Some((20, 20)) });
         assert!(Click::ready(&mut slot, Some(origin)).is_some());
         assert!(Click::ready(&mut slot, Some(origin)).is_none());

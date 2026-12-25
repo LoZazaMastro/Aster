@@ -11,6 +11,7 @@ import { useGridColumns } from "../hooks";
 import { errorText, language, t } from "../i18n";
 import { useInput } from "../input";
 import { sliderJump } from "../rightStick";
+import { isControlCenterDetached } from "../controlCenterWindow";
 import { saveSettings, toast, useStore, resumeGameWindow } from "../store";
 import type { AudioDeviceKind, AudioEndpoint, AudioEndpoints, Quick } from "../types";
 import { AsterIcon } from "./AsterIcon";
@@ -36,6 +37,7 @@ type Toggle = Base & { kind: "toggle"; checked: boolean; run: () => void };
 type Action = Base & { kind: "action"; run: () => void };
 type Choice = Base & { kind: "choice"; onOpen?: () => void; value: string; options: readonly PreferenceOption[]; select: (id: string) => void };
 type Control = Level | Toggle | Action | Choice;
+type LeaveCenter = (action: () => void, restore?: boolean, showMain?: boolean) => void;
 type Group = "display" | "sound" | "performance" | "amd" | "nvidia" | "lossless";
 export type QuickPage = "speakers" | "system";
 export type QuickDevice = {
@@ -103,7 +105,7 @@ function deviceLevel(channel: Channel, label: string, icon: string, value: numbe
 }
 
 function useOptions({ quick, audio, selectAudio, selectSpatialAudio, setLevel }: QuickDevice, openPage: (page: QuickPage) => void,
-  display: DisplayControls, details = false, host?: RefObject<HTMLElement | null>): Record<Group, Control[]> {
+  display: DisplayControls, details = false, host?: RefObject<HTMLElement | null>, leave?: LeaveCenter): Record<Group, Control[]> {
   const settings = useStore((state) => state.settings);
   const prefs = settings?.aster;
   const savedPins = usePins();
@@ -169,14 +171,34 @@ function useOptions({ quick, audio, selectAudio, selectSpatialAudio, setLevel }:
           const targetActive = !lossless.status.scalingActive;
           const gameId = lossless.session?.running.detected ? lossless.session.game.id : undefined;
           if (targetActive && !gameId) return;
+          const context = {
+            profileName: lossless.selectedProfile,
+            gameTitle: lossless.session?.game.name ?? null,
+            gameDir: lossless.session?.game.installDir ?? null,
+          };
           if (!targetActive) {
-            void triggerLosslessToggle(0, false);
+            void triggerLosslessToggle(0, false, undefined, context);
+            leave?.(() => {}, true);
             return;
           }
-          void (async () => {
-            if (gameId) await resumeGameWindow(gameId);
-            await triggerLosslessToggle(600, true, gameId);
-          })();
+          if (!isControlCenterDetached() && gameId) {
+            const runEnable = () => {
+              void (async () => {
+                await resumeGameWindow(gameId);
+                await triggerLosslessToggle(600, true, gameId, context);
+              })();
+            };
+            if (leave) leave(runEnable, false);
+            else runEnable();
+            return;
+          }
+          if (leave) {
+            leave(() => {
+              void triggerLosslessToggle(500, true, gameId, context);
+            }, true);
+          } else {
+            void triggerLosslessToggle(500, true, gameId, context);
+          }
         },
       },
       ...lossless.quickControls.map((control): Control => control.kind === "toggle"
@@ -412,13 +434,13 @@ export function QuickSettingsPrimer({ open }: { open: boolean }) {
   return reading && !open ? <PrimePins /> : null;
 }
 
-export function QuickSettingsPreview({ active, priority, device, openPage }: {
-  active: boolean; priority: number; device: QuickDevice; openPage: (page: QuickPage | null) => void;
+export function QuickSettingsPreview({ active, leave, priority, device, openPage }: {
+  active: boolean; leave?: LeaveCenter; priority: number; device: QuickDevice; openPage: (page: QuickPage | null) => void;
 }) {
   const saved = usePins();
   const display = useDisplayControls(isTauri && saved.some((id) => displayPins.has(id)));
   const root = useRef<HTMLDivElement>(null);
-  const options = Object.values(useOptions(device, openPage, display, false, root)).flat();
+  const options = Object.values(useOptions(device, openPage, display, false, root, leave)).flat();
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState<string[] | null>(null);
   const [moving, setMoving] = useState<string | null>(null);
@@ -512,8 +534,9 @@ export function QuickSettingsPreview({ active, priority, device, openPage }: {
   </div><DisplayModeConfirmation controls={display} priority={priority + 2} /></>;
 }
 
-export function QuickSettingsWidget({ back, priority, device, initialPage = null }: {
+export function QuickSettingsWidget({ back, leave, priority, device, initialPage = null }: {
   back: () => void;
+  leave?: LeaveCenter;
   priority: number;
   device: QuickDevice;
   initialPage?: QuickPage | null;
@@ -525,7 +548,7 @@ export function QuickSettingsWidget({ back, priority, device, initialPage = null
   const [edit, setEdit] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const display = useDisplayControls(isTauri && !page);
-  const options = useOptions(device, setPage, display, !page, pageFrame);
+  const options = useOptions(device, setPage, display, !page, pageFrame, leave);
   const pins = usePins();
   const visible = visiblePins(pins, Object.values(options).flat()).map(({ id }) => id);
   const board = useRef<HTMLDivElement>(null);

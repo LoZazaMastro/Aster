@@ -151,7 +151,7 @@ export function WidgetPageContent({ id, back, leave, device, quickPage, article,
     case "weather": return <WeatherWidget back={back} priority={CENTER_PRIORITY + 1} />;
     case "news": return <NewsWidget back={back} initialArticle={article} />;
     case "music": return <ControlCenterMusic back={back} leave={leave} active priority={CENTER_PRIORITY + 1} />;
-    case "audio": return <QuickSettingsWidget back={back} device={device} initialPage={quickPage} priority={CENTER_PRIORITY + 1} />;
+    case "audio": return <QuickSettingsWidget back={back} leave={leave} device={device} initialPage={quickPage} priority={CENTER_PRIORITY + 1} />;
     case "apps": return <AppsWidget back={back} leave={leave} />;
     case "lossless": return <LosslessScalingWidget back={back} leave={leave} priority={CENTER_PRIORITY + 1} />;
   }
@@ -185,7 +185,7 @@ export function WidgetPreview({ id, active, inside, onPaged, leave, expand, open
     case "notifications": return <NotificationPreview />;
     case "steamFriends": return <SteamFriendsPreview active={active} leave={leave} expand={expand} />;
     case "discord": return <DiscordPreview active={active} leave={leave} expand={expand} />;
-    case "audio": return <QuickSettingsPreview active={active} device={device} openPage={openQuickPage} priority={CENTER_PRIORITY + 1} />;
+    case "audio": return <QuickSettingsPreview active={active} leave={leave} device={device} openPage={openQuickPage} priority={CENTER_PRIORITY + 1} />;
     case "apps": return <AppsPreview leave={leave} />;
     case "lossless": return <LosslessScalingPreview active={active} leave={leave} expand={expand} />;
   }

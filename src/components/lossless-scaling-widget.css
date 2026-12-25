@@ -87,10 +87,6 @@
   white-space: nowrap;
 }
 
-.cc-ls-preview-missing {
-  grid-template-rows: 1fr auto;
-}
-
 .cc-ls-borderless-note {
   margin: 0;
   color: var(--ink-2);

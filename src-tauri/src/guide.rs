@@ -2954,13 +2954,13 @@ mod native {
 
     pub(super) fn panel_destroyed(app: &AppHandle, hwnd: Option<isize>) {
         thaw_under_panel(std::ptr::null_mut());
-        crate::lossless_scaling::on_panel_closed(false);
         let pending = {
             let mut state = PRESENTATION.lock().unwrap();
             if state.is_some_and(|item| item.detached && (hwnd == Some(item.surface)
                 || unsafe { IsWindow(item.surface as HWND) } == 0)) { state.take() } else { None }
         };
         if let Some(pending) = pending {
+            crate::lossless_scaling::on_panel_closed(false);
             release_opening_frame(pending.id);
             restore_main_visibility(app, pending);
             if pending.phase == Phase::Visible {
@@ -4346,9 +4346,14 @@ mod native {
             if deferred.is_some() { return false; }
             log_panel_open(false, "separate window", hwnd.0, &request);
             let _ = popup.destroy();
+            crate::lossless_scaling::on_panel_closed(false);
             return detached_refused("focus refused by Windows");
         }
-        let Some(mut pending) = take_waiting(id) else { let _ = popup.destroy(); return detached_refused("request ended"); };
+        let Some(mut pending) = take_waiting(id) else {
+            let _ = popup.destroy();
+            crate::lossless_scaling::on_panel_closed(false);
+            return detached_refused("request ended");
+        };
         if pending.previous == previous as isize { apply_steam_origin(app, &mut pending); }
         else { pending.previous = previous as isize; pending.steam_origin = None; }
         if let Some(serial) = progress.filter(|&s| crate::launch_curtain::panel_launch() == Some(s)
@@ -4589,6 +4594,9 @@ mod native {
             abort_wait(app, pending);
             return false;
         }
+        if pending.login.is_none() {
+            crate::lossless_scaling::on_panel_opening();
+        }
         if hosted_target(original) {
             // Tao's set_focus can synthesize Alt after a denied foreground
             // request. That changes GetLastInputInfo and cancels our own UWP
@@ -4609,6 +4617,7 @@ mod native {
             if let Some(login) = pending.login { login.resume(app, foreground, true); }
             crate::window_previews::clear();
             take_waiting(pending.id);
+            crate::lossless_scaling::on_panel_closed(false);
             crate::log::warn("Home presentation could not acquire foreground focus");
             log_panel_open(pending.dashboard, "Aster's window", hwnd.0, &pending);
             return false;
@@ -4840,6 +4849,12 @@ mod native {
         let mut confirmed = None;
         crate::home_timing::mark("close-requested");
         let restored = restore_panel(app, state, restore_foreground, retry, &mut confirmed);
+        if restored || !retry {
+            let returned_to_game = restored
+                && restore_foreground
+                && state.is_some_and(|p| p.phase != Phase::Waiting && p.login.is_none());
+            crate::lossless_scaling::on_panel_closed(returned_to_game);
+        }
         crate::home_timing::mark(if unsafe { GetForegroundWindow() } as isize == state.map_or(0, |p| p.previous)
             { "close-input-returned" } else { "close-done-elsewhere" });
         if let Some(r) = state.filter(|p| restored && restore_foreground && !p.dashboard
@@ -4872,7 +4887,6 @@ mod native {
         confirmed: &mut Option<u32>) -> bool {
         let Some(mut request) = state else {
             thaw_under_panel(std::ptr::null_mut());
-            crate::lossless_scaling::on_panel_closed(false);
             return true;
         };
         if let Some(press) = request.closing_guide.take().filter(|_| restore_foreground) {
@@ -4880,7 +4894,6 @@ mod native {
         }
         // B is up by now (the caller waited for it), so the game gets nothing of the press that closed the panel.
         thaw_under_panel(request.previous as HWND);
-        crate::lossless_scaling::on_panel_closed(restore_foreground);
         if request.phase == Phase::Waiting {
             take_waiting(request.id);
             abort_wait(app, request);

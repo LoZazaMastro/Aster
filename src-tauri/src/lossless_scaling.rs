@@ -53,7 +53,26 @@ static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static SCALING_BEFORE_PANEL: AtomicBool = AtomicBool::new(false);
 static RESUME_SCALING_ON_CLOSE: AtomicBool = AtomicBool::new(false);
 static EXCLUSIVE_BEFORE_PANEL: AtomicBool = AtomicBool::new(false);
+static DLL_KNOWN_INSTALLED: AtomicBool = AtomicBool::new(false);
 static USER_STOP_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn last_active_profile_cell() -> &'static Mutex<Option<String>> {
+    static CELL: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(None))
+}
+
+fn remember_active_profile(title: &str) {
+    if let Ok(mut guard) = last_active_profile_cell().lock() {
+        *guard = Some(title.to_owned());
+    }
+}
+
+fn remembered_active_profile() -> Option<String> {
+    last_active_profile_cell()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
 
 fn last_debug_event_cell() -> &'static Mutex<String> {
     static CELL: OnceLock<Mutex<String>> = OnceLock::new();
@@ -76,11 +95,23 @@ fn read_debug_event() -> String {
 }
 
 pub(crate) fn start_debug_hud() {
+    let installed = resolve_dll().is_some();
+    if !installed {
+        return;
+    }
     let env_on = std::env::var_os("ASTER_LOSSLESS_DEBUG_HUD").is_some_and(|v| v == "1");
-    let saved_on = load_stored_config().debug_hud;
+    let saved_on = load_stored_config_for(true).debug_hud;
     if env_on || saved_on {
         platform::set_debug_hud_visible(true);
     }
+}
+
+/// Called on Aster exit so the isolated `--lossless-host` subprocess is stopped cleanly.
+pub(crate) fn shutdown() {
+    USER_STOP_GEN.fetch_add(1, Ordering::AcqRel);
+    SCALING_BEFORE_PANEL.store(false, Ordering::Release);
+    RESUME_SCALING_ON_CLOSE.store(false, Ordering::Release);
+    platform::host_stop();
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -132,7 +163,7 @@ impl Default for ProfileSummary {
             auto_scale: false,
             auto_scale_delay: 0,
             sync_mode: "DEFAULT".to_owned(),
-            capture_api: "WGC".to_owned(),
+            capture_api: platform::default_capture_api().to_owned(),
         }
     }
 }
@@ -140,10 +171,11 @@ impl Default for ProfileSummary {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Status {
+    pub supported: bool,
+    pub win11: bool,
     pub installed: bool,
     pub running: bool,
     pub scaling_active: bool,
-    pub elevated_mismatch: bool,
     pub exclusive_fullscreen: bool,
     pub debug_hud: bool,
     pub capture_size: Option<String>,
@@ -208,8 +240,9 @@ fn normalize_sync_mode(raw: &str) -> String {
     }
 }
 
-fn parse_profile_xml(node: roxmltree::Node<'_, '_>) -> ProfileSummary {
+fn parse_profile_xml_with(node: roxmltree::Node<'_, '_>, prefer_wgc: bool) -> ProfileSummary {
     let mut profile = ProfileSummary::default();
+    profile.capture_api = if prefer_wgc { "WGC" } else { "DXGI" }.to_owned();
     if let Some(title) = child_text(node, "Title").filter(|v| !v.is_empty()) {
         profile.title = title;
     }
@@ -260,8 +293,9 @@ fn parse_profile_xml(node: roxmltree::Node<'_, '_>) -> ProfileSummary {
     }
     if let Some(v) = child_text(node, "CaptureApi").filter(|v| !v.is_empty()) {
         // Legacy Lossless Scaling Settings.xml defaults to DXGI, which renders black on
-        // Windows 11 24H2+ and multi-GPU / virtual-display setups; start on WGC instead.
-        profile.capture_api = if v.eq_ignore_ascii_case("DXGI") {
+        // Windows 11 24H2+ and multi-GPU / virtual-display setups; upgrade to WGC on
+        // Windows 11, while preserving DXGI on Windows 10 (where WGC draws a yellow border).
+        profile.capture_api = if prefer_wgc && v.eq_ignore_ascii_case("DXGI") {
             "WGC".to_owned()
         } else {
             v
@@ -270,7 +304,7 @@ fn parse_profile_xml(node: roxmltree::Node<'_, '_>) -> ProfileSummary {
     profile
 }
 
-fn parse_profiles_from_xml(source: &str) -> Vec<ProfileSummary> {
+fn parse_profiles_from_xml_with(source: &str, prefer_wgc: bool) -> Vec<ProfileSummary> {
     let Ok(doc) = roxmltree::Document::parse(source) else {
         return Vec::new();
     };
@@ -280,8 +314,12 @@ fn parse_profiles_from_xml(source: &str) -> Vec<ProfileSummary> {
         .into_iter()
         .flat_map(|gp| gp.children())
         .filter(|n| n.is_element() && n.tag_name().name().eq_ignore_ascii_case("Profile"))
-        .map(parse_profile_xml)
+        .map(|node| parse_profile_xml_with(node, prefer_wgc))
         .collect()
+}
+
+fn parse_profiles_from_xml(source: &str) -> Vec<ProfileSummary> {
+    parse_profiles_from_xml_with(source, platform::is_windows_11())
 }
 
 fn aster_config_path() -> PathBuf {
@@ -292,7 +330,7 @@ fn imported_dll_path() -> PathBuf {
     crate::paths::get().tools().join("lossless").join("Lossless.dll")
 }
 
-fn load_stored_config() -> StoredConfig {
+fn load_stored_config_for(allow_legacy_import: bool) -> StoredConfig {
     let json_path = aster_config_path();
     if let Ok(raw) = fs::read_to_string(&json_path) {
         if let Ok(mut stored) = serde_json::from_str::<StoredConfig>(&raw) {
@@ -303,14 +341,17 @@ fn load_stored_config() -> StoredConfig {
             return stored;
         }
     }
-    // Seed initial profiles from existing Lossless Scaling Settings.xml if present.
-    if let Some(xml_path) = platform::find_legacy_xml_path() {
-        if let Ok(source) = fs::read_to_string(xml_path) {
-            let profiles = parse_profiles_from_xml(&source);
-            if !profiles.is_empty() {
-                let stored = StoredConfig { profiles, debug_hud: false };
-                let _ = save_stored_config(&stored);
-                return stored;
+    // Seed initial profiles from existing Lossless Scaling Settings.xml only when installed,
+    // so uninstalled machines never get a stray lossless-scaling.json written on startup.
+    if allow_legacy_import {
+        if let Some(xml_path) = platform::find_legacy_xml_path() {
+            if let Ok(source) = fs::read_to_string(xml_path) {
+                let profiles = parse_profiles_from_xml(&source);
+                if !profiles.is_empty() {
+                    let stored = StoredConfig { profiles, debug_hud: false };
+                    let _ = save_stored_config(&stored);
+                    return stored;
+                }
             }
         }
     }
@@ -318,6 +359,10 @@ fn load_stored_config() -> StoredConfig {
         profiles: vec![ProfileSummary::default()],
         debug_hud: false,
     }
+}
+
+fn load_stored_config() -> StoredConfig {
+    load_stored_config_for(true)
 }
 
 fn save_stored_config(stored: &StoredConfig) -> Result<(), String> {
@@ -565,7 +610,7 @@ fn validate_lossless_dll(path: &Path) -> Result<(), String> {
     let mut found_apply = false;
     let mut found_activate = false;
 
-    for i in 0..num_names.min(256) {
+    for i in 0..num_names.min(65_536) {
         let ptr_off = names_off + i * 4;
         if ptr_off + 4 > bytes.len() {
             break;
@@ -581,13 +626,12 @@ fn validate_lossless_dll(path: &Path) -> Result<(), String> {
             "Activate" => found_activate = true,
             _ => {}
         }
+        if found_init && found_uninit && found_apply && found_activate {
+            return Ok(());
+        }
     }
 
-    if found_init && found_uninit && found_apply && found_activate {
-        Ok(())
-    } else {
-        Err(INVALID_DLL.to_owned())
-    }
+    Err(INVALID_DLL.to_owned())
 }
 
 #[derive(Clone, Debug)]
@@ -599,19 +643,25 @@ struct ResolvedDll {
 
 fn resolve_dll() -> Option<ResolvedDll> {
     let imported = imported_dll_path();
-    if imported.is_file() {
-        return Some(ResolvedDll {
+    let resolved = if imported.is_file() {
+        Some(ResolvedDll {
             version: platform::read_file_version(&imported),
             path: imported,
             source: "imported",
-        });
-    }
-    platform::find_installed_dll()
+        })
+    } else {
+        platform::find_installed_dll()
+    };
+    DLL_KNOWN_INSTALLED.store(resolved.is_some(), Ordering::Release);
+    resolved
 }
 
 /// Snapshots scaling & fullscreen state right BEFORE Aster's Control Center takes focus
 /// from the running game (Lossless.dll pauses/stops scaling on focus loss).
 pub(crate) fn on_panel_opening() {
+    if !platform::is_host_running() && !DLL_KNOWN_INSTALLED.load(Ordering::Acquire) {
+        return;
+    }
     let runtime = platform::inspect_runtime();
     let fse = platform::is_exclusive_fullscreen();
     PANEL_OPEN.store(true, Ordering::Release);
@@ -653,7 +703,14 @@ pub(crate) fn on_panel_closed(restored_game: bool) {
             return;
         };
         let profiles = load_profiles();
-        let profile = profiles.first().cloned().unwrap_or_default();
+        let wanted = remembered_active_profile()
+            .unwrap_or_else(|| choose_active_profile(&profiles, None, None));
+        let profile = profiles
+            .iter()
+            .find(|p| p.title.eq_ignore_ascii_case(&wanted))
+            .or_else(|| profiles.first())
+            .cloned()
+            .unwrap_or_default();
         if platform::host_activate(&dll.path, &profile, hwnd).is_ok() {
             record_debug_event("Scaling restored on game");
         }
@@ -675,15 +732,19 @@ fn read_status_sync(
     active_game_title: Option<&str>,
     active_game_dir: Option<&str>,
 ) -> Status {
+    let supported = cfg!(windows);
+    let win11 = platform::is_windows_11();
     let dll = resolve_dll();
-    let stored = load_stored_config();
+    let stored = load_stored_config_for(dll.is_some());
     let profiles = stored.profiles;
-    let debug_hud = platform::is_debug_hud_visible() || stored.debug_hud;
+    let debug_hud = dll.is_some() && (platform::is_debug_hud_visible() || stored.debug_hud);
     let active_profile = choose_active_profile(&profiles, active_game_title, active_game_dir);
     let Some(dll) = dll else {
         return Status {
+            supported,
+            win11,
             installed: false,
-            debug_hud,
+            debug_hud: false,
             active_profile,
             profiles,
             last_event: read_debug_event(),
@@ -703,10 +764,11 @@ fn read_status_sync(
     };
 
     Status {
+        supported,
+        win11,
         installed: true,
         running: runtime.running,
         scaling_active: effective_scaling,
-        elevated_mismatch: false,
         exclusive_fullscreen,
         debug_hud,
         capture_size: runtime.capture_size,
@@ -788,6 +850,16 @@ pub(crate) async fn lossless_scaling_remove_dll() -> Result<Status, String> {
         if dest.is_file() {
             fs::remove_file(&dest).map_err(|_| WRITE_FAILED.to_owned())?;
         }
+        if resolve_dll().is_none() {
+            platform::set_debug_hud_visible(false);
+            if aster_config_path().is_file() {
+                let mut stored = load_stored_config_for(false);
+                if stored.debug_hud {
+                    stored.debug_hud = false;
+                    let _ = save_stored_config(&stored);
+                }
+            }
+        }
         record_debug_event("Imported Lossless.dll removed");
         Ok(read_status_sync(None, None))
     })
@@ -819,7 +891,12 @@ pub(crate) async fn lossless_scaling_set(
         let note = apply_field_to_profile(target, &field, &value).map_err(str::to_owned)?;
         let updated_profile = target.clone();
         save_profiles(&profiles)?;
-        platform::host_apply_if_running(&updated_profile);
+        let should_apply_live = remembered_active_profile()
+            .as_deref()
+            .is_none_or(|active| active.eq_ignore_ascii_case(&updated_profile.title));
+        if should_apply_live {
+            platform::host_apply_if_running(&updated_profile);
+        }
         record_debug_event(format!("Saved: {note}"));
         Ok(read_status_sync(Some(&updated_profile.title), None))
     })
@@ -828,37 +905,12 @@ pub(crate) async fn lossless_scaling_set(
 }
 
 #[tauri::command]
-pub(crate) async fn lossless_scaling_launch() -> Result<Status, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let dll = resolve_dll().ok_or_else(|| UNAVAILABLE.to_owned())?;
-        let profiles = load_profiles();
-        let profile = profiles.first().cloned().unwrap_or_default();
-        platform::host_ensure_started(&dll.path, &profile)?;
-        record_debug_event("Lossless.dll host ready");
-        Ok(read_status_sync(None, None))
-    })
-    .await
-    .map_err(|_| LAUNCH_FAILED.to_owned())?
-}
-
-#[tauri::command]
-pub(crate) async fn lossless_scaling_close() -> Result<Status, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        USER_STOP_GEN.fetch_add(1, Ordering::AcqRel);
-        SCALING_BEFORE_PANEL.store(false, Ordering::Release);
-        RESUME_SCALING_ON_CLOSE.store(false, Ordering::Release);
-        platform::host_stop();
-        record_debug_event("Scaling disabled");
-        Ok(read_status_sync(None, None))
-    })
-    .await
-    .map_err(|_| UNAVAILABLE.to_owned())?
-}
-
-#[tauri::command]
 pub(crate) async fn lossless_scaling_toggle(
     delay_ms: Option<u64>,
     desired: Option<bool>,
+    profile_name: Option<String>,
+    active_game_title: Option<String>,
+    active_game_dir: Option<String>,
 ) -> Result<Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dll = resolve_dll().ok_or_else(|| UNAVAILABLE.to_owned())?;
@@ -876,7 +928,10 @@ pub(crate) async fn lossless_scaling_toggle(
             USER_STOP_GEN.fetch_add(1, Ordering::AcqRel);
             platform::host_stop();
             record_debug_event("Scaling disabled");
-            return Ok(read_status_sync(None, None));
+            return Ok(read_status_sync(
+                active_game_title.as_deref(),
+                active_game_dir.as_deref(),
+            ));
         }
 
         let wait_ms = delay_ms.unwrap_or(300).min(2000);
@@ -893,17 +948,39 @@ pub(crate) async fn lossless_scaling_toggle(
         let fg_name = platform::foreground_exe_name();
         let exclusive_fs = platform::is_exclusive_fullscreen();
         let profiles = load_profiles();
-        let active_name = choose_active_profile(&profiles, None, None);
+        let chosen_name = profile_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .and_then(|wanted| {
+                profiles
+                    .iter()
+                    .find(|p| p.title.eq_ignore_ascii_case(wanted))
+                    .map(|p| p.title.clone())
+            })
+            .unwrap_or_else(|| {
+                choose_active_profile(
+                    &profiles,
+                    active_game_title.as_deref(),
+                    active_game_dir.as_deref(),
+                )
+            });
         let profile = profiles
             .iter()
-            .find(|p| p.title.eq_ignore_ascii_case(&active_name))
+            .find(|p| p.title.eq_ignore_ascii_case(&chosen_name))
             .or_else(|| profiles.first())
             .cloned()
             .unwrap_or_default();
+        remember_active_profile(&profile.title);
 
         record_debug_event(format!(
-            "activating Lossless.dll on {fg_name}{}...",
-            if exclusive_fs { " [FSE!]" } else { "" }
+            "activating Lossless.dll ({}) on {fg_name} [{}]...",
+            dll.version.as_deref().unwrap_or("unknown"),
+            if exclusive_fs {
+                format!("{}, FSE!", profile.title)
+            } else {
+                profile.title.clone()
+            }
         ));
 
         match platform::host_activate(&dll.path, &profile, hwnd) {
@@ -927,7 +1004,10 @@ pub(crate) async fn lossless_scaling_toggle(
                 return Err(err);
             }
         }
-        Ok(read_status_sync(None, None))
+        Ok(read_status_sync(
+            active_game_title.as_deref(),
+            active_game_dir.as_deref(),
+        ))
     })
     .await
     .map_err(|_| TOGGLE_FAILED.to_owned())?
@@ -957,6 +1037,10 @@ struct ActivateOutcome {
 mod platform {
     use super::*;
 
+    pub(super) fn is_windows_11() -> bool { false }
+    pub(super) fn default_capture_api() -> &'static str { "DXGI" }
+    pub(super) fn is_host_running() -> bool { false }
+
     pub(super) fn find_installed_dll() -> Option<ResolvedDll> {
         std::env::var_os("ASTER_LOSSLESS_SCALING_DLL")
             .map(PathBuf::from)
@@ -973,7 +1057,6 @@ mod platform {
     pub(super) fn is_exclusive_fullscreen() -> bool { false }
     pub(super) fn foreground_game_hwnd() -> Option<isize> { None }
     pub(super) fn foreground_exe_name() -> String { "n/a".to_owned() }
-    pub(super) fn host_ensure_started(_: &Path, _: &ProfileSummary) -> Result<(), String> { Err(LAUNCH_FAILED.to_owned()) }
     pub(super) fn host_apply_if_running(_: &ProfileSummary) {}
     pub(super) fn host_activate(_: &Path, _: &ProfileSummary, _: isize) -> Result<ActivateOutcome, String> { Err(TOGGLE_FAILED.to_owned()) }
     pub(super) fn host_stop() {}
@@ -984,16 +1067,25 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::*;
+    use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
-    use std::mem::zeroed;
+    use std::mem::{size_of, size_of_val, zeroed};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle as StdOwnedHandle};
     use std::os::windows::process::CommandExt;
     use std::process::{Child, ChildStdin, Command, Stdio};
     use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU32};
+    use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU32, AtomicU64};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW, SetDllDirectoryW};
+    use std::time::{Duration, Instant, SystemTime};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetModuleHandleW, GetProcAddress, LoadLibraryW, SetDllDirectoryW,
+    };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
@@ -1001,12 +1093,78 @@ mod platform {
         GetForegroundWindow, GetWindowThreadProcessId,
     };
 
+    pub(super) fn is_windows_11() -> bool {
+        static IS_WIN11: OnceLock<bool> = OnceLock::new();
+        *IS_WIN11.get_or_init(|| {
+            #[repr(C)]
+            struct OsVersionInfoW {
+                dw_os_version_info_size: u32,
+                dw_major_version: u32,
+                dw_minor_version: u32,
+                dw_build_number: u32,
+                dw_platform_id: u32,
+                sz_csd_version: [u16; 128],
+            }
+            type RtlGetVersionFn = unsafe extern "system" fn(*mut OsVersionInfoW) -> i32;
+            unsafe {
+                let ntdll = GetModuleHandleW(windows_sys::w!("ntdll.dll"));
+                if ntdll.is_null() {
+                    return false;
+                }
+                let Some(proc) = GetProcAddress(ntdll, b"RtlGetVersion\0".as_ptr()) else {
+                    return false;
+                };
+                let rtl_get_version: RtlGetVersionFn = std::mem::transmute(proc);
+                let mut info: OsVersionInfoW = zeroed();
+                info.dw_os_version_info_size = size_of::<OsVersionInfoW>() as u32;
+                if rtl_get_version(&mut info) != 0 {
+                    return false;
+                }
+                info.dw_major_version > 10
+                    || (info.dw_major_version == 10 && info.dw_build_number >= 22000)
+            }
+        })
+    }
+
+    pub(super) fn default_capture_api() -> &'static str {
+        if is_windows_11() { "WGC" } else { "DXGI" }
+    }
+
+    pub(super) fn is_host_running() -> bool {
+        HOST_RUNNING.load(Ordering::Acquire)
+    }
+
     struct OwnedHandle(HANDLE);
     impl Drop for OwnedHandle {
         fn drop(&mut self) {
             if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
                 unsafe { CloseHandle(self.0) };
             }
+        }
+    }
+
+    fn create_kill_on_close_job(child: &Child) -> Option<StdOwnedHandle> {
+        unsafe {
+            let raw = CreateJobObjectW(null(), null());
+            if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+                return None;
+            }
+            let job = StdOwnedHandle::from_raw_handle(raw);
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size_of_val(&limits) as u32,
+            ) == 0
+            {
+                return None;
+            }
+            if AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) == 0 {
+                return None;
+            }
+            Some(job)
         }
     }
 
@@ -1029,6 +1187,8 @@ mod platform {
             ok: bool,
             #[serde(default)]
             win11: bool,
+            #[serde(default)]
+            error: Option<String>,
         },
         Status {
             status: i32,
@@ -1052,9 +1212,11 @@ mod platform {
         child: Child,
         stdin: ChildStdin,
         dll_path: PathBuf,
+        _job: Option<StdOwnedHandle>,
     }
 
     static HOST: OnceLock<Mutex<Option<HostHandle>>> = OnceLock::new();
+    static HOST_GEN: AtomicU64 = AtomicU64::new(0);
     static HOST_STATUS: AtomicI32 = AtomicI32::new(0); // 0=Disabled, 1=TempDisabled, 2=Enabled, 3=Countdown
     static HOST_ERROR: AtomicI32 = AtomicI32::new(0);
     static HOST_IN_W: AtomicI32 = AtomicI32::new(0);
@@ -1111,29 +1273,50 @@ mod platform {
     }
 
     /// Reads the UTF-16LE `FileVersion` string embedded in a PE resource section without Win32 version.dll.
+    /// Cached by `(path, modified, len)` so periodic polls and HUD repaints never re-read the whole DLL.
     pub(super) fn read_file_version(path: &Path) -> Option<String> {
-        let bytes = fs::read(path).ok()?;
-        let needle: Vec<u8> = "FileVersion\0"
-            .encode_utf16()
-            .flat_map(|u| u.to_le_bytes())
-            .collect();
-        let pos = bytes.windows(needle.len()).position(|w| w == needle.as_slice())?;
-        let mut cursor = pos + needle.len();
-        // Skip optional 2-byte alignment padding
-        while cursor + 2 <= bytes.len() && bytes[cursor] == 0 && bytes[cursor + 1] == 0 {
-            cursor += 2;
-        }
-        let mut units = Vec::new();
-        while cursor + 2 <= bytes.len() && units.len() < 32 {
-            let u = u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]);
-            if u == 0 {
-                break;
+        type VersionCache = HashMap<PathBuf, (Option<SystemTime>, u64, Option<String>)>;
+        static CACHE: OnceLock<Mutex<VersionCache>> = OnceLock::new();
+        let meta = fs::metadata(path).ok()?;
+        let mtime = meta.modified().ok();
+        let len = meta.len();
+        let key = path.to_path_buf();
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_mtime, cached_len, cached_ver)) = guard.get(&key) {
+                if *cached_mtime == mtime && *cached_len == len {
+                    return cached_ver.clone();
+                }
             }
-            units.push(u);
-            cursor += 2;
         }
-        let ver = String::from_utf16_lossy(&units).trim().to_owned();
-        (!ver.is_empty()).then_some(ver)
+        let parsed = (|| -> Option<String> {
+            let bytes = fs::read(path).ok()?;
+            let needle: Vec<u8> = "FileVersion\0"
+                .encode_utf16()
+                .flat_map(|u| u.to_le_bytes())
+                .collect();
+            let pos = bytes.windows(needle.len()).position(|w| w == needle.as_slice())?;
+            let mut cursor = pos + needle.len();
+            // Skip optional 2-byte alignment padding
+            while cursor + 2 <= bytes.len() && bytes[cursor] == 0 && bytes[cursor + 1] == 0 {
+                cursor += 2;
+            }
+            let mut units = Vec::new();
+            while cursor + 2 <= bytes.len() && units.len() < 32 {
+                let u = u16::from_le_bytes([bytes[cursor], bytes[cursor + 1]]);
+                if u == 0 {
+                    break;
+                }
+                units.push(u);
+                cursor += 2;
+            }
+            let ver = String::from_utf16_lossy(&units).trim().to_owned();
+            (!ver.is_empty()).then_some(ver)
+        })();
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(key, (mtime, len, parsed.clone()));
+        }
+        parsed
     }
 
     pub(super) fn inspect_runtime() -> RuntimeState {
@@ -1239,7 +1422,11 @@ mod platform {
         Ok(())
     }
 
-    pub(super) fn host_ensure_started(dll_path: &Path, profile: &ProfileSummary) -> Result<(), String> {
+    fn host_ensure_started(
+        dll_path: &Path,
+        profile: &ProfileSummary,
+        target_hwnd: Option<isize>,
+    ) -> Result<(), String> {
         let mut guard = host_slot().lock().map_err(|_| LAUNCH_FAILED.to_owned())?;
         let need_spawn = match guard.as_mut() {
             Some(existing) => {
@@ -1247,7 +1434,7 @@ mod platform {
             }
             None => true,
         };
-        let hdr_support = crate::display_modes::primary_hdr_enabled();
+        let hdr_support = crate::display_modes::hdr_enabled_for_hwnd(target_hwnd);
         if !need_spawn {
             if let Some(existing) = guard.as_mut() {
                 let _ = send_command_locked(
@@ -1260,6 +1447,7 @@ mod platform {
             }
             return Ok(());
         }
+        let gen = HOST_GEN.fetch_add(1, Ordering::AcqRel) + 1;
         if let Some(mut old) = guard.take() {
             let _ = send_command_locked(&mut old, &HostCommand::Stop);
             let _ = old.child.kill();
@@ -1291,6 +1479,7 @@ mod platform {
             cmd.current_dir(parent);
         }
         let mut child = cmd.spawn().map_err(|_| LAUNCH_FAILED.to_owned())?;
+        let job = create_kill_on_close_job(&child);
         HOST_PID.store(child.id(), Ordering::Release);
 
         let stdin = child.stdin.take().ok_or_else(|| LAUNCH_FAILED.to_owned())?;
@@ -1302,11 +1491,18 @@ mod platform {
             .spawn(move || {
                 let reader = BufReader::new(stdout);
                 for line in reader.lines().map_while(Result::ok) {
+                    if HOST_GEN.load(Ordering::Acquire) != gen {
+                        return;
+                    }
                     if let Ok(ev) = serde_json::from_str::<HostEvent>(&line) {
                         match ev {
-                            HostEvent::Ready { ok, win11 } => {
+                            HostEvent::Ready { ok, win11, error } => {
                                 HOST_READY.store(ok, Ordering::Release);
-                                crate::log::info(&format!("lossless: host ready ok={ok} win11={win11}"));
+                                if let Some(err) = error {
+                                    record_debug_event(format!("host init failed: {err}"));
+                                } else {
+                                    crate::log::info(&format!("lossless: host ready ok={ok} win11={win11}"));
+                                }
                             }
                             HostEvent::Status {
                                 status,
@@ -1345,16 +1541,18 @@ mod platform {
                         }
                     }
                 }
-                HOST_RUNNING.store(false, Ordering::Release);
-                HOST_STATUS.store(0, Ordering::Release);
-                HOST_IN_W.store(0, Ordering::Release);
-                HOST_IN_H.store(0, Ordering::Release);
-                HOST_OUT_W.store(0, Ordering::Release);
-                HOST_OUT_H.store(0, Ordering::Release);
-                HOST_TARGET_HWND.store(0, Ordering::Release);
-                HOST_PID.store(0, Ordering::Release);
-                POST_FPS.store(0, Ordering::Release);
-                HOST_READY.store(false, Ordering::Release);
+                if HOST_GEN.load(Ordering::Acquire) == gen {
+                    HOST_RUNNING.store(false, Ordering::Release);
+                    HOST_STATUS.store(0, Ordering::Release);
+                    HOST_IN_W.store(0, Ordering::Release);
+                    HOST_IN_H.store(0, Ordering::Release);
+                    HOST_OUT_W.store(0, Ordering::Release);
+                    HOST_OUT_H.store(0, Ordering::Release);
+                    HOST_TARGET_HWND.store(0, Ordering::Release);
+                    HOST_PID.store(0, Ordering::Release);
+                    POST_FPS.store(0, Ordering::Release);
+                    HOST_READY.store(false, Ordering::Release);
+                }
             })
             .ok();
 
@@ -1362,6 +1560,7 @@ mod platform {
             child,
             stdin,
             dll_path: dll_path.to_path_buf(),
+            _job: job,
         };
 
         let deadline = Instant::now() + Duration::from_millis(2500);
@@ -1393,7 +1592,8 @@ mod platform {
     }
 
     pub(super) fn host_apply_if_running(profile: &ProfileSummary) {
-        let hdr_support = crate::display_modes::primary_hdr_enabled();
+        let target = HOST_TARGET_HWND.load(Ordering::Acquire);
+        let hdr_support = crate::display_modes::hdr_enabled_for_hwnd((target != 0).then_some(target));
         if let Ok(mut guard) = host_slot().lock() {
             if let Some(handle) = guard.as_mut() {
                 if handle.child.try_wait().ok().flatten().is_none() {
@@ -1414,9 +1614,9 @@ mod platform {
         profile: &ProfileSummary,
         hwnd: isize,
     ) -> Result<ActivateOutcome, String> {
-        host_ensure_started(dll_path, profile)?;
+        host_ensure_started(dll_path, profile, Some(hwnd))?;
         HOST_ERROR.store(0, Ordering::Release);
-        let hdr_support = crate::display_modes::primary_hdr_enabled();
+        let hdr_support = crate::display_modes::hdr_enabled_for_hwnd(Some(hwnd));
         {
             let mut guard = host_slot().lock().map_err(|_| TOGGLE_FAILED.to_owned())?;
             let handle = guard.as_mut().ok_or_else(|| TOGGLE_FAILED.to_owned())?;
@@ -1448,6 +1648,7 @@ mod platform {
     }
 
     pub(super) fn host_stop() {
+        HOST_GEN.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut guard) = host_slot().lock() {
             if let Some(mut handle) = guard.take() {
                 let _ = send_command_locked(&mut handle, &HostCommand::Stop);
@@ -1464,6 +1665,10 @@ mod platform {
         }
         HOST_RUNNING.store(false, Ordering::Release);
         HOST_STATUS.store(0, Ordering::Release);
+        HOST_IN_W.store(0, Ordering::Release);
+        HOST_IN_H.store(0, Ordering::Release);
+        HOST_OUT_W.store(0, Ordering::Release);
+        HOST_OUT_H.store(0, Ordering::Release);
         HOST_TARGET_HWND.store(0, Ordering::Release);
         HOST_PID.store(0, Ordering::Release);
         POST_FPS.store(0, Ordering::Release);
@@ -1472,7 +1677,7 @@ mod platform {
 
     // ---- Isolated child process: `aster.exe --lossless-host <path-to-Lossless.dll>` ----
 
-    type StatusListenerFn = unsafe extern "C" fn(i32, isize, i32, i32, i32, i32, bool, f32, i32);
+    type StatusListenerFn = unsafe extern "C" fn(i32, isize, i32, i32, i32, i32, u8, f32, i32);
     type InitFn = unsafe extern "C" fn(StatusListenerFn) -> bool;
     type UnInitFn = unsafe extern "C" fn();
     type ActivateFn = unsafe extern "C" fn(isize) -> bool;
@@ -1502,7 +1707,7 @@ mod platform {
         in_h: i32,
         out_w: i32,
         out_h: i32,
-        _resized: bool,
+        _resized: u8,
         scale_factor: f32,
         error_code: i32,
     ) {
@@ -1609,10 +1814,6 @@ mod platform {
     pub(super) fn run_host_entrypoint() {
         use std::collections::VecDeque;
         use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows_sys::Win32::UI::HiDpi::{
-            SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-        };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
             PostMessageW, PostQuitMessage, RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG,
@@ -1620,14 +1821,14 @@ mod platform {
         };
 
         let Some(dll_arg) = std::env::args_os().nth(2) else {
-            emit_host_event(&HostEvent::Ready { ok: false, win11: false });
+            emit_host_event(&HostEvent::Ready {
+                ok: false,
+                win11: false,
+                error: Some("Missing Lossless.dll path argument".to_owned()),
+            });
             return;
         };
         let dll_path = PathBuf::from(dll_arg);
-
-        unsafe {
-            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        }
 
         if let Some(parent) = dll_path.parent() {
             let _ = std::env::set_current_dir(parent);
@@ -1642,7 +1843,12 @@ mod platform {
         path_w.push(0);
         let module = unsafe { LoadLibraryW(path_w.as_ptr()) };
         if module.is_null() {
-            emit_host_event(&HostEvent::Ready { ok: false, win11: false });
+            let err = unsafe { GetLastError() };
+            emit_host_event(&HostEvent::Ready {
+                ok: false,
+                win11: false,
+                error: Some(format!("LoadLibraryW failed (Win32 error {err})")),
+            });
             return;
         }
 
@@ -1653,7 +1859,11 @@ mod platform {
         let winbuild_ptr = unsafe { GetProcAddress(module, b"IsWindowsBuildAtLeast\0".as_ptr()) };
 
         let (Some(init_f), Some(uninit_f), Some(activate_f), Some(apply_f)) = (init_ptr, uninit_ptr, activate_ptr, apply_ptr) else {
-            emit_host_event(&HostEvent::Ready { ok: false, win11: false });
+            emit_host_event(&HostEvent::Ready {
+                ok: false,
+                win11: false,
+                error: Some("Missing required Lossless.dll exports".to_owned()),
+            });
             return;
         };
 
@@ -1670,7 +1880,11 @@ mod platform {
         // apartment. Pumping Win32 messages on this thread keeps Lossless.dll's foreground/exit
         // hooks alive, while posting commands to a message-only HWND prevents lost messages.
         let ok = unsafe { init(host_status_callback) };
-        emit_host_event(&HostEvent::Ready { ok, win11 });
+        emit_host_event(&HostEvent::Ready {
+            ok,
+            win11,
+            error: (!ok).then(|| "Lossless.dll Init() returned false".to_owned()),
+        });
         if !ok {
             return;
         }
@@ -1947,6 +2161,8 @@ mod platform {
 
                 let mut orig_counter: Option<WgcCounter> = None;
                 let mut post_counter: Option<WgcCounter> = None;
+                let mut failed_orig_hwnd: isize = 0;
+                let mut failed_post_hwnd: isize = 0;
                 let mut last_tick = Instant::now();
 
                 loop {
@@ -1957,6 +2173,8 @@ mod platform {
                     if !DEBUG_HUD_VISIBLE.load(Ordering::Acquire) {
                         orig_counter = None;
                         post_counter = None;
+                        failed_orig_hwnd = 0;
+                        failed_post_hwnd = 0;
                         ORIG_FPS.store(0, Ordering::Release);
                         POST_FPS.store(0, Ordering::Release);
                         continue;
@@ -1977,18 +2195,30 @@ mod platform {
                         0
                     };
 
-                    if orig_counter.as_ref().map(|c| c.hwnd).unwrap_or(0) != orig_hwnd {
+                    if orig_hwnd != failed_orig_hwnd {
+                        failed_orig_hwnd = 0;
+                    }
+                    if orig_hwnd != failed_orig_hwnd && orig_counter.as_ref().map(|c| c.hwnd).unwrap_or(0) != orig_hwnd {
                         orig_counter = WgcCounter::start(&direct3d, orig_hwnd);
                         if orig_hwnd != 0 {
+                            if orig_counter.is_none() {
+                                failed_orig_hwnd = orig_hwnd;
+                            }
                             crate::log::info(&format!(
                                 "lossless: fps meter orig hwnd=0x{orig_hwnd:x} attached={}",
                                 orig_counter.is_some()
                             ));
                         }
                     }
-                    if post_counter.as_ref().map(|c| c.hwnd).unwrap_or(0) != post_hwnd {
+                    if post_hwnd != failed_post_hwnd {
+                        failed_post_hwnd = 0;
+                    }
+                    if post_hwnd != failed_post_hwnd && post_counter.as_ref().map(|c| c.hwnd).unwrap_or(0) != post_hwnd {
                         post_counter = WgcCounter::start(&direct3d, post_hwnd);
                         if post_hwnd != 0 {
+                            if post_counter.is_none() {
+                                failed_post_hwnd = post_hwnd;
+                            }
                             crate::log::info(&format!(
                                 "lossless: fps meter post hwnd=0x{post_hwnd:x} attached={}",
                                 post_counter.is_some()
@@ -2031,10 +2261,9 @@ mod platform {
         use windows_sys::Win32::Foundation::{LPARAM, LRESULT, RECT, WPARAM};
         use windows_sys::Win32::Graphics::Gdi::{
             BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-            InvalidateRect, SelectObject, SetBkMode, SetTextColor, DT_LEFT, DT_NOPREFIX,
-            DT_SINGLELINE, DT_TOP, PAINTSTRUCT, TRANSPARENT,
+            GetDC, GetDeviceCaps, InvalidateRect, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+            DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, LOGPIXELSX, PAINTSTRUCT, TRANSPARENT,
         };
-        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetSystemMetrics,
             RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity,
@@ -2051,14 +2280,39 @@ mod platform {
             return;
         }
 
-        const HUD_MARGIN: i32 = 14;
-        const HUD_W: i32 = 560;
-        const HUD_H: i32 = 114;
+        const BASE_MARGIN: i32 = 14;
+        const BASE_W: i32 = 560;
+        const BASE_H: i32 = 114;
         const TIMER_ID: usize = 1;
 
-        fn hud_x() -> i32 {
+        fn dpi_scale() -> f32 {
+            unsafe {
+                let hdc = GetDC(null_mut());
+                if hdc.is_null() {
+                    return 1.0;
+                }
+                let dpi = GetDeviceCaps(hdc, LOGPIXELSX as i32);
+                ReleaseDC(null_mut(), hdc);
+                if dpi > 0 {
+                    (dpi as f32 / 96.0).clamp(1.0, 3.0)
+                } else {
+                    1.0
+                }
+            }
+        }
+
+        fn sc(px: i32, scale: f32) -> i32 {
+            ((px as f32) * scale).round() as i32
+        }
+
+        fn hud_metrics() -> (i32, i32, i32, i32, f32) {
+            let scale = dpi_scale();
+            let w = sc(BASE_W, scale);
+            let h = sc(BASE_H, scale);
+            let margin = sc(BASE_MARGIN, scale);
             let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-            (screen_w - HUD_W - HUD_MARGIN).max(HUD_MARGIN)
+            let x = (screen_w - w - margin).max(margin);
+            (x, margin, w, h, scale)
         }
 
         fn wide(text: &str) -> Vec<u16> {
@@ -2083,13 +2337,14 @@ mod platform {
                         ShowWindow(hwnd, SW_HIDE);
                         return 0;
                     }
+                    let (x, margin, w, h, _) = hud_metrics();
                     SetWindowPos(
                         hwnd,
                         HWND_TOPMOST,
-                        hud_x(),
-                        HUD_MARGIN,
-                        HUD_W,
-                        HUD_H,
+                        x,
+                        margin,
+                        w,
+                        h,
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                     InvalidateRect(hwnd, null(), 0);
@@ -2099,6 +2354,7 @@ mod platform {
                     let mut ps: PAINTSTRUCT = zeroed();
                     let hdc = BeginPaint(hwnd, &mut ps);
                     if !hdc.is_null() {
+                        let (_, _, hud_w, hud_h, scale) = hud_metrics();
                         let status = read_status_sync(None, None);
                         let fg_exe = foreground_exe_name();
                         let last = read_debug_event();
@@ -2115,16 +2371,16 @@ mod platform {
                         let border = CreateSolidBrush(rgb(45, 56, 74));
                         let strip = CreateSolidBrush(accent);
 
-                        let full = RECT { left: 0, top: 0, right: HUD_W, bottom: HUD_H };
+                        let full = RECT { left: 0, top: 0, right: hud_w, bottom: hud_h };
                         FillRect(hdc, &full, border);
-                        let inner = RECT { left: 1, top: 1, right: HUD_W - 1, bottom: HUD_H - 1 };
+                        let inner = RECT { left: 1, top: 1, right: hud_w - 1, bottom: hud_h - 1 };
                         FillRect(hdc, &inner, bg);
-                        let bar = RECT { left: 1, top: 1, right: 7, bottom: HUD_H - 1 };
+                        let bar = RECT { left: 1, top: 1, right: sc(7, scale), bottom: hud_h - 1 };
                         FillRect(hdc, &bar, strip);
 
                         let font_name = wide("Segoe UI");
-                        let font_bold = CreateFontW(-16, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 5, 0, font_name.as_ptr());
-                        let font_reg = CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 5, 0, font_name.as_ptr());
+                        let font_bold = CreateFontW(-sc(16, scale), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 5, 0, font_name.as_ptr());
+                        let font_reg = CreateFontW(-sc(13, scale), 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 5, 0, font_name.as_ptr());
                         SetBkMode(hdc, TRANSPARENT as i32);
 
                         let state_text = if !status.installed {
@@ -2154,41 +2410,50 @@ mod platform {
                             "FPS Orig: --  |  Post LS: OFF".to_owned()
                         };
                         let fse_tag = if is_exclusive_fullscreen() { " [FSE!]" } else { "" };
-                        let prof_tag = status.profiles.first().map(|p| {
-                            format!(
-                                "{} {} | {} | FPS:{}",
-                                p.frame_generation,
-                                if p.lsfg_mode.eq_ignore_ascii_case("ADAPTIVE") {
-                                    format!("{}fps", p.lsfg_target)
-                                } else {
-                                    format!("{}x", p.lsfg_multiplier)
-                                },
-                                p.capture_api,
-                                if p.draw_fps { "ON" } else { "OFF" }
-                            )
-                        }).unwrap_or_default();
+                        let active_name = remembered_active_profile().unwrap_or_else(|| status.active_profile.clone());
+                        let prof_tag = status
+                            .profiles
+                            .iter()
+                            .find(|p| p.title.eq_ignore_ascii_case(&active_name))
+                            .or_else(|| status.profiles.first())
+                            .map(|p| {
+                                format!(
+                                    "{} {} | {} | FPS:{}",
+                                    p.frame_generation,
+                                    if p.lsfg_mode.eq_ignore_ascii_case("ADAPTIVE") {
+                                        format!("{}fps", p.lsfg_target)
+                                    } else {
+                                        format!("{}x", p.lsfg_multiplier)
+                                    },
+                                    p.capture_api,
+                                    if p.draw_fps { "ON" } else { "OFF" }
+                                )
+                            })
+                            .unwrap_or_default();
                         let line3 = format!("{prof_tag} | FG: {fg_exe}{fse_tag}");
                         let line4 = format!("Debug: {last}");
 
+                        let left = sc(16, scale);
+                        let right = hud_w - sc(10, scale);
                         let old_font = SelectObject(hdc, font_bold);
                         SetTextColor(hdc, accent);
-                        let mut r1 = RECT { left: 16, top: 8, right: HUD_W - 10, bottom: 30 };
+                        let mut r1 = RECT { left, top: sc(8, scale), right, bottom: sc(30, scale) };
                         let mut w1 = wide(&line1);
                         DrawTextW(hdc, w1.as_mut_ptr(), -1, &mut r1, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
                         SetTextColor(hdc, rgb(255, 255, 255));
-                        let mut r2 = RECT { left: 16, top: 34, right: HUD_W - 10, bottom: 56 };
+                        let mut r2 = RECT { left, top: sc(34, scale), right, bottom: sc(56, scale) };
                         let mut w2 = wide(&fps_line);
                         DrawTextW(hdc, w2.as_mut_ptr(), -1, &mut r2, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
                         SelectObject(hdc, font_reg);
                         SetTextColor(hdc, rgb(210, 222, 238));
-                        let mut r3 = RECT { left: 16, top: 60, right: HUD_W - 10, bottom: 80 };
+                        let mut r3 = RECT { left, top: sc(60, scale), right, bottom: sc(80, scale) };
                         let mut w3 = wide(&line3);
                         DrawTextW(hdc, w3.as_mut_ptr(), -1, &mut r3, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
                         SetTextColor(hdc, rgb(155, 172, 198));
-                        let mut r4 = RECT { left: 16, top: 84, right: HUD_W - 10, bottom: 106 };
+                        let mut r4 = RECT { left, top: sc(84, scale), right, bottom: sc(106, scale) };
                         let mut w4 = wide(&line4);
                         DrawTextW(hdc, w4.as_mut_ptr(), -1, &mut r4, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 
@@ -2224,16 +2489,16 @@ mod platform {
                     | WS_EX_TRANSPARENT
                     | WS_EX_NOACTIVATE
                     | WS_EX_TOOLWINDOW;
-                let x = hud_x();
+                let (x, margin, w, h, _) = hud_metrics();
                 let hwnd = CreateWindowExW(
                     ex_style,
                     class_name.as_ptr(),
                     title.as_ptr(),
                     WS_POPUP | WS_VISIBLE,
                     x,
-                    HUD_MARGIN,
-                    HUD_W,
-                    HUD_H,
+                    margin,
+                    w,
+                    h,
                     null_mut(),
                     null_mut(),
                     hinstance,
@@ -2244,10 +2509,12 @@ mod platform {
                 }
                 DEBUG_HUD_HWND.store(hwnd as isize, Ordering::Release);
                 SetLayeredWindowAttributes(hwnd, 0, 224, LWA_ALPHA);
-                SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
+                    crate::log::warn("lossless: WDA_EXCLUDEFROMCAPTURE is not supported on this Windows build");
+                }
                 if DEBUG_HUD_VISIBLE.load(Ordering::Acquire) {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                    SetWindowPos(hwnd, HWND_TOPMOST, x, HUD_MARGIN, HUD_W, HUD_H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    SetWindowPos(hwnd, HWND_TOPMOST, x, margin, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                 } else {
                     ShowWindow(hwnd, SW_HIDE);
                 }
@@ -2304,10 +2571,10 @@ mod tests {
 "#;
 
     #[test]
-    fn parses_legacy_xml_profiles() {
-        let profiles = parse_profiles_from_xml(SAMPLE_XML);
-        assert_eq!(profiles.len(), 2);
-        let def = &profiles[0];
+    fn parses_legacy_xml_profiles_for_win11_and_win10() {
+        let win11_profiles = parse_profiles_from_xml_with(SAMPLE_XML, true);
+        assert_eq!(win11_profiles.len(), 2);
+        let def = &win11_profiles[0];
         assert_eq!(def.title, "Predefinito");
         assert_eq!(def.frame_generation, "LSFG4");
         assert_eq!(def.lsfg_mode, "ADAPTIVE");
@@ -2320,6 +2587,11 @@ mod tests {
         assert!(def.draw_fps);
         assert_eq!(def.sync_mode, "DEFAULT");
         assert_eq!(def.capture_api, "WGC");
+        assert_eq!(win11_profiles[1].capture_api, "WGC");
+
+        let win10_profiles = parse_profiles_from_xml_with(SAMPLE_XML, false);
+        assert_eq!(win10_profiles[0].capture_api, "DXGI");
+        assert_eq!(win10_profiles[1].capture_api, "DXGI");
     }
 
     #[test]

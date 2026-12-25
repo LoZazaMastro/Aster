@@ -53,9 +53,6 @@ function controlIcon(control: LosslessControl): string {
     case "drawFps":
     case "debugHud":
       return "activity";
-    case "autoScale":
-    case "autoScaleDelay":
-      return "clock";
     default:
       return "video";
   }
@@ -69,28 +66,9 @@ export function LosslessScalingPreview({
   leave: LeaveCenter;
   expand: () => void;
 }) {
-  const { status, session, profile, busy, installDll } = useLosslessScaling(true);
+  const { status, session, profile, busy } = useLosslessScaling(true);
 
-  if (!status.installed) {
-    return (
-      <div className="cc-ls-preview cc-ls-preview-missing">
-        <div className="cc-ls-info">
-          <p className="cc-ls-summary">{lsLabel("Lossless Scaling is not installed")}</p>
-          <p className="cc-ls-borderless-note">{lsLabel("Requires Borderless Windowed mode (not Fullscreen)")}</p>
-        </div>
-        <button
-          type="button"
-          className="cc-ls-btn cc-ls-btn-primary"
-          data-cc-widget-control="lossless-install"
-          disabled={busy}
-          onClick={() => void installDll()}
-        >
-          <AsterIcon name="lossless" />
-          <span>{lsLabel("Install Lossless.dll")}</span>
-        </button>
-      </div>
-    );
-  }
+  if (!status.installed) return null;
 
   const hasGame = !!session?.running.detected;
   const canToggle = status.scalingActive || hasGame;
@@ -101,10 +79,15 @@ export function LosslessScalingPreview({
     if (!canToggle) return;
     const targetActive = !status.scalingActive;
     const gameId = session?.running.detected ? session.game.id : undefined;
+    const context = {
+      profileName: profile.title,
+      gameTitle: session?.game.name ?? null,
+      gameDir: session?.game.installDir ?? null,
+    };
     if (!targetActive) {
       // Stop scaling immediately before closing Control Center so restoreGuide(true)
       // returns focus cleanly to the game without auto-resuming scaling.
-      void triggerLosslessToggle(0, false);
+      void triggerLosslessToggle(0, false, undefined, context);
       leave(() => {}, true);
       return;
     }
@@ -114,7 +97,7 @@ export function LosslessScalingPreview({
       leave(() => {
         void (async () => {
           await resumeGameWindow(gameId);
-          await triggerLosslessToggle(600, true, gameId);
+          await triggerLosslessToggle(600, true, gameId, context);
         })();
       }, false);
       return;
@@ -122,7 +105,7 @@ export function LosslessScalingPreview({
     // Restore focus to the running game FIRST (same battle-tested restore=true path as Home/B),
     // then activate Lossless.dll once the game is foreground and actively presenting frames.
     leave(() => {
-      void triggerLosslessToggle(500, true, gameId);
+      void triggerLosslessToggle(500, true, gameId, context);
     }, true);
   };
 
@@ -140,9 +123,7 @@ export function LosslessScalingPreview({
         <p className="cc-ls-summary" title={profileSummaryText(profile)}>
           {profileSummaryText(profile)}
         </p>
-        {status.elevatedMismatch ? (
-          <p className="cc-ls-warning">{lsLabel("Run without administrator privileges to control scaling from Aster.")}</p>
-        ) : status.exclusiveFullscreen ? (
+        {status.exclusiveFullscreen ? (
           <p className="cc-ls-warning">{lsLabel("Game is in Exclusive Fullscreen — switch to Borderless")}</p>
         ) : (
           <>
@@ -161,7 +142,7 @@ export function LosslessScalingPreview({
           type="button"
           className={`cc-ls-btn cc-ls-btn-primary${status.scalingActive ? " is-active" : ""}`}
           data-cc-widget-control="lossless-scale"
-          disabled={busy || status.elevatedMismatch || !canToggle}
+          disabled={busy || !canToggle}
           aria-pressed={status.scalingActive}
           onClick={handleScale}
         >
@@ -206,7 +187,6 @@ export function LosslessScalingWidget({
     setSelectedProfile,
     quickControls,
     busy,
-    installDll,
   } = useLosslessScaling(true, !!choiceId);
 
   const columns = useGridColumns(gridRef, selectedProfile);
@@ -214,18 +194,7 @@ export function LosslessScalingWidget({
   const canToggle = status.scalingActive || hasGame;
 
   const items = useMemo<PageItem[]>(() => {
-    if (!status.installed) {
-      return [
-        {
-          id: "lossless:install",
-          label: lsLabel("Install Lossless.dll"),
-          detail: lsLabel("Requires Borderless Windowed mode (not Fullscreen)"),
-          icon: "lossless",
-          kind: "action",
-          run: () => void installDll(),
-        },
-      ];
-    }
+    if (!status.installed) return [];
 
     const profileOptions: PreferenceOption[] = status.profiles.map((entry) => ({
       id: entry.title,
@@ -249,8 +218,13 @@ export function LosslessScalingWidget({
           if (!canToggle) return;
           const targetActive = !status.scalingActive;
           const gameId = session?.running.detected ? session.game.id : undefined;
+          const context = {
+            profileName: selectedProfile,
+            gameTitle: session?.game.name ?? null,
+            gameDir: session?.game.installDir ?? null,
+          };
           if (!targetActive) {
-            void triggerLosslessToggle(0, false);
+            void triggerLosslessToggle(0, false, undefined, context);
             leave(() => {}, true);
             return;
           }
@@ -258,13 +232,13 @@ export function LosslessScalingWidget({
             leave(() => {
               void (async () => {
                 await resumeGameWindow(gameId);
-                await triggerLosslessToggle(600, true, gameId);
+                await triggerLosslessToggle(600, true, gameId, context);
               })();
             }, false);
             return;
           }
           leave(() => {
-            void triggerLosslessToggle(500, true, gameId);
+            void triggerLosslessToggle(500, true, gameId, context);
           }, true);
         },
       },
@@ -319,7 +293,7 @@ export function LosslessScalingWidget({
     });
 
     return [...base, ...mapped];
-  }, [status, session, canToggle, selectedProfile, setSelectedProfile, quickControls, leave, installDll]);
+  }, [status, session, canToggle, selectedProfile, setSelectedProfile, quickControls, leave]);
 
   const index = Math.max(0, items.findIndex((item) => item.id === focus));
   const selected = items[index];
@@ -450,11 +424,7 @@ export function LosslessScalingWidget({
         </div>
       </div>
 
-      {status.elevatedMismatch ? (
-        <p className="cc-ls-banner" role="alert">
-          {lsLabel("Lossless Scaling is running as administrator")}
-        </p>
-      ) : status.exclusiveFullscreen ? (
+      {status.exclusiveFullscreen ? (
         <p className="cc-ls-banner" role="alert">
           {lsLabel("Game is in Exclusive Fullscreen — switch to Borderless")}
         </p>
@@ -469,9 +439,7 @@ export function LosslessScalingWidget({
           const isFocused = pos === index;
           const isEditing = item.kind === "slider" && edit === item.id;
           const valueText = item.kind === "slider" ? item.scale.text(item.value) : undefined;
-          const isDisabled = busy
-            || (status.elevatedMismatch && item.id !== "lossless:profile")
-            || (item.kind === "action" && !!item.disabled);
+          const isDisabled = busy || (item.kind === "action" && !!item.disabled);
           const onItemFocus = () => {
             setFocus(item.id);
             if (edit !== item.id) setEdit(null);

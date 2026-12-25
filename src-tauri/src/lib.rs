@@ -4363,8 +4363,6 @@ pub fn run() {
             nvidia_controls::nvidia_controls_set,
             lossless_scaling::lossless_scaling_status,
             lossless_scaling::lossless_scaling_set,
-            lossless_scaling::lossless_scaling_launch,
-            lossless_scaling::lossless_scaling_close,
             lossless_scaling::lossless_scaling_toggle,
             lossless_scaling::lossless_scaling_install_dll,
             lossless_scaling::lossless_scaling_remove_dll,
@@ -4459,6 +4457,7 @@ pub fn run() {
         .expect("error while building Aster")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                lossless_scaling::shutdown();
                 store::finish_cache(app);
                 display_modes::revert();
                 #[cfg(windows)]

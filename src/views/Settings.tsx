@@ -1038,7 +1038,7 @@ export function Settings({ active }: { active: boolean }) {
         ? { kind: "toggle", id: control.id, label: control.label, value: control.value === "1", set: (next) => control.select(next ? "1" : "0") }
         : choice(control.id, control.label, control.value, control.options.map(option => [option.id, option.label] as const), control.select))] : []),
       ...(radeon.length ? [{ kind: "group", label: "AMD Radeon" } as const, ...radeon] : []),
-      ...(isTauri || lossless.status.installed ? [
+      ...(lossless.status.supported || lossless.status.installed ? [
         { kind: "group", label: "Lossless Scaling" } as const,
         {
           kind: "button",

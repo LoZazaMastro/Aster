@@ -31,10 +31,11 @@ export interface LosslessProfile {
 }
 
 export interface LosslessStatus {
+  supported: boolean;
+  win11: boolean;
   installed: boolean;
   running: boolean;
   scalingActive: boolean;
-  elevatedMismatch: boolean;
   exclusiveFullscreen: boolean;
   debugHud: boolean;
   captureSize?: string | null;
@@ -60,17 +61,17 @@ export type LosslessControl = { id: string; field: keyof LosslessProfile | "debu
 const DEFAULT_PROFILE: LosslessProfile = {
   title: "Default",
   path: null,
-  frameGeneration: "Off",
+  frameGeneration: "LSFG3",
   lsfgMode: "FIXED",
   lsfg2Mode: "X2",
   lsfgMultiplier: 2,
   lsfgTarget: 120,
-  lsfgFlowScale: 100,
+  lsfgFlowScale: 75,
   lsfgPerformance: false,
   scalingType: "Off",
   scaleFactor: "1",
   sharpness: 0,
-  drawFps: false,
+  drawFps: true,
   autoScale: false,
   autoScaleDelay: 0,
   syncMode: "DEFAULT",
@@ -78,17 +79,18 @@ const DEFAULT_PROFILE: LosslessProfile = {
 };
 
 const EMPTY_STATUS: LosslessStatus = {
+  supported: false,
+  win11: false,
   installed: false,
   running: false,
   scalingActive: false,
-  elevatedMismatch: false,
   exclusiveFullscreen: false,
   debugHud: false,
   captureSize: null,
   lastEvent: "",
   hotkey: "",
-  backend: "dll",
-  dllSource: "",
+  backend: "none",
+  dllSource: "none",
   dllVersion: null,
   dllPath: null,
   executablePath: null,
@@ -98,10 +100,11 @@ const EMPTY_STATUS: LosslessStatus = {
 };
 
 const MOCK_STATUS: LosslessStatus = {
+  supported: true,
+  win11: true,
   installed: true,
   running: false,
   scalingActive: false,
-  elevatedMismatch: false,
   exclusiveFullscreen: false,
   debugHud: false,
   captureSize: null,
@@ -148,8 +151,6 @@ const labels: Record<string, string[]> = {
   "Upscaling": ["Upscaling", "Mise à l’échelle", "Hochskalierung", "Reescalado", "Масштабирование"],
   "Sharpness": ["Nitidezza", "Netteté", "Schärfe", "Nitidez", "Резкость"],
   "Show FPS": ["Mostra FPS", "Afficher les FPS", "FPS anzeigen", "Mostrar FPS", "Показать FPS"],
-  "Auto-scale": ["Scaling automatico", "Scaling automatique", "Automatisch skalieren", "Escalado automático", "Автомасштабирование"],
-  "Auto-scale delay": ["Ritardo scaling automatico", "Délai auto-scaling", "Verzögerung", "Retraso de autoescalado", "Задержка автомасштабирования"],
   "Sync mode": ["Sincronizzazione", "Synchronisation", "Synchronisierung", "Sincronización", "Синхронизация"],
   "Capture API": ["API di cattura", "API de capture", "Aufnahme-API", "API de captura", "API захвата"],
   "Off": ["Disattivo", "Désactivé", "Aus", "Desactivado", "Выкл"],
@@ -175,13 +176,6 @@ const labels: Record<string, string[]> = {
     "Lossless Scaling no está instalado",
     "Lossless Scaling не установлен",
   ],
-  "Lossless Scaling is running as administrator": [
-    "Lossless Scaling è eseguito come amministratore: disattiva i privilegi elevati per controllarlo da Aster",
-    "Lossless Scaling s’exécute en administrateur : désactivez l’élévation pour le contrôler depuis Aster",
-    "Lossless Scaling läuft als Administrator: Deaktiviere erhöhte Rechte zur Steuerung über Aster",
-    "Lossless Scaling se ejecuta como administrador: desactiva los privilegios elevados para controlarlo desde Aster",
-    "Lossless Scaling запущен от имени администратора: отключите повышенные права для управления из Aster",
-  ],
   "Could not save Lossless Scaling settings": [
     "Impossibile salvare le impostazioni di Lossless Scaling",
     "Impossible d’enregistrer les paramètres de Lossless Scaling",
@@ -202,13 +196,6 @@ const labels: Record<string, string[]> = {
     "Lossless Scaling konnte nicht umgeschaltet werden",
     "No se pudo alternar Lossless Scaling",
     "Не удалось переключить Lossless Scaling",
-  ],
-  "Run without administrator privileges to control scaling from Aster.": [
-    "Avvia senza privilegi di amministratore per controllarlo da Aster.",
-    "Lancez sans droits administrateur pour le contrôler depuis Aster.",
-    "Ohne Administratorrechte starten, um es aus Aster zu steuern.",
-    "Ejecuta sin privilegios de administrador para controlarlo desde Aster.",
-    "Запустите без прав администратора для управления из Aster.",
   ],
   "Game is in Exclusive Fullscreen — switch to Borderless": [
     "Gioco in Fullscreen Esclusivo — passa a Finestra senza bordi",
@@ -382,7 +369,18 @@ function publish(next: LosslessStatus) {
   window.dispatchEvent(new CustomEvent(eventName, { detail: next }));
 }
 
-export async function triggerLosslessToggle(delayMs = 550, desired?: boolean, gameId?: string): Promise<LosslessStatus | null> {
+export interface LosslessToggleContext {
+  profileName?: string | null;
+  gameTitle?: string | null;
+  gameDir?: string | null;
+}
+
+export async function triggerLosslessToggle(
+  delayMs = 550,
+  desired?: boolean,
+  gameId?: string,
+  context?: LosslessToggleContext,
+): Promise<LosslessStatus | null> {
   if (!isTauri) {
     if (!isMockEnabled()) return null;
     const nextActive = desired ?? !mockState.scalingActive;
@@ -399,6 +397,9 @@ export async function triggerLosslessToggle(delayMs = 550, desired?: boolean, ga
   const runToggle = async (waitMs: number) => invoke<LosslessStatus>("lossless_scaling_toggle", {
     delayMs: waitMs,
     desired: desired ?? null,
+    profileName: context?.profileName ?? null,
+    activeGameTitle: context?.gameTitle ?? null,
+    activeGameDir: context?.gameDir ?? null,
   });
   try {
     let next: LosslessStatus;
@@ -576,7 +577,7 @@ export function useLosslessScaling(active: boolean, pausePoll = false) {
       });
     };
     load();
-    const poll = window.setInterval(load, 1500);
+    const poll = status.installed ? window.setInterval(load, 1500) : undefined;
     const onChange = (event: Event) => {
       if (writing.current) return;
       const detail = event instanceof CustomEvent ? (event.detail as LosslessStatus | undefined) : undefined;
@@ -589,10 +590,10 @@ export function useLosslessScaling(active: boolean, pausePoll = false) {
     window.addEventListener(eventName, onChange);
     return () => {
       alive = false;
-      window.clearInterval(poll);
+      if (poll !== undefined) window.clearInterval(poll);
       window.removeEventListener(eventName, onChange);
     };
-  }, [active, pausePoll, gameTitle, gameDir, applyStatus]);
+  }, [active, pausePoll, status.installed, gameTitle, gameDir, applyStatus]);
 
   const effectiveProfileName = useMemo(() => {
     if (selectedProfile && status.profiles.some((p) => p.title === selectedProfile)) {
@@ -659,12 +660,16 @@ export function useLosslessScaling(active: boolean, pausePoll = false) {
     if (live.current) setBusy(true);
     try {
       const gameId = session?.running.detected ? session.game.id : undefined;
-      const next = await triggerLosslessToggle(delayMs, desired, gameId);
+      const next = await triggerLosslessToggle(delayMs, desired, gameId, {
+        profileName: effectiveProfileName,
+        gameTitle,
+        gameDir,
+      });
       if (next && live.current) setStatus(next);
     } finally {
       if (live.current) setBusy(false);
     }
-  }, [session]);
+  }, [session, effectiveProfileName, gameTitle, gameDir]);
 
   const installDll = useCallback(async () => {
     if (!isTauri) {
@@ -941,14 +946,6 @@ export function useLosslessScaling(active: boolean, pausePoll = false) {
     }
 
     advanced.push(
-      {
-        id: "lossless:autoScale",
-        field: "autoScale",
-        label: lsLabel("Auto-scale"),
-        kind: "toggle",
-        value: profile.autoScale,
-        set: (next) => setField("autoScale", next),
-      },
       {
         id: "lossless:syncMode",
         field: "syncMode",

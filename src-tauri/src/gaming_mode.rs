@@ -252,6 +252,7 @@ pub fn start(app: &AppHandle, requested: bool) -> Result<(), String> {
     #[cfg(windows)]
     if !enabled && crate::shell_mode::is_shell() {
         crate::shell_mode::open_desktop()?;
+        crate::console_logon::lock_if_enabled(app);
     }
     window.show().map_err(|error| error.to_string())?;
     // At sign-in, Aster is already the shell. An explicit Gaming launch from an open
@@ -375,7 +376,11 @@ pub(crate) fn switch(app: &AppHandle, request: ModeRequest) -> Result<(), String
                 crate::shell_mode::release_desktop_recovery();
                 // Explorer already owns the desktop even if the window operation fails.
                 apply(app, false);
-                if was_gaming { crate::native_cursor::restore_system_pointer(); }
+                if was_gaming {
+                    crate::native_cursor::restore_system_pointer();
+                    // Lock Windows while Aster still covers the screen so Explorer does not flash first.
+                    crate::console_logon::lock_if_enabled(app);
+                }
             }
             if request == ModeRequest::ReleaseDesktop {
                 window.minimize().map_err(|error| error.to_string())?;
@@ -469,6 +474,7 @@ fn detect_desktop_return(app: AppHandle) {
                 crate::shell_mode::release_desktop_recovery();
                 apply(&app, false);
                 crate::native_cursor::restore_system_pointer();
+                crate::console_logon::lock_if_enabled(&app);
                 return;
             }
         }
@@ -492,6 +498,7 @@ pub fn diagnostics(app: &AppHandle) -> serde_json::Value {
     let mut snapshot = serde_json::json!({
         "active": active(),
         "defaultAtStartup": preference(app, "gamingModeDefault"),
+        "lockOnExit": preference(app, "gamingLockOnExit"),
         "registeredAtLogin": crate::shell_mode::shell_mode_status().ok(),
         "legacyAutostart": app.autolaunch().is_enabled().ok(),
         "startedAsShell": crate::shell_mode::launched_as_shell(),

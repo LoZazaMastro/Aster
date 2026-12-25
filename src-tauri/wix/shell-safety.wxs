@@ -7,8 +7,11 @@
     <ComponentGroup Id="AsterShellSafety" />
     <CustomAction Id="AsterRestoreWindowsShell" Directory="INSTALLDIR" Execute="immediate" Return="ignore"
       ExeCommand='cmd.exe /d /c reg query "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell | find /i "aster.exe" &amp;&amp; reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell /f' />
+    <CustomAction Id="AsterClearAutoLogon" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand='"[INSTALLDIR]aster.exe" --windows-autologon cleanup-uninstall' />
     <InstallExecuteSequence>
       <Custom Action="AsterRestoreWindowsShell" After="InstallInitialize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="AsterClearAutoLogon" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
     </InstallExecuteSequence>
   </Fragment>
 </Wix>

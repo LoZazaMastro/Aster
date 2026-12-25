@@ -71,6 +71,7 @@ mod window_log;
 pub fn is_ui_access_helper() -> bool { ui_access::is_helper() }
 mod window_dashboard;
 mod window_previews;
+mod console_logon;
 mod shell_mode;
 mod shell_ready;
 #[cfg(windows)]
@@ -305,6 +306,10 @@ pub fn install_controller_drivers() {
 /// Started elevated by Aster itself: one change to a network, then it ends.
 pub fn change_network() {
     network::change_from_command_line();
+}
+
+pub fn run_windows_autologon() {
+    console_logon::run_from_command_line();
 }
 
 /// Waits for the Aster that installed an update to end, then starts the new one in the same mode.
@@ -2130,6 +2135,8 @@ fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings)
     }
     #[cfg(windows)]
     configure_spotify_audio(&state);
+    #[cfg(windows)]
+    console_logon::sync_from_app(&app);
     gaming_mode::sync(&app);
     Ok(())
 }
@@ -3878,6 +3885,8 @@ pub fn run() {
             #[cfg(windows)]
             fullscreen_layout::install(app.handle());
             startup_trace::mark("gaming-mode-start");
+            #[cfg(windows)]
+            if !isolated_qa { console_logon::sync_from_app(app.handle()); }
             gaming_mode::start(app.handle(), startup_mode).map_err(std::io::Error::other)?;
             #[cfg(windows)]
             if shell_ready::pending() {
@@ -3961,6 +3970,8 @@ pub fn run() {
             window_previews::dashboard_capture_aster,
             shell_mode::shell_mode_status,
             shell_mode::shell_mode_set,
+            console_logon::windows_autologon_status,
+            console_logon::windows_autologon_set,
             guide::guide_present,
             guide::commands::guide_restore,
             guide::guide_detached_requested,

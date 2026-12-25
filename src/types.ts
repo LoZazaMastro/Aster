@@ -350,6 +350,8 @@ export interface AsterSettings {
   /** For a Steam game with more than one way to start: the ways Steam offered last, and the one always used. */
   steamLaunchWays?: Record<string, { options: string[]; always?: string }>;
   gamingModeDefault?: boolean;
+  /** Lock Windows with its native sign-in screen whenever leaving Gaming Mode for the desktop. */
+  gamingLockOnExit?: boolean;
   gamingModeHideShell?: boolean;
   gamingInputServices?: boolean;
   gamingStreamServices?: boolean;

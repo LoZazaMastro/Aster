@@ -249,7 +249,10 @@ pub fn recover_desktop_on_exit() {
         if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0 { return; }
         if !super::desktop_open() {
             crate::native_cursor::restore_system_pointer();
-            if super::open_desktop().is_ok() { return; }
+            if super::open_desktop().is_ok() {
+                crate::console_logon::lock_if_marker_present();
+                return;
+            }
         }
         if Instant::now() >= deadline { return; }
         thread::sleep(Duration::from_millis(150));

@@ -3705,10 +3705,34 @@ mod native {
         unsafe { SetWindowPos(hwnd, HWND_TOPMOST, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, flags) != 0 }
     }
 
+    fn panel_layout_changed(
+        previous: Option<(u32, u32, u32)>,
+        size: tauri::PhysicalSize<u32>,
+        dpi: u32,
+        view_size: Option<tauri::PhysicalSize<u32>>,
+    ) -> bool {
+        previous != Some((size.width, size.height, dpi)) || view_size != Some(size)
+    }
+
+    #[test]
+    fn panel_layout_reapplies_zoom_when_size_changes_at_same_dpi() {
+        let fhd = tauri::PhysicalSize::new(1920, 1080);
+        let uhd = tauri::PhysicalSize::new(3840, 2160);
+        // Initial frame always applies bounds and zoom.
+        assert!(panel_layout_changed(None, uhd, 168, Some(uhd)));
+        // Stable size and DPI skip redundant updates when WebView2 already matches.
+        assert!(!panel_layout_changed(Some((3840, 2160, 168)), uhd, 168, Some(uhd)));
+        // A resolution change at unchanged DPI must still update zoom even if WM_SIZE resized the view.
+        assert!(panel_layout_changed(Some((1920, 1080, 96)), uhd, 96, Some(uhd)));
+        // A DPI change or out-of-sync WebView2 size also forces an update.
+        assert!(panel_layout_changed(Some((3840, 2160, 144)), uhd, 168, Some(uhd)));
+        assert!(panel_layout_changed(Some((3840, 2160, 168)), uhd, 168, Some(fhd)));
+    }
+
     // The exclusive game can return the monitor *after* the panel has taken focus.
     // Reconcile physical pixels without activating, moving up the stack, or changing
     // the logical layout of a panel that already fits. Never reuse an old ticket.
-    pub(super) fn panel_layout(app: &AppHandle, id: u32, previous_dpi: Option<u32>) -> Option<(u32, u32, bool, u32)> {
+    pub(super) fn panel_layout(app: &AppHandle, id: u32, previous_layout: Option<(u32, u32, u32)>) -> Option<(u32, u32, bool, u32)> {
         use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
         let active = *PRESENTATION.lock().unwrap();
         let pending = active.filter(|p| p.id == id && p.detached && p.phase == Phase::Visible)?;
@@ -3725,7 +3749,7 @@ mod native {
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         if dpi == 0 { return None; }
         let view = app.get_webview(PANEL_WINDOW)?;
-        if previous_dpi != Some(dpi) || view.size().ok() != Some(size) {
+        if panel_layout_changed(previous_layout, size, dpi, view.size().ok()) {
             view.set_bounds(tauri::Rect { position: tauri::PhysicalPosition::new(0, 0).into(),
                 size: size.into() }).ok()?;
             let zoom = crate::fullscreen_layout::zoom_for(size.width as f64, size.height as f64, dpi as f64 / 96.0);
@@ -5110,9 +5134,9 @@ pub async fn guide_present(app: AppHandle, caller: tauri::Webview, request_id: u
         let mut stable = 0usize;
         for frame in 0..15 {
             if frame > 0 { tokio::time::sleep(std::time::Duration::from_millis(16)).await; }
-            let previous_dpi = last.map(|(_, _, _, dpi)| dpi);
+            let previous_layout = last.map(|(w, h, _, dpi)| (w, h, dpi));
             let value = on_main(app.clone(), move |app| {
-                let value = native::panel_layout(app, request_id, previous_dpi);
+                let value = native::panel_layout(app, request_id, previous_layout);
                 if opaque_layout_stable(last, value, stable) {
                     native::focus_opaque_popup(app, request_id, false);
                 }

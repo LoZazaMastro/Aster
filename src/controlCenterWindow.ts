@@ -35,6 +35,21 @@ let deadline: number | undefined;
 let finishing: PanelWindow | undefined;
 const closingCurrent = () => finishing !== undefined && finishing === panel;
 let presenting: HTMLElement | undefined;
+// WebView2 converts physical bounds to integer DIPs and then to integer CSS pixels
+// under page zoom (`zoom_for` >= 1). Each rounding step can differ by up to 1 px in
+// its own unit (< dpiScale + scale <= 2 * scale physical px).
+export function controlCenterViewportFits(
+  viewport: { innerWidth: number; innerHeight: number; devicePixelRatio?: number },
+  layout: { width: number; height: number },
+) {
+  const scale = viewport.devicePixelRatio || 1;
+  if (!(scale > 0 && viewport.innerWidth > 0 && viewport.innerHeight > 0 && layout.width > 0 && layout.height > 0)) {
+    return false;
+  }
+  const tolerance = Math.max(2, scale * 2);
+  return Math.abs(viewport.innerWidth * scale - layout.width) <= tolerance
+    && Math.abs(viewport.innerHeight * scale - layout.height) <= tolerance;
+}
 // An exclusive title can give the monitor back at a different resolution and DPI.
 // Keep the content unmounted until the *child* has laid out the final viewport.
 export async function controlCenterPresented(target: HTMLElement, layout: boolean | {
@@ -55,9 +70,7 @@ export async function controlCenterPresented(target: HTMLElement, layout: boolea
       const timeout = window.setTimeout(finish, 1250);
       const ready = () => {
         if (panel !== opening || child.closed || performance.now() >= until) return finish();
-        const scale = child.devicePixelRatio || 1;
-        if (Math.abs(child.innerWidth * scale - layout.width) <= scale &&
-            Math.abs(child.innerHeight * scale - layout.height) <= scale) return finish(true);
+        if (controlCenterViewportFits(child, layout)) return finish(true);
         frame = child.requestAnimationFrame(ready);
       };
       frame = child.requestAnimationFrame(ready);

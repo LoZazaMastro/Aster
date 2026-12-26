@@ -2133,6 +2133,19 @@ namespace Aster.Setup {
       CloseAster(installed);
       if (cancel()) return 1602;
       step("StepRemoving");
+      // Remove Windows automatic sign-in if Aster configured it, while aster.exe is still present.
+      if (!String.IsNullOrEmpty(installed)) {
+        string exe = Path.Combine(installed, "aster.exe");
+        if (File.Exists(exe)) {
+          try {
+            using (var cleanup = Process.Start(new ProcessStartInfo(exe, "--windows-autologon cleanup-uninstall") {
+              UseShellExecute = false, CreateNoWindow = true
+            })) {
+              if (cleanup != null) cleanup.WaitForExit(10000);
+            }
+          } catch (Exception) { }
+        }
+      }
       uint result = 0;
       foreach (var product in Package.Installed()) {
         uint code = Package.Remove(product, cancel, progress);

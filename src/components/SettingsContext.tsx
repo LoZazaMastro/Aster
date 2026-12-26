@@ -221,6 +221,8 @@ const help: Record<string, readonly [string, string]> = {
   "nvidia:vsync": ["refreshRate", "Synchronize rendered frames with your display to reduce tearing."],
   "nvidia:power": ["video", "Choose how the NVIDIA graphics driver balances performance and power."],
   "nvidia:triple": ["video", "Use a third frame buffer for supported OpenGL games."],
+  "gaming-auto-sign-in": ["accounts", "Skip the Windows sign-in screen at startup and when waking from sleep for this account, like a living-room console. Windows asks for this account’s password once and stores it encrypted in Windows LSA Secrets. Applies to this PC; turning it off restores the previous settings and removes the stored secret."],
+  "gaming-lock-on-exit": ["settings", "Require your Windows password, PIN or Windows Hello whenever you leave Gaming Mode for the desktop, including recovery shortcuts. Temporary desktops opened for Store games stay unlocked."],
   "gaming-stream-services": ["video", "Start installed streaming services when Gaming Mode starts."],
   "xbox-game-bar": ["gamepad", "Let the controller Home button open Xbox Game Bar while playing Xbox games."],
   "gaming-hide-pointer": ["settings", "Hide the mouse pointer when it is idle in Gaming Mode."],

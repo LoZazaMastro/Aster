@@ -38,6 +38,8 @@ fn main() {
         Some("--install-controller-drivers") => aster_lib::install_controller_drivers(),
         // Started elevated from Settings for one change to a network (network.rs).
         Some("--change-network") => aster_lib::change_network(),
+        // Started elevated from Settings or uninstall to configure Windows automatic sign-in (console_logon.rs).
+        Some("--windows-autologon") => aster_lib::run_windows_autologon(),
         // Started by an Aster that has just installed its update: waits for it to end and starts Aster again.
         Some("--relaunch-after") => aster_lib::relaunch_after_update(),
         // Started by Windows after sign-in, as this account's shell (shell_mode.rs).

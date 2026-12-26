@@ -7,7 +7,7 @@ import { AccountCard, type AccountAction } from "../components/AccountCard";
 import { ShellPowerConfirmation, SYSTEM_POWER_ACTIONS, type SystemPowerAction } from "../components/ShellPowerConfirmation";
 import { defaultSpotifyQuality, spotifyConnectQuality, spotifyConnectStatus, spotifyProfileStatus, type SpotifyQuality } from "../spotifyConnect";
 import { SpotifyProfileAccount } from "../components/SpotifyProfileAccount";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence } from "motion/react";
 import { api, isTauri } from "../api";
 import { achievementLinks } from "../achievementLinks";
@@ -144,7 +144,7 @@ const SCREENSAVER_MINUTES = [1, 3, 5, 10, 20, 30, 40, 50, 60];
 const systemActions = Object.entries(SYSTEM_POWER_ACTIONS) as [SystemPowerAction, typeof SYSTEM_POWER_ACTIONS[SystemPowerAction]][];
 
 type Flow = "windowsUpdate" | "asterUpdate" | "gamingStartupProcesses" | "steam" | "xbox" | ExternalStore | "stremio" | "add" | "tabs" | "cinemaSections" | "emulationGraphics" | "emulationLibrarySetup" | "emulationAddPlatform" | "emulationOffer" | "emulationLibraryRemove" | "emulationFolders" | "emulationFolderSearch" | "emulationTexturesDownload" | "emulationTextures" | "disableAudioControl"
-  | "addGameFolder" | "linkedFolders" | "hiddenGames" | "installedGames" | "gameThemesStream" | "gameThemesDownload" | "gameSoundbitesDownload" | "texturesDownload" | "gameThemesDelete" | "gameSoundbitesDelete" | "ytdlpUpdate" | "gameThemesUnlink" | "coverVertical" | "coverSquare" | "missingLogos" | "missingBackgrounds" | "curtainBackgrounds" | "musicFolder" | "musicImport" | "manageMusicFolder" | "manageEmulator" | "removeMusic" | "credits" | "startupMode" | "interfaceTrack" | "cinemaFolder"
+  | "addGameFolder" | "linkedFolders" | "hiddenGames" | "installedGames" | "gameThemesStream" | "gameThemesDownload" | "gameSoundbitesDownload" | "texturesDownload" | "gameThemesDelete" | "gameSoundbitesDelete" | "ytdlpUpdate" | "gameThemesUnlink" | "coverVertical" | "coverSquare" | "missingLogos" | "missingBackgrounds" | "curtainBackgrounds" | "musicFolder" | "musicImport" | "manageMusicFolder" | "manageEmulator" | "removeMusic" | "credits" | "startupMode" | "autoSignIn" | "interfaceTrack" | "cinemaFolder"
   | "weather" | "artworkSources" | "iidbKey" | "newsCountry" | "newsTopics" | "newsFeeds" | "refreshMusic" | "spotify" | "spotifyLibrary" | "spotifyPlayback" | "youtubeMusic" | "emulators" | "retroAchievements" | "rpcs3Trophies" | "discord" | "backup" | "diagnostics" | "speakers" | "speakerLevels" | "musicEqualizer" | "artistSearch" | "bluetooth" | "wifiJoin" | "network" | "padShortcuts" | typeof SYSTEM_POWER_ACTIONS[SystemPowerAction]["id"] | null;
 /** Pop-ups that fade in and out by themselves over Settings, without the page transition (139). */
 // Pop-ups in the top layer (<dialog> opened with showModal) fade on their own. The page transition snapshots the screen
@@ -378,6 +378,38 @@ export function Settings({ active }: { active: boolean }) {
   // Read for the search too: its results show these rows from any category.
   const startupShown = active && (category === "gaming" || searchQuery !== null);
   const startupMode = useWindowsStartupMode(startupShown, !!settings?.aster?.gamingModeDefault);
+  const [autoLogon, setAutoLogon] = useState<{ enabled: boolean; managedByAster: boolean; otherUser: string | null; account: string; passwordlessPolicy: boolean } | null>(null);
+  const savingAutoLogon = useRef(false);
+  const refreshAutoLogon = useCallback(() => {
+    if (!isTauri) return;
+    void invoke<{ enabled: boolean; managedByAster: boolean; otherUser: string | null; account: string; passwordlessPolicy: boolean }>("windows_autologon_status")
+      .then(setAutoLogon)
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (startupShown) refreshAutoLogon();
+  }, [startupShown, refreshAutoLogon]);
+  const changeAutoLogon = async (enabled: boolean) => {
+    if (savingAutoLogon.current) return;
+    savingAutoLogon.current = true;
+    try {
+      if (isTauri) {
+        const next = await invoke<{ enabled: boolean; managedByAster: boolean; otherUser: string | null; account: string; passwordlessPolicy: boolean }>("windows_autologon_set", { enabled });
+        setAutoLogon(next);
+      } else {
+        setAutoLogon((prev) => ({ enabled, managedByAster: enabled, otherUser: null, account: prev?.account || "Windows", passwordlessPolicy: false }));
+      }
+      if (enabled && !useStore.getState().settings?.aster?.gamingLockOnExit) {
+        void patchAster({ gamingLockOnExit: true }).catch(() => {});
+      }
+      toast(t(enabled ? "Windows automatic sign-in enabled" : "Windows automatic sign-in disabled"), "good");
+    } catch (error) {
+      refreshAutoLogon();
+      toast(errorText(error), "warn");
+    } finally {
+      savingAutoLogon.current = false;
+    }
+  };
   // Aster in this user's startup list in Windows: how it opens with the PC in Desktop Mode.
   const [startupEntry, setStartupEntry] = useState(false);
   const readStartupEntry = () => void api.getAutostart().then(setStartupEntry, () => {});
@@ -1079,6 +1111,19 @@ export function Settings({ active }: { active: boolean }) {
           setStartupChoice(option);
           setFlow("startupMode");
         } })),
+      { kind: "group", label: t("Windows sign-in") },
+      { kind: "toggle", id: "gaming-auto-sign-in", label: t("Sign in to Windows automatically"),
+        detail: autoLogon?.otherUser ? t("Configured for {account}", { account: autoLogon.otherUser }) : undefined,
+        value: !!autoLogon?.enabled,
+        set: (enabled) => {
+          if (savingAutoLogon.current) return;
+          if (enabled) setFlow("autoSignIn");
+          else void changeAutoLogon(false);
+        } },
+      { kind: "toggle", id: "gaming-lock-on-exit", label: t("Lock Windows when leaving Gaming Mode"),
+        value: !!prefs?.gamingLockOnExit,
+        set: (gamingLockOnExit) => set({ gamingLockOnExit }) },
+      { kind: "group", label: t("Gaming Mode") },
       { kind: "toggle", id: "gaming-stream-services", label: t("Start installed Sunshine and streaming services"), value: prefs?.gamingStreamServices !== false,
         set: gamingStreamServices => set({ gamingStreamServices }) },
       { kind: "toggle", id: "xbox-game-bar", icon: "xbox", label: t("Open Xbox Game Bar with Home in Xbox games"), value: !!prefs?.xboxGameBar,
@@ -1572,6 +1617,20 @@ export function Settings({ active }: { active: boolean }) {
           { id: "confirm", icon: "check", label: t("Confirm"), run: () => {
             closeFlow();
             void setStartup(startupChoice[0]);
+          } },
+        ]} />}
+      {flow === "autoSignIn" && <AccountCard role="alertdialog" title={t("Sign in to Windows automatically?")}
+        service={autoLogon?.account || t("Windows sign-in")}
+        intro={autoLogon?.otherUser
+          ? t("Automatic sign-in is currently set for {other}. Continuing replaces it with {account}, verifies this account’s password in Windows’ own prompt (stored encrypted in LSA Secrets), and locks Windows whenever you leave Gaming Mode.",
+            { other: autoLogon.otherUser, account: autoLogon.account || t("Windows sign-in") })
+          : t("Windows will ask for administrator permission and then open its own sign-in prompt to verify this account’s password. The password is stored encrypted by Windows in LSA Secrets, and Aster will lock Windows whenever you leave Gaming Mode.")}
+        onClose={closeFlow} backLabel="Cancel"
+        actions={[
+          { id: "cancel", icon: "back", label: t("Cancel"), run: closeFlow },
+          { id: "confirm", icon: "check", label: t("Continue"), run: () => {
+            closeFlow();
+            void changeAutoLogon(true);
           } },
         ]} />}
       {keepPopup && flow === "interfaceTrack" && <InterfaceMusicTrackPicker onClose={closeFlow}

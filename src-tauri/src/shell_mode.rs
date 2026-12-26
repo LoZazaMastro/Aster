@@ -441,7 +441,12 @@ mod native {
 
     fn recover_desktop(trace: &LauncherTrace) {
         match open_desktop_in_session(shutting_down, None) {
-            Ok(true) => trace.mark("desktop-window-seen"),
+            Ok(true) => {
+                trace.mark("desktop-window-seen");
+                if crate::console_logon::lock_if_marker_present() {
+                    trace.mark("workstation-locked");
+                }
+            }
             Ok(false) => trace.mark("shutdown-recovery-skipped"),
             Err(_) => trace.mark("desktop-recovery-failed"),
         }

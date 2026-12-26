@@ -127,6 +127,8 @@ const settingsIcons: Record<string, string> = {
   "news-topics": "tags",
   "weather": "map-pin",
   "weather-units": "temperature",
+  "gaming-auto-sign-in": "user-check",
+  "gaming-lock-on-exit": "shield-lock",
   "gaming-stream-services": "broadcast",
   "xbox-game-bar": "brand-xbox",
   "gaming-hide-pointer": "pointer-off",

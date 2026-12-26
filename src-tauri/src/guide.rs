@@ -532,7 +532,7 @@ mod native {
             if process.is_null() { return; }
             let resumed = NtResumeProcess(process) >= 0;
             CloseHandle(process);
-            crate::log::info(if resumed { "Control Center: resumed game under panel" } else { "Control Center: could not resume game under panel" });
+            crate::log::info(if resumed { "Control Center: Flycast let go" } else { "Control Center: Flycast could not be let go" });
         }
     }
     static NEXT_ID: AtomicU32 = AtomicU32::new(0);
@@ -2945,7 +2945,6 @@ mod native {
     }
 
     fn abort_wait(app: &AppHandle, pending: Presentation) {
-        thaw_under_panel(pending.previous as HWND);
         crate::lossless_scaling::on_panel_closed(false);
         take_waiting(pending.id);
         if let Some(window) = app.get_webview_window(PANEL_WINDOW) { let _ = window.destroy(); }
@@ -2953,7 +2952,6 @@ mod native {
     }
 
     pub(super) fn panel_destroyed(app: &AppHandle, hwnd: Option<isize>) {
-        thaw_under_panel(std::ptr::null_mut());
         let pending = {
             let mut state = PRESENTATION.lock().unwrap();
             if state.is_some_and(|item| item.detached && (hwnd == Some(item.surface)
@@ -4198,7 +4196,6 @@ mod native {
             if change.detached {
                 crate::window_previews::clear();
                 if let Some(popup) = app.get_webview_window(PANEL_WINDOW) { let _ = popup.as_ref().set_focus(); }
-                freeze_under_panel(app, &pending);
                 crate::log::info("Control Center shown in separate window");
             } else if let Some(view) = app.get_webview("main") {
                 let _ = view.set_focus();

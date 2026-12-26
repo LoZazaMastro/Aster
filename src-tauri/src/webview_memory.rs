@@ -36,7 +36,7 @@ fn apply(webview: &Webview, low: bool, main_turn: Option<u64>) {
         if let Some(turn) = main_turn {
             // A timer can already have queued this callback when the popup or main gains focus.
             if turn != FOCUS_TURN.load(Ordering::Acquire) || MAIN_LOW.load(Ordering::Acquire) == low
-                || (low && (!other_app_in_front() || crate::guide::presented())) { return; }
+                || (low && !other_app_in_front()) { return; }
         }
         let Ok(core) = view.controller().CoreWebView2() else { return };
         let Ok(core) = core.cast::<ICoreWebView2_19>() else { return };

@@ -140,6 +140,7 @@ const localTables = [
   // These tables are checked even for rows whose callers obtain the key at runtime.
   ["components/GamingSplash.tsx", "splashText", "indexes", "object", "splashText[name]?.[indexes[language()] ?? -1]"],
   ["components/amdControls.ts", "labels", "languages", "object", "labels[key]?.[languages.indexOf(language())]"],
+  ["components/losslessScaling.ts", "labels", "languages", "object"],
   ["components/nvidiaControls.ts", "labels", null, "object-with-english"],
   ["components/SystemMonitor.tsx", "headings", "locales", "map", "headings.get(key)?.[locales.indexOf(language())]"],
   ["locales/cinema.ts", "entries", "indexes", "tuples", "rows.get(key)?.[indexes[language()]]"],

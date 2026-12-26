@@ -202,9 +202,10 @@ mod native {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr::{null, null_mut};
+    use windows_sys::core::GUID;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_CANCELLED, ERROR_INSUFFICIENT_BUFFER, ERROR_LOGON_FAILURE,
-        ERROR_SUCCESS, HANDLE, HWND,
+        CloseHandle, GetLastError, LocalFree, ERROR_CANCELLED, ERROR_INSUFFICIENT_BUFFER,
+        ERROR_LOGON_FAILURE, ERROR_SUCCESS, HANDLE, HWND,
     };
     use windows_sys::Win32::Security::Authentication::Identity::{
         GetUserNameExW, LsaClose, LsaNtStatusToWinError, LsaOpenPolicy, LsaStorePrivateData,
@@ -218,6 +219,10 @@ mod native {
         LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT,
     };
     use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::System::Power::{
+        PowerEnumerate, PowerGetActiveScheme, PowerReadACValueIndex, PowerReadDCValueIndex,
+        PowerSetActiveScheme, PowerWriteACValueIndex, PowerWriteDCValueIndex, ACCESS_SCHEME,
+    };
     use windows_sys::Win32::System::RemoteDesktop::{
         WTSDomainName, WTSFreeMemory, WTSQuerySessionInformationW, WTSUserName, WTS_CURRENT_SESSION,
     };
@@ -232,7 +237,12 @@ mod native {
     const PASSWORDLESS_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device";
     const PASSWORDLESS_VALUE: &str = "DevicePasswordLessBuildVersion";
     const ASTER_AUTOLOGON_KEY: &str = r"SOFTWARE\Aster\AutoLogon";
+    const PREVIOUS_CONSOLE_LOCK_SUBKEY: &str = "PreviousConsoleLock";
     const LSA_DEFAULT_PASSWORD: &str = "DefaultPassword";
+    /// Windows power subgroup `SUB_NONE` (`NO_SUBGROUP_GUID`).
+    const SUB_NONE: GUID = GUID::from_u128(0xfea3413e_7e05_4911_9a71_700331f1c294);
+    /// Windows power setting `CONSOLELOCK` ("Require a password on wakeup").
+    const CONSOLE_LOCK: GUID = GUID::from_u128(0x0e796bdb_100d_47d6_a2d5_f7d2daa51f51);
 
     // Exit codes for the elevated one-shot helper.
     const EXIT_OK: i32 = 0;
@@ -563,6 +573,110 @@ mod native {
         }
     }
 
+    fn active_power_scheme() -> Option<GUID> {
+        let mut allocated = null_mut();
+        if unsafe { PowerGetActiveScheme(null_mut(), &mut allocated) } != 0 || allocated.is_null() {
+            return None;
+        }
+        let guid = unsafe { *allocated };
+        unsafe { LocalFree(allocated.cast()) };
+        Some(guid)
+    }
+
+    fn power_schemes() -> Vec<GUID> {
+        let mut schemes: Vec<GUID> = (0..256)
+            .map_while(|index| {
+                let mut guid = GUID::from_u128(0);
+                let mut size = std::mem::size_of::<GUID>() as u32;
+                let res = unsafe {
+                    PowerEnumerate(
+                        null_mut(),
+                        null(),
+                        null(),
+                        ACCESS_SCHEME,
+                        index,
+                        (&mut guid as *mut GUID).cast(),
+                        &mut size,
+                    )
+                };
+                (res == 0 && size as usize == std::mem::size_of::<GUID>()).then_some(guid)
+            })
+            .collect();
+        if schemes.is_empty() {
+            if let Some(active) = active_power_scheme() {
+                schemes.push(active);
+            }
+        }
+        schemes
+    }
+
+    /// Turns off Windows' "Require a password on wakeup" (`CONSOLELOCK`) across all power schemes
+    /// so waking from standby in the living room returns straight to Gaming Mode, recording each
+    /// scheme's previous AC/DC values so disable/uninstall can restore them verbatim.
+    fn disable_console_lock_on_wake(aster_key: &RegKey) {
+        let Ok((saved_key, _)) = aster_key.create_subkey_with_flags(
+            PREVIOUS_CONSOLE_LOCK_SUBKEY,
+            KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY,
+        ) else {
+            return;
+        };
+        let mut changed = false;
+        for scheme in power_schemes() {
+            let (mut ac, mut dc) = (1u32, 1u32);
+            let ac_ok = unsafe { PowerReadACValueIndex(null_mut(), &scheme, &SUB_NONE, &CONSOLE_LOCK, &mut ac) } == 0;
+            let dc_ok = unsafe { PowerReadDCValueIndex(null_mut(), &scheme, &SUB_NONE, &CONSOLE_LOCK, &mut dc) } == 0;
+            if (!ac_ok || ac == 0) && (!dc_ok || dc == 0) { continue; }
+            let id = format_guid(scheme.data1, scheme.data2, scheme.data3, scheme.data4);
+            if saved_key.get_value::<String, _>(&id).is_err() {
+                let _ = saved_key.set_value(&id, &format_lock_pair(ac_ok.then_some(ac), dc_ok.then_some(dc)));
+            }
+            if ac_ok && ac != 0 && unsafe { PowerWriteACValueIndex(null_mut(), &scheme, &SUB_NONE, &CONSOLE_LOCK, 0) } == 0 {
+                changed = true;
+            }
+            if dc_ok && dc != 0 && unsafe { PowerWriteDCValueIndex(null_mut(), &scheme, &SUB_NONE, &CONSOLE_LOCK, 0) } == 0 {
+                changed = true;
+            }
+        }
+        if changed {
+            if let Some(active) = active_power_scheme() {
+                unsafe { PowerSetActiveScheme(null_mut(), &active) };
+            }
+        }
+    }
+
+    /// Restores any `CONSOLELOCK` AC/DC values Aster changed when automatic sign-in was enabled.
+    fn restore_console_lock_on_wake(aster_key: &RegKey) {
+        let Ok(saved_key) = aster_key.open_subkey_with_flags(
+            PREVIOUS_CONSOLE_LOCK_SUBKEY,
+            KEY_READ | KEY_WOW64_64KEY,
+        ) else {
+            return;
+        };
+        let mut changed = false;
+        for entry in saved_key.enum_values().flatten() {
+            let (name, _) = entry;
+            let Ok(encoded) = saved_key.get_value::<String, _>(&name) else { continue };
+            let Some((d1, d2, d3, d4)) = parse_guid(&name) else { continue };
+            let Some((ac, dc)) = parse_lock_pair(&encoded) else { continue };
+            let scheme = GUID { data1: d1, data2: d2, data3: d3, data4: d4 };
+            if let Some(ac) = ac {
+                if unsafe { PowerWriteACValueIndex(null_mut(), &scheme, &SUB_NONE, &CONSOLE_LOCK, ac) } == 0 {
+                    changed = true;
+                }
+            }
+            if let Some(dc) = dc {
+                if unsafe { PowerWriteDCValueIndex(null_mut(), &scheme, &SUB_NONE, &CONSOLE_LOCK, dc) } == 0 {
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            if let Some(active) = active_power_scheme() {
+                unsafe { PowerSetActiveScheme(null_mut(), &active) };
+            }
+        }
+    }
+
     fn apply_enable(expected_account: &str, owner_hwnd: usize) -> Result<(), i32> {
         let (domain, user) = session_user().ok_or(EXIT_ACCOUNT_MISMATCH)?;
         let actual_account = format_account(&domain, &user);
@@ -641,6 +755,7 @@ mod native {
                     }
                 }
             }
+            disable_console_lock_on_wake(&aster_key);
         }
         Ok(())
     }
@@ -660,7 +775,7 @@ mod native {
             let _ = winlogon.delete_value("AutoLogonCount");
         }
 
-        // Restore Windows 11's DevicePasswordLessBuildVersion if Aster lowered it.
+        // Restore Windows 11's DevicePasswordLessBuildVersion and sleep wakeup lock if Aster changed them.
         if let Ok(aster_key) = machine.open_subkey_with_flags(ASTER_AUTOLOGON_KEY, KEY_READ | KEY_WOW64_64KEY) {
             if let Ok(prev) = aster_key.get_value::<u32, _>("PreviousPasswordLess") {
                 if let Ok(pwless) = machine.open_subkey_with_flags(
@@ -670,6 +785,7 @@ mod native {
                     let _ = pwless.set_value(PASSWORDLESS_VALUE, &prev);
                 }
             }
+            restore_console_lock_on_wake(&aster_key);
         }
         if let Ok(aster_root) = machine.open_subkey_with_flags(r"SOFTWARE\Aster", KEY_SET_VALUE | KEY_WOW64_64KEY) {
             let _ = aster_root.delete_subkey_all("AutoLogon");
@@ -698,6 +814,42 @@ mod native {
         };
         std::process::exit(code);
     }
+}
+
+/// Formats a Windows GUID into lowercase canonical `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` form.
+fn format_guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> String {
+    let tail = u64::from_be_bytes(d4);
+    format!("{d1:08x}-{d2:04x}-{d3:04x}-{:04x}-{:012x}", tail >> 48, tail & 0xffff_ffff_ffff)
+}
+
+/// Parses a canonical `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` GUID string.
+fn parse_guid(text: &str) -> Option<(u32, u16, u16, [u8; 8])> {
+    let mut parts = text.trim().split('-');
+    let (a, b, c, d, e) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || a.len() != 8 || b.len() != 4 || c.len() != 4 || d.len() != 4 || e.len() != 12 {
+        return None;
+    }
+    let d1 = u32::from_str_radix(a, 16).ok()?;
+    let d2 = u16::from_str_radix(b, 16).ok()?;
+    let d3 = u16::from_str_radix(c, 16).ok()?;
+    let hi = u16::from_str_radix(d, 16).ok()?;
+    let lo = u64::from_str_radix(e, 16).ok()?;
+    let tail = ((hi as u64) << 48) | lo;
+    Some((d1, d2, d3, tail.to_be_bytes()))
+}
+
+fn format_lock_pair(ac: Option<u32>, dc: Option<u32>) -> String {
+    let fmt = |v: Option<u32>| v.map_or_else(|| "-".to_owned(), |n| n.to_string());
+    format!("{},{}", fmt(ac), fmt(dc))
+}
+
+fn parse_lock_pair(text: &str) -> Option<(Option<u32>, Option<u32>)> {
+    let (ac, dc) = text.trim().split_once(',')?;
+    let parse_side = |s: &str| match s.trim() {
+        "-" => Some(None),
+        num => num.parse::<u32>().ok().map(Some),
+    };
+    Some((parse_side(ac)?, parse_side(dc)?))
 }
 
 /// Entry point for `aster.exe --windows-autologon ...` (elevated one-shot helper).
@@ -808,5 +960,19 @@ mod tests {
         sync_lock_marker_at(&marker, false);
         assert!(!marker.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn power_scheme_guid_and_lock_pair_round_trip() {
+        let guid_str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+        let (d1, d2, d3, d4) = parse_guid(guid_str).expect("valid GUID");
+        assert_eq!(format_guid(d1, d2, d3, d4), guid_str);
+        assert_eq!(parse_guid("not-a-guid"), None);
+        assert_eq!(parse_guid("381b4222-f694-41f0-9685-ff5bb260df2e-extra"), None);
+
+        assert_eq!(parse_lock_pair(&format_lock_pair(Some(1), Some(1))), Some((Some(1), Some(1))));
+        assert_eq!(parse_lock_pair(&format_lock_pair(Some(1), None)), Some((Some(1), None)));
+        assert_eq!(parse_lock_pair(&format_lock_pair(None, Some(0))), Some((None, Some(0))));
+        assert_eq!(parse_lock_pair("invalid"), None);
     }
 }

@@ -27,7 +27,7 @@ export const BUILTIN_TABS: { id: BuiltinTab; label: string; icon: string; option
   { id: "settings", label: "Settings", icon: "settings", required: true },
 ];
 
-export const DEFAULT_WIDGETS: WidgetId[] = ["activity", "weather", "news", "music", "audio", "apps", "notifications", "discord", "steamFriends"];
+export const DEFAULT_WIDGETS: WidgetId[] = ["activity", "weather", "news", "music", "audio", "apps", "notifications", "discord", "steamFriends", "lossless"];
 export const widgetSettingsVersion = 3;
 export function visibleWidgets(widgets?: WidgetId[], version?: number) {
   if (!widgets) return DEFAULT_WIDGETS;
@@ -39,7 +39,8 @@ export function visibleWidgets(widgets?: WidgetId[], version?: number) {
     if (olderDefault) updated.add("discord");
   }
   // Migrate only the complete previous default. Keep a custom layout opt-in.
-  if (DEFAULT_WIDGETS.every(id => id === "steamFriends" || updated.has(id))) updated.add("steamFriends");
+  if (DEFAULT_WIDGETS.every(id => id === "steamFriends" || id === "lossless" || updated.has(id))) updated.add("steamFriends");
+  if (olderDefault || widgets.includes("audio")) updated.add("lossless");
   return [...updated];
 }
 

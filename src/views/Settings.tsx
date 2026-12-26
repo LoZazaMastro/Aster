@@ -29,6 +29,7 @@ import { ActionConfirmation } from "../components/ActionConfirmation";
 import { AddGame } from "../components/AddGame";
 import { useNvidiaControls } from "../components/nvidiaControls";
 import { useRadeonControls, type RadeonScale } from "../components/amdControls";
+import { lsLabel, useLosslessScaling } from "../components/losslessScaling";
 import { AsterBackupPanel } from "../components/AsterBackupPanel";
 import { AccentSwatches, appearanceAccents, appearanceThemes, accentChoice, ThemeCards, themeChoice } from "../components/AppearanceChoices";
 import { AmazonGamesIcon } from "../components/AmazonGamesIcon";
@@ -230,7 +231,7 @@ const byteSize = (bytes: number) => new Intl.NumberFormat(locale(), {
   style: "unit", unit: bytes < 1024 ** 2 ? "kilobyte" : "megabyte", unitDisplay: "short", maximumFractionDigits: bytes < 1024 ** 2 ? 0 : 1,
 }).format(bytes < 1024 ** 2 ? Math.max(bytes ? 1 : 0, bytes / 1024) : bytes / 1024 ** 2);
 const WHERE: { category: Category; zone: Zone; rowId: string | null } = { category: "appearance", zone: "categories", rowId: null };
-const WIDGET_NAMES = { activity: "Your game", weather: "Weather", news: "News", music: "Music", audio: "Quick settings", apps: "Apps", notifications: "Notifications", discord: "Discord", steamFriends: "Steam Friends" };
+const WIDGET_NAMES = { activity: "Your game", weather: "Weather", news: "News", music: "Music", audio: "Quick settings", apps: "Apps", notifications: "Notifications", discord: "Discord", steamFriends: "Steam Friends", lossless: "Lossless Scaling" };
 const isAction = (row: Row): row is ActionRow => row.kind !== "group";
 const isExternal = (flow: Flow): flow is ExternalStore => EXTERNAL_STORES.some((store) => store.id === flow);
 
@@ -295,6 +296,7 @@ export function Settings({ active }: { active: boolean }) {
   const device = useDeviceControls(active && (category === "audio" || category === "video"), category === "audio");
   const nvidia = useNvidiaControls(active && category === "video");
   const radeon = useRadeonControls(active && category === "video");
+  const lossless = useLosslessScaling(active && category === "video");
   const [, refreshCacheControls] = useState(0);
   const notificationRows = useNotificationSettingsRows();
   const [zone, setZone] = useState<Zone>(WHERE.zone);
@@ -1036,6 +1038,34 @@ export function Settings({ active }: { active: boolean }) {
         ? { kind: "toggle", id: control.id, label: control.label, value: control.value === "1", set: (next) => control.select(next ? "1" : "0") }
         : choice(control.id, control.label, control.value, control.options.map(option => [option.id, option.label] as const), control.select))] : []),
       ...(radeon.length ? [{ kind: "group", label: "AMD Radeon" } as const, ...radeon] : []),
+      ...(lossless.status.supported || lossless.status.installed ? [
+        { kind: "group", label: "Lossless Scaling" } as const,
+        {
+          kind: "button",
+          id: "lossless-install-dll",
+          label: lsLabel(lossless.status.installed ? "Change Lossless.dll" : "Install Lossless.dll"),
+          value: lossless.status.installed
+            ? (lossless.status.dllVersion ? `v${lossless.status.dllVersion}` : "Lossless.dll")
+            : undefined,
+          detail: lossless.status.installed
+            ? `${lsLabel(lossless.status.dllSource === "imported" ? "Imported DLL" : "Detected from Steam")} · ${lsLabel("Requires Borderless Windowed mode (not Fullscreen)")}`
+            : lsLabel("Select your Lossless.dll from a Lossless Scaling installation. Games must run in Borderless Windowed mode (not Exclusive Fullscreen)."),
+          description: lsLabel("Auto-detected from Steam or import Lossless.dll manually. Games must run in Borderless Windowed mode (not Exclusive Fullscreen)."),
+          run: () => { void lossless.installDll(); },
+        } as Row,
+        ...(lossless.status.dllSource === "imported" ? [{
+          kind: "button",
+          id: "lossless-remove-dll",
+          label: lsLabel("Remove imported Lossless.dll"),
+          detail: lsLabel("Removes Aster's copied Lossless.dll (falls back to Steam if installed)."),
+          run: () => { void lossless.removeDll(); },
+        } as Row] : []),
+        ...(lossless.status.installed ? lossless.controls.map((control): Row => control.kind === "toggle"
+          ? { kind: "toggle", id: control.id, label: control.label, value: control.value, set: control.set }
+          : control.kind === "choice"
+            ? choice(control.id, control.label, control.value, control.options.map((option) => [option.id, option.label] as const), control.select)
+            : { kind: "slider", id: control.id, label: control.label, value: control.value, scale: control.scale, set: control.set }) : []),
+      ] : []),
     ],
     center: [
       { kind: "group", label: t("Widgets") },

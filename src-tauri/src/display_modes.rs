@@ -37,9 +37,10 @@ mod native {
             DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_PATH_TARGET_INFO, DISPLAYCONFIG_MODE_INFO,
             DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
         },
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID},
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HWND, LUID},
         Graphics::Gdi::{
-            ChangeDisplaySettingsExW, EnumDisplayDevicesW, EnumDisplaySettingsW, DEVMODEW, DISPLAY_DEVICEW,
+            ChangeDisplaySettingsExW, EnumDisplayDevicesW, EnumDisplaySettingsW, GetMonitorInfoW,
+            MonitorFromWindow, DEVMODEW, DISPLAY_DEVICEW, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
             CDS_FULLSCREEN, CDS_NORESET, CDS_SET_PRIMARY, CDS_TEST, CDS_UPDATEREGISTRY, DISP_CHANGE_SUCCESSFUL, DM_POSITION,
             DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICE_MIRRORING_DRIVER, DISPLAY_DEVICE_PRIMARY_DEVICE,
             DM_BITSPERPEL, DM_DISPLAYFLAGS, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
@@ -200,6 +201,31 @@ mod native {
             flags: enabled.into(),
         };
         unsafe { DisplayConfigSetDeviceInfo(&packet.header) == 0 }
+    }
+
+    fn monitor_gdi_name(hwnd: isize) -> Option<String> {
+        if hwnd == 0 { return None; }
+        let monitor = unsafe { MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST) };
+        if monitor.is_null() { return None; }
+        let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, (&mut info as *mut MONITORINFOEXW).cast()) } == 0 {
+            return None;
+        }
+        let name = contents(&info.szDevice);
+        (!name.is_empty()).then_some(name)
+    }
+
+    pub fn hdr_enabled_for_hwnd(hwnd: Option<isize>) -> bool {
+        let list = screens();
+        let target_screen = hwnd
+            .and_then(monitor_gdi_name)
+            .and_then(|gdi| list.iter().find(|screen| contents(&screen.gdi_name).eq_ignore_ascii_case(&gdi)))
+            .or_else(|| list.first());
+        target_screen
+            .and_then(|screen| screen.hdr_target)
+            .and_then(|target| hdr_state(&target))
+            .is_some_and(|(enabled, _)| enabled)
     }
 
     /// Virtual displays that Apollo-style streaming hosts attach for the length of a session.
@@ -707,4 +733,16 @@ pub fn revert() {
 #[cfg(windows)]
 pub(crate) fn virtual_display_attached() -> bool {
     native::virtual_display_attached()
+}
+
+pub(crate) fn hdr_enabled_for_hwnd(hwnd: Option<isize>) -> bool {
+    #[cfg(windows)]
+    {
+        native::hdr_enabled_for_hwnd(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
+    }
 }

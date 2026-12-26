@@ -193,6 +193,8 @@ export function clearControlCenterWindow(ticket?: number) {
   if (previous) observers.forEach(update => update());
 }
 
+export function isControlCenterDetached() { return !!panel && !panel.child.closed; }
+
 export function requestControlCenterWindowClose(restore: boolean, action?: () => void, showMain = false) {
   if (!panel) return false;
   if (exit || closingCurrent()) return true;

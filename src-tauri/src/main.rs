@@ -16,6 +16,8 @@ fn main() {
         Some("--launch-audio") => aster_lib::watch_launch_audio(),
         #[cfg(windows)]
         Some("--setup-pad") => aster_lib::run_setup_pad(),
+        #[cfg(windows)]
+        Some("--lossless-host") => aster_lib::run_lossless_host(),
         // Started elevated by the task the setup registers when its terms are accepted (Setup.cs PadTask).
         // The same task also points GOG's keys at a game Aster has moved (gog_move.rs).
         #[cfg(windows)]

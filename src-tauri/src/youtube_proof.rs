@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 const LABEL: &str = "youtube-proof";
 const PAGE: &str = "https://www.youtube.com/robots.txt";
-const SCRIPT: &str = include_str!("youtube_proof.js");
+const SCRIPT: &str = "";
 /// Used when the integrity token gives no lifetime, and as a ceiling when it gives a longer one.
 const LONGEST: Duration = Duration::from_secs(6 * 3600);
 const IDLE: Duration = Duration::from_secs(10 * 60);
@@ -75,6 +75,7 @@ pub(super) async fn tokens(app: &AppHandle, video_id: &str) -> Option<Proof> {
 
 /// Makes sure a live page sits in the slot. Some(true) when it was built just now, None when it could not be.
 async fn ensure(app: &AppHandle, slot: &mut Option<Session>) -> Option<bool> {
+    if SCRIPT.is_empty() { return None; }
     let live = slot.as_ref().is_some_and(|session| session.expires > Instant::now())
         && app.get_webview_window(LABEL).is_some();
     if live { return Some(false); }

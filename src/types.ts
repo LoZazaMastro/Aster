@@ -285,7 +285,7 @@ export interface MusicFolder {
   icon?: string;
   onHome?: boolean;
 }
-export type WidgetId = "activity" | "weather" | "news" | "music" | "audio" | "apps" | "notifications" | "discord" | "steamFriends";
+export type WidgetId = "activity" | "weather" | "news" | "music" | "audio" | "apps" | "notifications" | "discord" | "steamFriends" | "lossless";
 export type GuideId = "navigation" | "control-center-widgets" | "control-center" | "window-dashboard" | "game-music" | "launch-window" | "artwork" | "settings" | "library" | "keyboard";
 export interface EmulationGraphicsPreferences {
   graphics: "original" | "sharp" | "max";

@@ -42,13 +42,14 @@ import { NewsBoard } from "./NewsBoard";
 import { NoticeIcon, NotificationHistory } from "./NotificationHistory";
 import { NewsReader } from "./NewsReader";
 import { QuickSettingsPreview, QuickSettingsWidget, type QuickDevice, type QuickPage } from "./QuickSettingsControls";
+import { LosslessScalingPreview, LosslessScalingWidget } from "./LosslessScalingWidget";
 import { carouselMotion, useCarousel } from "./ControlCenterCarousel";
 import { headlineKey, prepareHeadline, readyHeadline, watchHeadline } from "./newsPreviewPictures";
 import "./control-center-previews.css";
 import "./discord-call-preview.css";
 
 export const WIDGET_TITLES: Record<WidgetId, string> = {
-  activity: "Your game", weather: "Weather", news: "News", music: "Music", audio: "Quick settings", apps: "Apps", notifications: "Notifications", discord: "Discord", steamFriends: "Steam Friends",
+  activity: "Your game", weather: "Weather", news: "News", music: "Music", audio: "Quick settings", apps: "Apps", notifications: "Notifications", discord: "Discord", steamFriends: "Steam Friends", lossless: "Lossless Scaling",
 };
 
 export const CENTER_PRIORITY = Layer.update + 10;
@@ -150,8 +151,9 @@ export function WidgetPageContent({ id, back, leave, device, quickPage, article,
     case "weather": return <WeatherWidget back={back} priority={CENTER_PRIORITY + 1} />;
     case "news": return <NewsWidget back={back} initialArticle={article} />;
     case "music": return <ControlCenterMusic back={back} leave={leave} active priority={CENTER_PRIORITY + 1} />;
-    case "audio": return <QuickSettingsWidget back={back} device={device} initialPage={quickPage} priority={CENTER_PRIORITY + 1} />;
+    case "audio": return <QuickSettingsWidget back={back} leave={leave} device={device} initialPage={quickPage} priority={CENTER_PRIORITY + 1} />;
     case "apps": return <AppsWidget back={back} leave={leave} />;
+    case "lossless": return <LosslessScalingWidget back={back} leave={leave} priority={CENTER_PRIORITY + 1} />;
   }
 }
 
@@ -183,8 +185,9 @@ export function WidgetPreview({ id, active, inside, onPaged, leave, expand, open
     case "notifications": return <NotificationPreview />;
     case "steamFriends": return <SteamFriendsPreview active={active} leave={leave} expand={expand} />;
     case "discord": return <DiscordPreview active={active} leave={leave} expand={expand} />;
-    case "audio": return <QuickSettingsPreview active={active} device={device} openPage={openQuickPage} priority={CENTER_PRIORITY + 1} />;
+    case "audio": return <QuickSettingsPreview active={active} leave={leave} device={device} openPage={openQuickPage} priority={CENTER_PRIORITY + 1} />;
     case "apps": return <AppsPreview leave={leave} />;
+    case "lossless": return <LosslessScalingPreview active={active} leave={leave} expand={expand} />;
   }
 }
 

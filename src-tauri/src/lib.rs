@@ -45,6 +45,8 @@ mod setup_pad;
 #[cfg(windows)]
 pub use setup_pad::{register_setup_pad_task, run_setup_pad, run_setup_pad_task};
 #[cfg(windows)]
+pub use lossless_scaling::run_lossless_host;
+#[cfg(windows)]
 mod gog_move;
 /// The elevated task's other requests: GOG's keys for a game that moved (gog_move.rs), and Ubisoft
 /// Connect's records of a game Aster installed (ubisoft_installs.rs).
@@ -254,6 +256,7 @@ mod system_monitor;
 mod power_settings;
 mod amd_controls;
 mod nvidia_controls;
+mod lossless_scaling;
 mod display_modes;
 mod display_lock;
 #[cfg(windows)]
@@ -3907,6 +3910,7 @@ pub fn run() {
             #[cfg(windows)]
             if !isolated_qa { panel_hold::start(app.handle()); }
             if !isolated_qa { guide::start(app.handle().clone()); }
+            lossless_scaling::start_debug_hud();
             // A task left by an earlier version in a folder ordinary programs can write to goes at
             // the next start, when Windows lets this account remove it; it is never used meanwhile.
             #[cfg(windows)]
@@ -4357,6 +4361,12 @@ pub fn run() {
             amd_controls::amd_controls_set,
             nvidia_controls::nvidia_controls_status,
             nvidia_controls::nvidia_controls_set,
+            lossless_scaling::lossless_scaling_status,
+            lossless_scaling::lossless_scaling_set,
+            lossless_scaling::lossless_scaling_toggle,
+            lossless_scaling::lossless_scaling_install_dll,
+            lossless_scaling::lossless_scaling_remove_dll,
+            lossless_scaling::lossless_scaling_set_debug_hud,
             system_monitor::system_monitor_end_process,
             set_volume,
             audio_endpoints,
@@ -4447,6 +4457,7 @@ pub fn run() {
         .expect("error while building Aster")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                lossless_scaling::shutdown();
                 store::finish_cache(app);
                 display_modes::revert();
                 #[cfg(windows)]

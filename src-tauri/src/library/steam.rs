@@ -8,7 +8,7 @@ use crate::model::{Art, Game, Launch};
 use crate::vdf::{self, Vdf};
 
 /// Tools and runtimes that Steam installs as "apps" but nobody wants on a game shelf.
-const BLOCKED_IDS: &[u32] = &[228980, 250820, 1070560, 1391110, 1628350, 1493710, 2180100, 1826330, 1161040];
+const BLOCKED_IDS: &[u32] = &[228980, 250820, 993090, 1070560, 1391110, 1628350, 1493710, 2180100, 1826330, 1161040];
 
 const STEAMID64_BASE: u64 = 76561197960265728;
 
@@ -71,8 +71,15 @@ pub(crate) fn app_install_dir(appid: u32) -> Option<PathBuf> {
         let apps = library.join("steamapps");
         let text = fs::read_to_string(apps.join(format!("appmanifest_{appid}.acf"))).ok()?;
         let manifest = vdf::parse(&text);
-        let folder = manifest.get("AppState")?.str("installdir")?.to_owned();
-        if folder.is_empty() || folder == "." || folder == ".." || folder.contains(['\\', '/', ':']) { return None; }
+        let state = manifest.get("AppState")?;
+        let flags: u32 = state.str("StateFlags").and_then(|s| s.parse().ok()).unwrap_or(0);
+        if flags & 4 == 0 { return None; }
+        let folder = state.str("installdir")?.to_owned();
+        if folder.is_empty() || folder == "." || folder == ".." || folder.contains(['\\', '/', ':'])
+            || folder.chars().any(char::is_control)
+        {
+            return None;
+        }
         let dir = apps.join("common").join(folder);
         dir.is_dir().then_some(dir)
     })

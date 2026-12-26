@@ -81,7 +81,7 @@ function WifiStatus({ wifi }: { wifi: NonNullable<Quick["wifi"]> }) {
 }
 
 type Zone = "actions" | "widgets";
-const defaultWidgetOrder: WidgetId[] = ["weather", "news", "activity", "music", "apps", "audio", "notifications", "discord", "steamFriends"];
+const defaultWidgetOrder: WidgetId[] = ["weather", "news", "activity", "music", "apps", "audio", "notifications", "discord", "steamFriends", "lossless"];
 const widgetsPerPage = 6;
 const widgetMove = { type: "spring", stiffness: 435, damping: 34, mass: .7 } as const;
 

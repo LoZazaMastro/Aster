@@ -2945,6 +2945,7 @@ mod native {
     }
 
     fn abort_wait(app: &AppHandle, pending: Presentation) {
+        crate::lossless_scaling::on_panel_closed(false);
         take_waiting(pending.id);
         if let Some(window) = app.get_webview_window(PANEL_WINDOW) { let _ = window.destroy(); }
         restore_main_visibility(app, pending);
@@ -2957,6 +2958,7 @@ mod native {
                 || unsafe { IsWindow(item.surface as HWND) } == 0)) { state.take() } else { None }
         };
         if let Some(pending) = pending {
+            crate::lossless_scaling::on_panel_closed(false);
             release_opening_frame(pending.id);
             restore_main_visibility(app, pending);
             if pending.phase == Phase::Visible {
@@ -4334,15 +4336,21 @@ mod native {
             return detached_refused("foreground changed");
         }
         let activation = last_user_input().map(|input| (Instant::now(), input));
+        crate::lossless_scaling::on_panel_opening();
         let focused = unsafe { SetForegroundWindow(hwnd.0) != 0 || GetForegroundWindow() == hwnd.0 };
         if !focused && !retry_panel_focus(hwnd.0, previous, request, activation.map(|(_, input)| input)) {
             *deferred = yield_game_frame(app, hwnd.0, request, true, activation.map(|(_, input)| input));
             if deferred.is_some() { return false; }
             log_panel_open(false, "separate window", hwnd.0, &request);
             let _ = popup.destroy();
+            crate::lossless_scaling::on_panel_closed(false);
             return detached_refused("focus refused by Windows");
         }
-        let Some(mut pending) = take_waiting(id) else { let _ = popup.destroy(); return detached_refused("request ended"); };
+        let Some(mut pending) = take_waiting(id) else {
+            let _ = popup.destroy();
+            crate::lossless_scaling::on_panel_closed(false);
+            return detached_refused("request ended");
+        };
         if pending.previous == previous as isize { apply_steam_origin(app, &mut pending); }
         else { pending.previous = previous as isize; pending.steam_origin = None; }
         if let Some(serial) = progress.filter(|&s| crate::launch_curtain::panel_launch() == Some(s)
@@ -4583,6 +4591,9 @@ mod native {
             abort_wait(app, pending);
             return false;
         }
+        if pending.login.is_none() {
+            crate::lossless_scaling::on_panel_opening();
+        }
         if hosted_target(original) {
             // Tao's set_focus can synthesize Alt after a denied foreground
             // request. That changes GetLastInputInfo and cancels our own UWP
@@ -4603,6 +4614,7 @@ mod native {
             if let Some(login) = pending.login { login.resume(app, foreground, true); }
             crate::window_previews::clear();
             take_waiting(pending.id);
+            crate::lossless_scaling::on_panel_closed(false);
             crate::log::warn("Home presentation could not acquire foreground focus");
             log_panel_open(pending.dashboard, "Aster's window", hwnd.0, &pending);
             return false;
@@ -4834,6 +4846,12 @@ mod native {
         let mut confirmed = None;
         crate::home_timing::mark("close-requested");
         let restored = restore_panel(app, state, restore_foreground, retry, &mut confirmed);
+        if restored || !retry {
+            let returned_to_game = restored
+                && restore_foreground
+                && state.is_some_and(|p| p.phase != Phase::Waiting && p.login.is_none());
+            crate::lossless_scaling::on_panel_closed(returned_to_game);
+        }
         crate::home_timing::mark(if unsafe { GetForegroundWindow() } as isize == state.map_or(0, |p| p.previous)
             { "close-input-returned" } else { "close-done-elsewhere" });
         if let Some(r) = state.filter(|p| restored && restore_foreground && !p.dashboard
@@ -4864,7 +4882,10 @@ mod native {
 
     fn restore_panel(app: &AppHandle, state: Option<Presentation>, restore_foreground: bool, retry: bool,
         confirmed: &mut Option<u32>) -> bool {
-        let Some(mut request) = state else { thaw_under_panel(std::ptr::null_mut()); return true };
+        let Some(mut request) = state else {
+            thaw_under_panel(std::ptr::null_mut());
+            return true;
+        };
         if let Some(press) = request.closing_guide.take().filter(|_| restore_foreground) {
             recover_closing_panel(&request, press);
         }

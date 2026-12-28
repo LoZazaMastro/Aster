@@ -1,0 +1,21 @@
+/* Shared by every proposal: Aster's own typeface, ink and one yellow. */
+@font-face { font-family: "Flex"; src: url("flex.woff2") format("woff2"); font-weight: 100 1000; font-stretch: 25% 151%; font-display: block; }
+:root { --bg: #1c1c1e; --deep: #0b0b0c; --ink: #f4f4f1; --ink-2: #b4b4ae; --ink-3: #85857f; --line: rgba(244,244,241,.13); --fill: rgba(244,244,241,.07); --accent: #ffcf12; --a: #7fdc5a; }
+* { box-sizing: border-box; margin: 0; }
+html { background: var(--bg); color-scheme: dark; -webkit-text-size-adjust: 100%; }
+body { font-family: "Flex", system-ui, sans-serif; color: var(--ink); font-size: 18px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+img { display: block; max-width: 100%; }
+a { color: inherit; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 10px; }
+h1, h2, h3 { text-wrap: balance; }
+.ico { width: 1.25em; height: 1.25em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.btn { display: inline-flex; align-items: center; gap: .6em; height: 48px; padding: 0 22px 0 18px; border-radius: 999px; background: #242426; box-shadow: inset 0 0 0 1.5px rgba(244,244,241,.2); font-weight: 620; font-size: 17px; text-decoration: none; white-space: nowrap; transition: background .2s; }
+.btn:hover { background: #303033; }
+.btn .ico { color: var(--accent); }
+.btn.main { background: var(--ink); color: #161617; box-shadow: none; }
+.btn.main:hover { background: #fff; }
+.btn.main .ico { color: inherit; }
+.btn .kofi { width: 1.3em; height: 1.3em; fill: #ff5e5b; stroke: none; }
+.glyph { display: inline-grid; place-items: center; width: 1.45em; height: 1.45em; border-radius: 50%; color: var(--a); box-shadow: inset 0 0 0 .13em currentColor; font-size: .92em; font-weight: 750; line-height: 1; vertical-align: -.08em; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }

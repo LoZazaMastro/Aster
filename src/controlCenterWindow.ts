@@ -245,17 +245,17 @@ export function completeControlCenterWindowClose() {
         closing.detach();
         if (request.showMain) request.action?.();
       });
-      if (!await restoreGuide(request.restore, closing.ticket).catch(() => false)) {
+      const showMain = request.showMain && !request.restore;
+      if (!await restoreGuide(request.restore, closing.ticket, showMain).catch(() => false)) {
         if (panel !== closing) return;
         if (request.restore) toast(t("Could not return to the game"), "warn");
-        await restoreGuide(false, closing.ticket).catch(() => false);
+        await restoreGuide(false, closing.ticket, request.showMain).catch(() => false);
       }
       if (panel !== closing) return;
     } finally {
       if (panel === closing) clearControlCenterWindow();
       if (finishing === closing) finishing = undefined;
     }
-    if (request.showMain) await invoke("guide_show_main", { releasedTicket: closing.ticket }).catch(() => {});
-    else request.action?.();
+    if (!request.showMain) request.action?.();
   })();
 }

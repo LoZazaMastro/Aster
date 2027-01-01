@@ -57,9 +57,13 @@ export function presentGuide(requestId: number) {
   return isTauri ? invoke<boolean>("guide_present", { requestId }) : Promise.resolve(false);
 }
 
-export async function restoreGuide(restoreForeground = true, requestId?: number) {
+export async function restoreGuide(restoreForeground = true, requestId?: number, showMain = false) {
   const owner = guide;
-  const restored = !isTauri || await invoke<boolean>("guide_restore", { restoreForeground, requestId });
+  const restored = !isTauri || await invoke<boolean>("guide_restore", {
+    restoreForeground,
+    requestId,
+    ...(showMain ? { showMain: true } : {}),
+  });
   if (restored && owner && (requestId === undefined || owner.id === requestId)) owner.finished = true;
   return restored;
 }

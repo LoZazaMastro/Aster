@@ -17,7 +17,7 @@ function harness() {
     const value = typeof next === "function" ? next({ overlay }) : next;
     if ("overlay" in value) overlay = value.overlay;
   } };
-  const restoreGuide = (restore, ticket) => new Promise(resolve => restores.push({ restore, ticket, resolve }));
+  const restoreGuide = (restore, ticket, showMain = false) => new Promise(resolve => restores.push({ restore, ticket, showMain, resolve }));
   const timers = { setTimeout: () => 1, clearTimeout() {} };
   const api = runInNewContext(script + `
     ;({ ownsControlCenterWindow, clearControlCenterWindow, requestControlCenterWindowClose, completeControlCenterWindowClose, reversePanelExit,
@@ -129,7 +129,7 @@ test("a second close press during the same close is absorbed, not queued", async
   await settle();
 });
 
-test("opening a Discord contact releases the panel without asking to restore a game", async () => {
+test("opening a Discord contact or Settings hands focus to main atomically inside restoreGuide", async () => {
   const { api, restores, toasts, commands, settle } = harness();
   let opened = 0;
   api.open(7);
@@ -140,11 +140,11 @@ test("opening a Discord contact releases the panel without asking to restore a g
   await settle();
   assert.equal(opened, 1);
   assert.deepEqual(toasts, []);
-  assert.deepEqual(restores.map(r => [r.ticket, r.restore]), [[7, false], [7, false]]);
+  assert.deepEqual(restores.map(r => [r.ticket, r.restore, r.showMain]), [[7, false, true], [7, false, true]]);
   restores[1].resolve(true);
   await settle();
   assert.equal(opened, 1);
-  assert.deepEqual(commands, [["guide_show_main", 7]]);
+  assert.deepEqual(commands, []);
 });
 
 test("a late contact release does not put the main window over the reopened popup", async () => {
@@ -193,6 +193,11 @@ test("the restore loop treats a superseded return as handed over", () => {
   assert.ok(appReturn);
   assert.match(appReturn[1], /reclaim_app_window\(p\.previous, p\.surface, p\.previous_creation,/);
   assert.doesNotMatch(appReturn[1], /main_windows\(/);
+  // Leaving a detached popup for main (e.g. Settings) must focus main before destroying the popup,
+  // so Windows never briefly restores foreground to the game underneath.
+  const detachedStart = guide.indexOf("if request.detached {");
+  const detachedRestore = guide.slice(detachedStart, guide.indexOf("let Some(window) = app.get_window(\"main\")", detachedStart));
+  assert.match(detachedRestore, /if show_main && !restore_foreground \{\s*focus_main_window\(app, request\.cloaked\);[\s\S]*?if let Some\(window\) = app\.get_webview_window\(PANEL_WINDOW\) \{ let _ = window\.destroy\(\); \}/);
 });
 
 // The inline panel uses separate Home and menu handlers. Hold their IPC calls

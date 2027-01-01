@@ -5731,12 +5731,27 @@ mod native {
         });
     }
 
-    pub fn restore(app: &AppHandle, restore_foreground: bool, retry: bool) -> bool {
+    /// Brings Aster's main window to the foreground while the detached Control Center popup
+    /// is still alive and owns Windows foreground rights, so retiring the popup never bounces
+    /// foreground focus back to the game underneath.
+    pub(super) fn focus_main_window(app: &AppHandle, cloaked: bool) {
+        let Some(main) = app.get_window("main") else { return };
+        let Ok(hwnd) = main.hwnd() else { return };
+        if cloaked { cloak(hwnd.0, false); }
+        let _ = main.unminimize();
+        let _ = main.show();
+        if unsafe { GetForegroundWindow() } != hwnd.0 {
+            crate::launcher::focus_window_firmly(hwnd.0);
+        }
+        if let Some(view) = app.get_webview("main") { let _ = view.set_focus(); }
+    }
+
+    pub fn restore(app: &AppHandle, restore_foreground: bool, retry: bool, show_main: bool) -> bool {
         let state = *PRESENTATION.lock().unwrap();
         if let Some(p) = state { release_opening_frame(p.id); }
         let mut confirmed = None;
         crate::home_timing::mark("close-requested");
-        let restored = restore_panel(app, state, restore_foreground, retry, &mut confirmed);
+        let restored = restore_panel(app, state, restore_foreground, retry, show_main, &mut confirmed);
         crate::home_timing::mark(if unsafe { GetForegroundWindow() } as isize == state.map_or(0, |p| p.previous)
             { "close-input-returned" } else { "close-done-elsewhere" });
         if let Some(r) = state.filter(|p| restored && restore_foreground && !p.dashboard
@@ -5766,7 +5781,7 @@ mod native {
     }
 
     fn restore_panel(app: &AppHandle, state: Option<Presentation>, restore_foreground: bool, retry: bool,
-        confirmed: &mut Option<u32>) -> bool {
+        show_main: bool, confirmed: &mut Option<u32>) -> bool {
         let Some(mut request) = state else { thaw_under_panel(std::ptr::null_mut()); return true };
         if let Some(press) = request.closing_guide.take().filter(|_| restore_foreground) {
             recover_closing_panel(&request, press);
@@ -5775,7 +5790,12 @@ mod native {
         thaw_under_panel(request.previous as HWND);
         if request.phase == Phase::Waiting {
             take_waiting(request.id);
-            abort_wait(app, request);
+            if show_main && !restore_foreground {
+                focus_main_window(app, request.cloaked);
+                if let Some(window) = app.get_webview_window(PANEL_WINDOW) { let _ = window.destroy(); }
+            } else {
+                abort_wait(app, request);
+            }
             return true;
         }
         if request.detached {
@@ -5813,7 +5833,11 @@ mod native {
                 }
             }
             *PRESENTATION.lock().unwrap() = None;
-            restore_main_visibility(app, request);
+            if show_main && !restore_foreground {
+                focus_main_window(app, request.cloaked);
+            } else {
+                restore_main_visibility(app, request);
+            }
             // During a launch the finestra d'avvio goes on top, right under the popup, before the popup goes.
             if crate::launch_curtain::covering_main() {
                 if let Some(main) = app.get_window("main") {
@@ -6087,7 +6111,7 @@ pub(crate) async fn guide_show_main(app: AppHandle, caller: tauri::Webview, rele
             // A delayed popup release must not steal focus from the next Home.
             // The dashboard also calls this command to recover its own visible window.
             if released_ticket.is_none_or(native::latest_panel_released) {
-                crate::launcher::to_front(app);
+                native::focus_main_window(app, false);
             }
         }).await
     }
@@ -6130,13 +6154,13 @@ pub(crate) fn panel_window_event(window: &tauri::Window, event: &tauri::WindowEv
 }
 
 pub async fn guide_restore(app: AppHandle, restore_foreground: Option<bool>) -> Result<bool, String> {
-    commands::guide_restore(app, restore_foreground, None).await
+    commands::guide_restore(app, restore_foreground, None, None).await
 }
 
 pub(crate) mod commands {
     #[tauri::command]
-    pub async fn guide_restore(app: tauri::AppHandle, restore_foreground: Option<bool>, request_id: Option<u32>) -> Result<bool, String> {
-        super::restore_request(app, restore_foreground, request_id).await
+    pub async fn guide_restore(app: tauri::AppHandle, restore_foreground: Option<bool>, request_id: Option<u32>, show_main: Option<bool>) -> Result<bool, String> {
+        super::restore_request(app, restore_foreground, request_id, show_main).await
     }
 }
 
@@ -6178,10 +6202,11 @@ fn closing_for_a_tab_accepts_only_an_already_released_panel() {
     assert!(!released_before_close(false, None, None));
 }
 
-async fn restore_request(app: AppHandle, restore_foreground: Option<bool>, request_id: Option<u32>) -> Result<bool, String> {
+async fn restore_request(app: AppHandle, restore_foreground: Option<bool>, request_id: Option<u32>, show_main: Option<bool>) -> Result<bool, String> {
     #[cfg(windows)]
     {
         let restore_foreground = restore_foreground.unwrap_or(true);
+        let show_main = !restore_foreground && show_main.unwrap_or(false);
         // Exclusive fullscreen titles may replace their HWND asynchronously after activation, and
         // may take about 1.5 s to give the display back (Fall Guys at 4K: 1453 ms). Home during the
         // wait no longer depends on this budget: it ends the return (`superseded`).
@@ -6216,6 +6241,9 @@ async fn restore_request(app: AppHandle, restore_foreground: Option<bool>, reque
                 // panel, unfreeze its game or discard its live previews.
                 let current = native::current_request();
                 if released_before_close(restore_foreground, owner, current) {
+                    if show_main && owner.is_some_and(native::latest_panel_released) {
+                        native::focus_main_window(app, false);
+                    }
                     return Some(Ok((true, false)));
                 }
                 if current != owner { return None; }
@@ -6228,7 +6256,7 @@ async fn restore_request(app: AppHandle, restore_foreground: Option<bool>, reque
                 let release = expired && owner.is_some_and(native::dashboard_switch_pending);
                 if release { crate::log::warn("Dashboard released with display switch still pending"); }
                 let preserve = !restore_foreground && request_id.is_some_and(native::waiting_center);
-                let restored = native::restore(app, restore_foreground && !release, attempt + 1 < ATTEMPTS);
+                let restored = native::restore(app, restore_foreground && !release, attempt + 1 < ATTEMPTS, show_main);
                 if restored && !preserve { crate::window_previews::clear(); }
                 Some(Ok((restored, restore_foreground && !release)))
             }).await?.transpose()?;
@@ -6259,7 +6287,7 @@ async fn restore_request(app: AppHandle, restore_foreground: Option<bool>, reque
         Ok(false)
     }
     #[cfg(not(windows))]
-    { let _ = (app, restore_foreground, request_id); Ok(true) }
+    { let _ = (app, restore_foreground, request_id, show_main); Ok(true) }
 }
 
 #[cfg(windows)]

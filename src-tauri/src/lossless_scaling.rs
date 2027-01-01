@@ -531,6 +531,15 @@ fn fills_most(window: windows_sys::Win32::Foundation::HWND) -> bool {
     known && area(&rect) * 2 >= area(&screen.rcMonitor)
 }
 
+/// Whether the library is still occupying the screen while the game is behind another window.
+/// A wedged `state=1` after a rapid focus bounce can leave its topmost window visible over a
+/// non-topmost foreground window (such as Aster's Settings); while a topmost Control Center popup
+/// is in front, `under_notices` keeps any paused picture underneath it.
+#[cfg(any(windows, test))]
+fn still_covering(state: Option<i32>, picture_visible: bool, panel: bool, front_topmost: bool) -> bool {
+    state == Some(2) || (picture_visible && (!panel || !front_topmost))
+}
+
 /// Whether something of Aster's is over the game, or the game rests around a sleep.
 #[cfg(windows)]
 fn set_aside() -> bool { crate::panel_hold::active() && !crate::panel_hold::for_voice() || crate::sleep_rest::active() || crate::guide::presented() || crate::launch_curtain::covering_main() }
@@ -544,7 +553,7 @@ fn signs() -> (isize, bool, Option<i32>, isize, bool) {
 
 #[cfg(windows)]
 fn follow(app: AppHandle, id: String, delay: Duration, turn: u64) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TOPMOST};
     /// A game Aster has just started is not in the list at once.
     const APPEARS: Duration = Duration::from_secs(20);
     // An emulated game, or one added from a shortcut, has no folder or program of its own to be told by.
@@ -621,8 +630,9 @@ fn follow(app: AppHandle, id: String, delay: Duration, turn: u64) {
             }
             // It leaves by itself when the game loses the front. Should it not, the panel would be under its picture.
             let patience = Duration::from_millis(if panel { 250 } else { 900 });
+            let picture = host::picture();
             // It may have come up over the panel that was just opened.
-            if let Some(picture) = host::picture().filter(|_| panel) { crate::in_game_picture::under_notices(picture); }
+            if let Some(picture) = picture.filter(|_| panel) { crate::in_game_picture::under_notices(picture); }
             // Ready behind the panel: when that closes only the game is left to be asked for.
             if panel && !prepared && host::state().is_none() {
                 prepared = true;
@@ -643,8 +653,16 @@ fn follow(app: AppHandle, id: String, delay: Duration, turn: u64) {
                     }
                 } else { rest = Duration::from_millis(100); }
             }
-            if host::state() != Some(2) { behind = None; }
-            else if behind.get_or_insert_with(Instant::now).elapsed() > patience { let_go(); }
+            let front_window = unsafe { GetForegroundWindow() };
+            let front_topmost = !front_window.is_null()
+                && unsafe { GetWindowLongPtrW(front_window, GWL_EXSTYLE) } & WS_EX_TOPMOST as isize != 0;
+            if !still_covering(host::state(), picture.is_some(), panel, front_topmost) { behind = None; }
+            else if behind.get_or_insert_with(Instant::now).elapsed() > patience {
+                if host::state() != Some(2) {
+                    crate::log::info("Lossless Scaling: its picture stayed visible while paused, letting go");
+                }
+                let_go();
+            }
             continue;
         };
         behind = None;
@@ -868,5 +886,21 @@ mod tests {
         assert_eq!(next_step(Some(2), false, SETTLED), Step::Again);
         assert_eq!(next_step(Some(1), true, SETTLED), Step::Wait);
         assert_eq!(next_step(Some(1), true, RETURN), Step::Again);
+    }
+
+    #[test]
+    fn a_visible_overlay_left_behind_in_pause_is_released() {
+        // Active scaling always yields when the game loses foreground.
+        assert!(still_covering(Some(2), false, false, false));
+        assert!(still_covering(Some(2), true, true, true));
+        // A clean pause hides its window and stays ready for instant resume.
+        assert!(!still_covering(Some(1), false, false, false));
+        assert!(!still_covering(Some(1), false, true, false));
+        // Under a topmost Control Center popup, under_notices keeps any paused picture underneath.
+        assert!(!still_covering(Some(1), true, true, true));
+        // Over a non-topmost foreground window (Settings or inline Control Center), a visible overlay covers it.
+        assert!(still_covering(Some(1), true, false, false));
+        assert!(still_covering(Some(1), true, false, true));
+        assert!(still_covering(Some(1), true, true, false));
     }
 }

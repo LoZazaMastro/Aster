@@ -1072,7 +1072,7 @@ mod native {
         assert_eq!(user_input(20, u32::MAX - 30, u32::MAX - 10), u32::MAX - 30);
     }
 
-    fn raw_input_tick() -> Option<u32> { crate::person_input::keys() }
+    fn raw_input_tick() -> Option<u32> { crate::person_input::keys().map(crate::launcher::strip_own_key) }
 
     pub(super) fn near_pad(tick: u32) -> bool { explained_by_pad(tick, PAD_HELD_TICK.load(Ordering::Acquire)) }
 

@@ -2415,8 +2415,9 @@ pub(crate) fn main_windows(pids: &[u32]) -> Vec<windows_sys::Win32::Foundation::
 
 #[cfg(windows)]
 fn focus_window_of(pids: &[u32]) -> bool {
-    let Some(&hwnd) = main_windows(pids).first() else { return false };
-    focus_window(hwnd)
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
+    let Some(&hwnd) = main_windows(pids).iter().find(|&&hwnd| unsafe { IsHungAppWindow(hwnd) == 0 }) else { return false };
+    focus_window_firmly(hwnd)
 }
 
 #[tauri::command]
@@ -2490,11 +2491,17 @@ fn without_own_key(raw: u32, own: u64) -> u32 {
     if own != 0 && raw.wrapping_sub(sent) <= 60 { before } else { raw }
 }
 
+/// Removes Aster's own silent key from a raw Windows input tick so focus recovery never looks like player input.
+#[cfg(windows)]
+pub(crate) fn strip_own_key(raw: u32) -> u32 {
+    without_own_key(raw, OWN_KEY.load(Ordering::Acquire))
+}
+
 /// When the keyboard, the mouse or the pad was last used, never Aster's own silent key nor a pad nobody holds.
 /// Every check that asks whether the player has touched something since a moment reads this one.
 #[cfg(windows)]
 pub(crate) fn player_input_tick() -> Option<u32> {
-    crate::person_input::tick().map(|tick| without_own_key(tick, OWN_KEY.load(Ordering::Acquire)))
+    crate::person_input::tick().map(strip_own_key)
 }
 
 /// Called right before Aster sends its silent key.
@@ -2521,10 +2528,10 @@ fn asters_silent_key_is_not_the_players_input() {
 pub(crate) fn focus_window_firmly(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow, SetForegroundWindow};
     if focus_window(hwnd) { return true; }
     unsafe {
-        if hwnd.is_null() { return false; }
+        if hwnd.is_null() || IsHungAppWindow(hwnd) != 0 { return false; }
         let front = GetForegroundWindow();
         let mut front_pid = 0;
         let front_thread = if front.is_null() { 0 } else { GetWindowThreadProcessId(front, &mut front_pid) };
@@ -4095,6 +4102,30 @@ fn focus_recovery_due(empty_for: Duration, tries: u8) -> bool {
     tries < EMPTY_FRONT_TRIES && empty_for >= EMPTY_FRONT_GRACE * (u32::from(tries) + 1)
 }
 
+/// Tracks how long no visible window has held the foreground while focus recovery is armed.
+/// Whenever recovery is paused (launch curtain, Home panel, non-gaming mode, or no single game running),
+/// the timer resets so a fresh grace window begins once recovery is armed again.
+#[derive(Default)]
+struct EmptyFront {
+    since: Option<Instant>,
+    tries: u8,
+}
+
+impl EmptyFront {
+    fn reset(&mut self) {
+        self.since = None;
+        self.tries = 0;
+    }
+
+    fn due(&mut self, now: Instant) -> Option<(Duration, u8)> {
+        let since = *self.since.get_or_insert(now);
+        let elapsed = now.saturating_duration_since(since);
+        if !focus_recovery_due(elapsed, self.tries) { return None; }
+        self.tries += 1;
+        Some((elapsed, self.tries))
+    }
+}
+
 /// Valve's gamescope never leaves input focus empty while a game runs: it falls back to the game's window.
 /// Andrea, 16 Dec (Assassin's Creed Syndicate): after the game's display mode changes Windows had no window
 /// in front for a minute and a half, so the game was gone and the pad reached nothing. Aster brings the one
@@ -4102,8 +4133,7 @@ fn focus_recovery_due(empty_for: Duration, tries: u8) -> bool {
 #[cfg(windows)]
 fn keep_game_in_front(app: AppHandle) {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    let mut empty_since: Option<Instant> = None;
-    let mut tries = 0u8;
+    let mut empty = EmptyFront::default();
     let mut tick = 0u32;
     let mut screen_kept_on = false;
     let mut hang = signals::HangWatch::default();
@@ -4134,27 +4164,27 @@ fn keep_game_in_front(app: AppHandle) {
         // front, and that counts as empty here too.
         // The foreground can also be held by a window nobody sees.
         let owner = window_owner(front);
-        if !front.is_null() && owner != 0 && !unseen_in_front(front) && !game_return::desktop_in_front() {
-            empty_since = None;
-            tries = 0;
+        if (!front.is_null() && owner != 0 && !unseen_in_front(front) && !game_return::desktop_in_front())
+            || !crate::gaming_mode::active() || crate::guide::presented()
+            || crate::launch_curtain::covering_main() || crate::sleep_rest::active()
+            || crate::launch_curtain::preparing_cover() || !crate::app_controller::input_desktop_matches()
+        {
+            empty.reset();
             continue;
         }
-        let now = Instant::now();
-        let since = *empty_since.get_or_insert(now);
-        if !focus_recovery_due(now.saturating_duration_since(since), tries) { continue; }
-        if !crate::gaming_mode::active() || crate::guide::presented() || crate::launch_curtain::covering_main()
-            || crate::sleep_rest::active()
-            || crate::launch_curtain::preparing_cover() || !crate::app_controller::input_desktop_matches() { continue; }
         let state = app.state::<AppState>();
         let running: Vec<String> = state.running.lock().unwrap_or_else(|e| e.into_inner()).iter()
             .filter(|session| session.detected).map(|session| session.id.clone()).collect();
         let games: Vec<String> = running.into_iter()
             .filter(|id| crate::find_game(&state, id).is_some_and(|game| !game.is_app())).collect();
-        let [id] = games.as_slice() else { continue };
-        tries += 1;
+        let [id] = games.as_slice() else {
+            empty.reset();
+            continue;
+        };
+        let Some((elapsed, tries)) = empty.due(Instant::now()) else { continue };
         let back = switch_to(&app, id);
         crate::log::warn(&format!("focus keeper: no game window in front for {} ms during {id}; game brought back={back} (try {tries})",
-            now.saturating_duration_since(since).as_millis()));
+            elapsed.as_millis()));
         if !back && tries == EMPTY_FRONT_TRIES {
             crate::log::warn("focus keeper: the game would not come forward; Aster comes forward instead");
             to_front(&app);
@@ -6862,6 +6892,24 @@ mod tests {
         assert!(focus_recovery_due(ms(3000), 1));
         assert!(focus_recovery_due(ms(4500), 2));
         assert!(!focus_recovery_due(ms(60_000), 3));
+    }
+
+    #[test]
+    fn empty_front_resets_while_paused_so_retries_are_not_burned_at_once() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut empty = EmptyFront::default();
+        // Resetting while the launch curtain owns focus clears any accumulated wait.
+        assert_eq!(empty.due(at(0)), None);
+        empty.reset();
+        assert_eq!(empty.due(at(17_000)), None);
+        assert_eq!(empty.due(at(18_400)), None);
+        assert_eq!(empty.due(at(18_500)), Some((Duration::from_millis(1500), 1)));
+        // The next retry waits for the second grace step rather than firing immediately.
+        assert_eq!(empty.due(at(18_750)), None);
+        assert_eq!(empty.due(at(20_000)), Some((Duration::from_millis(3000), 2)));
+        assert_eq!(empty.due(at(21_500)), Some((Duration::from_millis(4500), 3)));
+        assert_eq!(empty.due(at(25_000)), None);
     }
 
     #[cfg(windows)]

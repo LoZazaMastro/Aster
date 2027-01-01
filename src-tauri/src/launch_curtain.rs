@@ -3806,7 +3806,7 @@ fn restore_early_minimized_renderer(serial: u64, guard: &LaunchGuard, surface: S
     {
         return None;
     }
-    Some(crate::launcher::focus_window(surface.hwnd))
+    Some(crate::launcher::focus_window_firmly(surface.hwnd))
 }
 
 /// How long after the reveal Aster keeps handing the front back to the game.
@@ -3881,7 +3881,7 @@ fn keep_game_in_front(id: String, surface: Surface, main: Option<HWND>, serial: 
                     panel_intervened(), unsafe { GetForegroundWindow() } == front) { return; }
             last_try = Some(Instant::now());
             tries += 1;
-            let accepted = crate::launcher::focus_window(window);
+            let accepted = crate::launcher::focus_window_firmly(window);
             crate::log::info(&format!("launch {id}: the game lost the front after the reveal (minimized={minimized}); \
                 put back in front requested={accepted}"));
         }
@@ -4349,7 +4349,7 @@ pub fn watch(app: AppHandle, game: Game, pid: Option<u32>, limit: Duration, hold
                                 && crate::guide::input_without_pad() == Some(input)
                                 && unsafe { GetForegroundWindow() } == front {
                                 last_refocus = Some(Instant::now());
-                                let requested = crate::launcher::focus_window(surface.hwnd);
+                                let requested = crate::launcher::focus_window_firmly(surface.hwnd);
                                 crate::log::info(&format!("launch display handoff: pid={} minimized={minimized} requested={requested}", surface.game));
                                 crate::diagnostics::record_window_event("renderer-focus-retry");
                             }
@@ -4389,7 +4389,7 @@ pub fn watch(app: AppHandle, game: Game, pid: Option<u32>, limit: Duration, hold
                     {
                         *tries += 1;
                         *last = Some(Instant::now());
-                        let accepted = crate::launcher::focus_window(surface.hwnd);
+                        let accepted = crate::launcher::focus_window_firmly(surface.hwnd);
                         crate::log::info(&format!("launch {}: the game minimized itself after the reveal; put back in front requested={accepted} try={}",
                             game.id, tries));
                     }
@@ -4454,7 +4454,7 @@ pub fn watch(app: AppHandle, game: Game, pid: Option<u32>, limit: Duration, hold
                     if last_refocus.is_none_or(|at: Instant| at.elapsed() >= CLIENT_POLL) && may_focus_automatically(serial, false)
                         && crate::app_controller::input_desktop_matches() && unsafe { GetForegroundWindow() } == front
                     {
-                        let requested = crate::launcher::focus_window(surface.hwnd);
+                        let requested = crate::launcher::focus_window_firmly(surface.hwnd);
                         if last_refocus.is_none() {
                             crate::log::info(&format!("launch {}: the game lost the front after the reveal (to Aster={aster_in_front}), put back requested={requested}",
                                 game.id));
@@ -4476,7 +4476,7 @@ pub fn watch(app: AppHandle, game: Game, pid: Option<u32>, limit: Duration, hold
                         reveal_retry_ends.get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
                         fullscreen_reveal = Some((surface.hwnd, surface.thread, surface.game, surface.birth));
                         let requested = crate::app_controller::input_desktop_matches()
-                            && window_process(surface.hwnd) == surface.owner && crate::launcher::focus_window(surface.hwnd);
+                            && window_process(surface.hwnd) == surface.owner && crate::launcher::focus_window_firmly(surface.hwnd);
                         crate::log::info(&format!("launch {}: fullscreen focus temporarily lost (game pid {}, restore requested={requested})",
                             game.id, surface.game));
                         continue;
@@ -4524,7 +4524,7 @@ pub fn watch(app: AppHandle, game: Game, pid: Option<u32>, limit: Duration, hold
                         if down && last_refocus.is_none_or(|at: Instant| at.elapsed() >= pause)
                             && crate::app_controller::input_desktop_matches() && unsafe { GetForegroundWindow() } == front
                         {
-                            let requested = crate::launcher::focus_window(surface.hwnd);
+                            let requested = crate::launcher::focus_window_firmly(surface.hwnd);
                             if last_refocus.is_none() {
                                 crate::log::info(&format!("launch {}: the revealed game lost the front (display change); kept, put back requested={requested}",
                                     game.id));

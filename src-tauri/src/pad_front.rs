@@ -156,7 +156,7 @@ pub(crate) fn give_front(last: u32) {
         .or_else(|| search.found.first());
     let Some(&(window, pid)) = choice else { return };
     if !unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.is_null() { return; }
-    let given = crate::launcher::focus_window(window);
+    let given = crate::launcher::focus_window_firmly(window);
     crate::log::info(&format!("no window in front: given to pid={pid} class={} accepted={given} last_pid={last}", class(window)));
 }
 

@@ -48,6 +48,7 @@ mod native {
             ffi::OsStringExt,
             io::{AsRawHandle, FromRawHandle, OwnedHandle},
         },
+        path::{Path, PathBuf},
         sync::{
             atomic::{AtomicU8, Ordering},
             mpsc::{self, SyncSender},
@@ -142,6 +143,66 @@ mod native {
         None
     }
 
+    fn strip_verbatim(path: &Path) -> &Path {
+        let Some(text) = path.to_str() else {
+            return path;
+        };
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            let bytes = rest.as_bytes();
+            if bytes.first().is_some_and(u8::is_ascii_alphabetic)
+                && bytes.get(1) == Some(&b':')
+                && bytes.get(2) == Some(&b'\\')
+            {
+                return Path::new(rest);
+            }
+        }
+        path
+    }
+
+    /// `Setup.cs` moves a running `aster.exe` aside to `aster.exe.<32-hex>.aster-old` during
+    /// `--update`; the sign-in launcher keeps running under that renamed image until reboot.
+    fn is_moved_aside_name(parent: &str, own: &str) -> bool {
+        let Some(prefix) = parent.get(..own.len()) else {
+            return false;
+        };
+        if !prefix.eq_ignore_ascii_case(own) {
+            return false;
+        }
+        let Some(rest) = parent.get(own.len()..).and_then(|tail| tail.strip_prefix('.')) else {
+            return false;
+        };
+        let Some(guid) = rest.get(..32) else {
+            return false;
+        };
+        let Some(suffix) = rest.get(32..) else {
+            return false;
+        };
+        guid.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && suffix.eq_ignore_ascii_case(".aster-old")
+    }
+
+    fn same_or_replaced_executable(parent: &Path, own: &Path) -> bool {
+        let (parent, own) = (strip_verbatim(parent), strip_verbatim(own));
+        if parent.as_os_str().eq_ignore_ascii_case(own.as_os_str()) {
+            return true;
+        }
+        let (Some(parent_dir), Some(own_dir)) = (parent.parent(), own.parent()) else {
+            return false;
+        };
+        if !parent_dir.is_absolute()
+            || !parent_dir.as_os_str().eq_ignore_ascii_case(own_dir.as_os_str())
+        {
+            return false;
+        }
+        let (Some(parent_name), Some(own_name)) = (
+            parent.file_name().and_then(OsStr::to_str),
+            own.file_name().and_then(OsStr::to_str),
+        ) else {
+            return false;
+        };
+        is_moved_aside_name(parent_name, own_name)
+    }
+
     fn same_executable(pid: u32) -> bool {
         let Some(own) = std::env::current_exe().ok() else {
             return false;
@@ -159,9 +220,8 @@ mod native {
         {
             return false;
         }
-        OsString::from_wide(&image[..size as usize])
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&own.to_string_lossy())
+        let parent = PathBuf::from(OsString::from_wide(&image[..size as usize]));
+        same_or_replaced_executable(&parent, &own)
     }
 
     fn inherited_writer() -> Option<File> {
@@ -425,6 +485,40 @@ mod native {
             assert!(!mark(&channel, 2, b'P'));
             channel.sender.try_send(b'U').unwrap();
             assert_eq!(queue.try_iter().collect::<Vec<_>>(), b"PWU");
+        }
+
+        #[test]
+        fn parent_matches_same_executable_or_update_backup_in_same_folder() {
+            let own = Path::new(r"C:\Program Files\Aster\aster.exe");
+            for accepted in [
+                r"C:\Program Files\Aster\aster.exe",
+                r"c:\program files\aster\ASTER.EXE",
+                r"\\?\C:\Program Files\Aster\aster.exe",
+                r"C:\Program Files\Aster\aster.exe.0123456789abcdef0123456789abcdef.aster-old",
+                r"c:\program files\aster\ASTER.EXE.0123456789ABCDEF0123456789abcdef.ASTER-OLD",
+                r"\\?\C:\Program Files\Aster\aster.exe.0123456789abcdef0123456789abcdef.aster-old",
+            ] {
+                assert!(same_or_replaced_executable(Path::new(accepted), own), "{accepted}");
+            }
+            for rejected in [
+                r"C:\Temp\aster.exe",
+                r"C:\Temp\aster.exe.0123456789abcdef0123456789abcdef.aster-old",
+                r"C:\Program Files\Aster\sub\aster.exe.0123456789abcdef0123456789abcdef.aster-old",
+                r"C:\Program Files\Aster\other.exe.0123456789abcdef0123456789abcdef.aster-old",
+                r"C:\Program Files\Aster\aster.exe.official.bak",
+                r"C:\Program Files\Aster\aster.exe.0123456789abcdef0123456789abcde.aster-old",
+                r"C:\Program Files\Aster\aster.exe.0123456789abcdef0123456789abcdef0.aster-old",
+                r"C:\Program Files\Aster\aster.exe.0123456789abcdef0123456789abcdeg.aster-old",
+                r"C:\Program Files\Aster\aster.exe.0123456789abcdef0123456789abcdef.aster-old.exe",
+                r"C:\Program Files\Aster\aster.exe.0123456789abcdef0123456789abcdef.old",
+                r"aster.exe.0123456789abcdef0123456789abcdef.aster-old",
+            ] {
+                assert!(!same_or_replaced_executable(Path::new(rejected), own), "{rejected}");
+            }
+            assert!(!same_or_replaced_executable(
+                Path::new(r"C:\Program Files\Aster\äster.exe"),
+                own,
+            ));
         }
     }
 }
